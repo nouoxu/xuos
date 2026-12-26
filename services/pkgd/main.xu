@@ -585,6 +585,11 @@ fn pkgd_serve_loop() int {
         << 11
     }
     _ := sysd.rt_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, u64(1))
+    boot_h := sys.bootstrap_chan_handle()
+    $idle_ms := u64(25)
+    if boot_h > 0 && sysd.rt_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007)) == 0 {
+        idle_ms = u64(500)
+    }
 
     $own_pid := u32(0)
     $qinfo := sys.XuSvcInfo{
@@ -603,8 +608,9 @@ fn pkgd_serve_loop() int {
         if bcmd == "STOP" { <- }
 
         $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
-        wrc := sysd.rt_waitset_wait(ws_h, $&ev, u64(25))
+        wrc := sysd.rt_waitset_wait(ws_h, $&ev, idle_ms)
         if wrc == sys.KERR_CANCELED { <- }
+        if wrc > 0 && ev.key == u64(0xB007) { -> }
         if wrc > 0 {
             $ctag := 0
             $cli_h := 0
@@ -619,7 +625,7 @@ fn pkgd_serve_loop() int {
                 $t := 0
                 unsafe {
                     rptr := (($&rx_buf[0]) as *raw u8) as u64
-                    while t < 200 {
+                    while t < 3 {
                         crc := pkg.rt_chan_recv_bytes(cli_h, $&rtag, $&rcap, rptr, 64, $&rlen)
                         if crc == 0 {
                             if rcap > 0 { _ := pkg.rt_handle_close(rcap) }
@@ -627,7 +633,7 @@ fn pkgd_serve_loop() int {
                             <-
                         }
                         if crc != sys.KERR_WOULD_BLOCK { <- }
-                        pkg.rt_sleep_tick()
+                        if !sys.chan_wait_readable(cli_h, u64(25)) { <- }
                         t += 1
                     }
                     if got_msg {

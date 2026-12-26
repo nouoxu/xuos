@@ -184,12 +184,13 @@ pub fn user_gpu3d_bridge_op(op u64, a0 u64, a1 u64, a2 u64) u64 {
             << u64(0)
         }
         unsafe {
-            if !user_copy_from_user(usize(cmd_pa) as *raw u8, a1, usize(word_cnt * 4)) {
+            cmd_va := x64.vmm_phys_to_hhdm(cmd_pa)
+            if !user_copy_from_user(usize(cmd_va) as *raw u8, a1, usize(word_cnt * 4)) {
                 pmm.pmm_free_contiguous(pg_tbl_pa, pg_tbl_pages)
                 pmm.pmm_free_contiguous(cmd_pa, 16)
                 << u64(0)
             }
-            vp := usize(pg_tbl_pa) as *raw u64
+            vp := usize(x64.vmm_phys_to_hhdm(pg_tbl_pa)) as *raw u64
             $pi := 0
             while pi < pages {
                 pa := xkernel.vmo_ensure_unique_page(vmo_id, pi)
@@ -945,7 +946,7 @@ pub fn sys_ioctl_impl(fd u64, req u64, arg u64) u64 {
                         <-
                     }
                     unsafe {
-                        mem.memset(usize(fp) as *raw u8, u8(0), 4096)
+                        mem.memset(usize(x64.vmm_phys_to_hhdm(fp)) as *raw u8, u8(0), 4096)
                         g_gpu3d_slots[gslot].pages[ap] = fp
                     }
                     ap += 1
@@ -1014,8 +1015,9 @@ pub fn sys_ioctl_impl(fd u64, req u64, arg u64) u64 {
             }
             cmd_pa := pmm.pmm_alloc_contiguous(16)
             if cmd_pa == u64(0) { << 0xFFFFFFFFFFFFFFF4u64 }
+            cmd_kva := x64.vmm_phys_to_hhdm(cmd_pa)
             wc := int(cmd_sz / u32(4))
-            if !user_copy_from_user(usize(cmd_pa) as *raw u8, cmd_va, usize(wc * 4)) {
+            if !user_copy_from_user(usize(cmd_kva) as *raw u8, cmd_va, usize(wc * 4)) {
                 pmm.pmm_free_contiguous(cmd_pa, 16)
                 << 0xFFFFFFFFFFFFFFF2u64
             }
@@ -1028,7 +1030,7 @@ pub fn sys_ioctl_impl(fd u64, req u64, arg u64) u64 {
                     pmm.pmm_free_contiguous(cmd_pa, 16)
                     << 0xFFFFFFFFFFFFFFF4u64
                 }
-                vp := usize(tbl_pa) as *raw u64
+                vp := usize(x64.vmm_phys_to_hhdm(tbl_pa)) as *raw u64
                 $pi := 0
                 while pi < pc {
                     pa := xkernel.vmo_ensure_unique_page(vid, pi)
@@ -1040,10 +1042,10 @@ pub fn sys_ioctl_impl(fd u64, req u64, arg u64) u64 {
                     *(((vp as usize) + usize(pi * 8)) as *raw u64) = x64.vmm_phys_to_hhdm(pa)
                     pi += 1
                 }
-                erc = display.vgpu_3d_exec_cmdbuf(vp, pc, rw, rh, bo_hnd, u32(1), usize(cmd_pa) as *raw u32, wc)
+                erc = display.vgpu_3d_exec_cmdbuf(vp, pc, rw, rh, bo_hnd, u32(1), usize(cmd_kva) as *raw u32, wc)
                 pmm.pmm_free_contiguous(tbl_pa, tbl_pages)
             } else {
-                erc = display.vgpu_3d_exec_cmdbuf(($&pp[0]) as *raw u64, pc, rw, rh, bo_hnd, u32(1), usize(cmd_pa) as *raw u32, wc)
+                erc = display.vgpu_3d_exec_cmdbuf(($&pp[0]) as *raw u64, pc, rw, rh, bo_hnd, u32(1), usize(cmd_kva) as *raw u32, wc)
             }
             pmm.pmm_free_contiguous(cmd_pa, 16)
             if erc < 0 { << 0xFFFFFFFFFFFFFFEAu64 }

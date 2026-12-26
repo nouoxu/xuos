@@ -1003,7 +1003,7 @@ pub fn net_http_get_url(
     if raw_pa == u64(0) {
         << -2
     }
-    raw_buf := raw_pa as *raw u8
+    raw_buf := hal.arch_pa_to_kva(raw_pa) as *raw u8
 
     $cur_url := [384]u8{}
     $cur_len := url_len

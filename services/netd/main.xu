@@ -917,6 +917,10 @@ fn netd_serve_loop() int {
         << 13
     }
     _ := sysd.rt_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, u64(1))
+    boot_h := sys.bootstrap_chan_handle()
+    if boot_h > 0 {
+        _ := sysd.rt_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007))
+    }
 
     own_pid := ninfo.master_pid
     $running := true
@@ -928,6 +932,7 @@ fn netd_serve_loop() int {
         $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
         wrc := sysd.rt_waitset_wait(ws_h, $&ev, u64(5))
         if wrc == sys.KERR_CANCELED { <- }
+        if wrc > 0 && ev.key == u64(0xB007) { -> }
         if wrc == 0 && st.backend != sys.NET_BACKEND_NONE {
             unsafe {
                 ptx_bg := (($&g_netd_tx[0]) as *raw u8) as u64
@@ -956,14 +961,14 @@ fn netd_serve_loop() int {
                     prx := (($&pay_rx[0]) as *raw u8) as u64
                     pkt_tx := (($&g_netd_tx[0]) as *raw u8) as u64
                     pkt_rx := (($&g_netd_rx[0]) as *raw u8) as u64
-                    while t < 300 {
+                    while t < 3 {
                         crc := netstack.rt_chan_recv_bytes(cli_h, $&rtag, $&rcap, rptr, netstack.NETD_MSG_BYTES, $&rlen)
                         if crc == 0 {
                             got_msg = true
                             <-
                         }
                         if crc != sys.KERR_WOULD_BLOCK { <- }
-                        netstack.rt_sleep_tick()
+                        if !sys.chan_wait_readable(cli_h, u64(25)) { <- }
                         t += 1
                     }
                     if got_msg {

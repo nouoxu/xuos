@@ -440,7 +440,7 @@ fn apply_xuui_locale_labels(s $&widgets.Screen, loc &string, title_lbl int, shel
     try_set_text(s, lbl_status, i18n_tr(loc, "xuui.status_locale"))
 }
 
-fn try_load_ttf(fstack $&font.FontStack, path string, face_id int) {
+fn load_ttf_bytes(path string) []u8 {
     $ttf_raw := ""
     if xu_target_os() == 6 {
         ttf_raw = vfs_native_read_vmo(&path)
@@ -448,13 +448,22 @@ fn try_load_ttf(fstack $&font.FontStack, path string, face_id int) {
     if ttf_raw.len == 0 {
         ttf_raw = try_read(path, "")
     }
-    if ttf_raw.len <= 1000 { << }
-    ttf_bytes := font.bytes_from_string(&ttf_raw)
-    ttf_face := font.parse_ttf(&ttf_bytes, 0, face_id) >>> (err) {
+    if ttf_raw.len <= 1000 { << []u8{} }
+    << font.bytes_from_string(&ttf_raw)
+}
+
+fn add_ttf_from_bytes(fstack $&font.FontStack, ttf_bytes &[]u8, face_id int) {
+    if ttf_bytes.len <= 1000 { << }
+    ttf_face := font.parse_ttf(ttf_bytes, 0, face_id) >>> (err) {
         println("[UI-DESKTOP] ttf parse err: " + err.msg())
         <<
     }
     _ := fstack.add_face(ttf_face)
+}
+
+fn try_load_ttf(fstack $&font.FontStack, path string, face_id int) {
+    ttf_bytes := load_ttf_bytes(path)
+    add_ttf_from_bytes(fstack, &ttf_bytes, face_id)
 }
 
 fn build_telemetry_series(ticks int, free_fr int, tot_fr int) []chart.ChartSeries {
@@ -1008,9 +1017,13 @@ fn main() int {
     $raster := xdf.sw_raster_new_with_fb(aq_w(), aq_h(), fb_zerocopy_map())
     $fstack := font.new_font_stack()
     try_load_ttf($&fstack, "/etc/font.ttf", 1)
+    $cjk_bytes := []u8{}
+    $ico_bytes := []u8{}
     if !is_smoke {
-        try_load_ttf($&fstack, "/etc/cjk.ttf", 3)
-        try_load_ttf($&fstack, "/etc/icons.ttf", 4)
+        cjk_bytes = load_ttf_bytes("/etc/cjk.ttf")
+        ico_bytes = load_ttf_bytes("/etc/icons.ttf")
+        add_ttf_from_bytes($&fstack, &cjk_bytes, 3)
+        add_ttf_from_bytes($&fstack, &ico_bytes, 4)
     }
     fstack.ensure_builtin_fallback(2) >>> (err) { << 1 }
     $fatlas := font.new_glyph_atlas(1024, 1024, 2048, 2048) >>> (err) { << 1 }
@@ -1640,8 +1653,10 @@ fn main() int {
     $mono_fstack := font.new_font_stack()
     try_load_ttf($&mono_fstack, "/etc/mono.ttf", 1)
     if !is_smoke {
-        try_load_ttf($&mono_fstack, "/etc/cjk.ttf", 3)
-        try_load_ttf($&mono_fstack, "/etc/icons.ttf", 4)
+        add_ttf_from_bytes($&mono_fstack, &cjk_bytes, 3)
+        add_ttf_from_bytes($&mono_fstack, &ico_bytes, 4)
+        cjk_bytes = []u8{}
+        ico_bytes = []u8{}
     }
     mono_fstack.ensure_builtin_fallback(2) >>> (err) { << 1 }
     $mono_atlas := font.new_glyph_atlas(1024, 1024, 2048, 2048) >>> (err) { << 1 }

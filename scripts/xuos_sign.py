@@ -48,6 +48,7 @@ _DEV_SEED_LABELS = {
 _HELPER_XU = r"""@main
 
 #os
+#strings
 #crypto/ed25519
 #crypto/mldsa
 
@@ -99,6 +100,78 @@ fn main() int {
         << 2
     }
     op := args[1]
+    if op == "batch" {
+        spec := os.read(args[2]) >>> (err) {
+            _ := err
+            println("ERR read batch")
+            << 3
+        }
+        lines := strings.split(&spec, "\n")
+        for raw_ln in lines {
+            ln := strings.trim_space(&raw_ln)
+            if ln.len == 0 { -> }
+            parts := strings.split(&ln, "\t")
+            if parts.len < 2 { << 2 }
+            sop := parts[0]
+            sseed := os.read(parts[1]) >>> (err) {
+                _ := err
+                << 3
+            }
+            if sseed.len != 32 { << 3 }
+            if sop == "ed-sign" && parts.len >= 3 {
+                msg := os.read(parts[2]) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                priv := ed25519.new_key_from_seed(sseed) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                sig := ed25519.sign(&priv, &msg) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                println(to_hex(&sig))
+            } else if sop == "pq-sign" && parts.len >= 4 {
+                msg := os.read(parts[2]) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                ctx := parts[3]
+                sk := mldsa.new_private_key_from_seed(&sseed) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                sig := sk.sign_deterministic(&msg, &ctx) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                println(to_hex(&sig))
+            } else if sop == "ed-pub" {
+                priv := ed25519.new_key_from_seed(sseed) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                pubk := ed25519.public(&priv) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                println(to_hex(&pubk))
+            } else if sop == "pq-pub" {
+                sk := mldsa.new_private_key_from_seed(&sseed) >>> (err) {
+                    _ := err
+                    << 4
+                }
+                pk := sk.public_key()
+                pkb := pk.bytes()
+                println(to_hex(&pkb))
+            } else {
+                println("ERR unknown batch op")
+                << 2
+            }
+        }
+        << 0
+    }
     seed_path := args[2]
     seed := os.read(seed_path) >>> (err) {
         _ := err
@@ -283,6 +356,25 @@ def _run_helper(args: list[str]) -> str:
     if res.returncode != 0:
         raise RuntimeError(f"xuos_sign_bin {args[0]} failed ({res.returncode}): {res.stdout} {res.stderr}")
     return res.stdout.strip()
+
+
+def _run_batch(jobs: list[tuple[str, ...]]) -> list[str]:
+    if not jobs:
+        return []
+    os.makedirs(HOST_SIGNER_DIR, exist_ok=True)
+    spec_path = os.path.join(HOST_SIGNER_DIR, f"_tmp_batch_{os.getpid()}.tsv")
+    try:
+        with open(spec_path, "w", encoding="utf-8") as f:
+            for job in jobs:
+                f.write("\t".join(job) + "\n")
+        out = _run_helper(["batch", spec_path])
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if len(lines) != len(jobs):
+            raise RuntimeError(f"xuos_sign_bin batch returned {len(lines)} lines for {len(jobs)} jobs")
+        return lines
+    finally:
+        if os.path.exists(spec_path):
+            os.unlink(spec_path)
 
 
 def _sign_ed25519_bytes(seed_path: str, msg: bytes) -> bytes:
@@ -484,13 +576,30 @@ def gen_pkg_fixtures(xex_path: str, entry_name: str, out_path: str, key_dir: str
     out.extend(b"XPKGF001")
     out.extend(bsha.encode("ascii"))
     out.extend(ent_field)
-    for key_id, pkg_id, ver, ent in specs:
-        msg = pkg_canonical(key_id, pkg_id, ver, ent, bsha)
-        ktag = "root_v2" if key_id == "root-v2" else "root_v3"
-        ed_sig = _sign_ed25519_bytes(os.path.join(key_dir, f"{ktag}_ed25519.seed"), msg)
-        pq_sig = _sign_mldsa65_bytes(os.path.join(key_dir, f"{ktag}_mldsa65.seed"), msg, "XUOS-PKG-PQ-V2")
-        out.extend(ed_sig.hex().encode("ascii"))
-        out.extend(pq_sig)
+    os.makedirs(HOST_SIGNER_DIR, exist_ok=True)
+    tmp_msgs: list[str] = []
+    jobs: list[tuple[str, ...]] = []
+    try:
+        for idx, (key_id, pkg_id, ver, ent) in enumerate(specs):
+            msg = pkg_canonical(key_id, pkg_id, ver, ent, bsha)
+            mp = os.path.join(HOST_SIGNER_DIR, f"_tmp_fix_{os.getpid()}_{idx}.bin")
+            with open(mp, "wb") as f:
+                f.write(msg)
+            tmp_msgs.append(mp)
+            ktag = "root_v2" if key_id == "root-v2" else "root_v3"
+            jobs.append(("ed-sign", os.path.join(key_dir, f"{ktag}_ed25519.seed"), mp))
+            jobs.append(("pq-sign", os.path.join(key_dir, f"{ktag}_mldsa65.seed"), mp, "XUOS-PKG-PQ-V2"))
+        hex_results = _run_batch(jobs)
+        for idx in range(len(specs)):
+            ed_sig = bytes.fromhex(hex_results[idx * 2])
+            pq_sig = bytes.fromhex(hex_results[idx * 2 + 1])
+            assert len(ed_sig) == 64 and len(pq_sig) == 3309
+            out.extend(ed_sig.hex().encode("ascii"))
+            out.extend(pq_sig)
+    finally:
+        for mp in tmp_msgs:
+            if os.path.exists(mp):
+                os.unlink(mp)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "wb") as f:
         f.write(out)

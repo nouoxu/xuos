@@ -53,6 +53,7 @@ struct ClientSurface {
     last_fence_seq u32
     in_ep_h int
     in_key u64
+    in_key32 [32]u8
     in_seq u32
     alpha u8
     alpha_blend bool
@@ -82,6 +83,7 @@ fn empty_surface() ClientSurface {
         last_fence_seq: u32(0),
         in_ep_h: 0,
         in_key: u64(0),
+        in_key32: [32]u8{},
         in_seq: u32(0),
         alpha: u8(255),
         alpha_blend: false
@@ -116,6 +118,7 @@ fn release_surface_slot(s $&ClientSurface) {
     s.last_fence_seq = u32(0)
     s.in_ep_h = 0
     s.in_key = u64(0)
+    s.in_key32 = [32]u8{}
     s.in_seq = u32(0)
     s.alpha = u8(255)
     s.alpha_blend = false
@@ -248,7 +251,7 @@ fn send_surface_input(surfs $&[MAX_COMP_SURFACES]ClientSurface, sidx int, kind u
     seq := surfs[sidx].in_seq
     nonce := (seq * u32(0x9E3779B1)) ^ surfs[sidx].surface_id
     msg := compositor.input_msg_new(surfs[sidx].surface_id, kind, lx, ly, val, flags, seq, nonce)
-    if compositor.display_input_send_sealed(surfs[sidx].in_ep_h, int(seq), &msg, surfs[sidx].in_key) {
+    if compositor.display_input_send_sealed_key32(surfs[sidx].in_ep_h, int(seq), &msg, &surfs[sidx].in_key32) {
         *routed = *routed + u32(1)
         << true
     }
@@ -318,6 +321,10 @@ fn displayd_serve_loop() int {
         << 11
     }
     _ := compositor.display_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, u64(1))
+    boot_h := sys.bootstrap_chan_handle()
+    if boot_h > 0 {
+        _ := compositor.display_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007))
+    }
     own_pid := compositor.display_svc_query_pid(&svc_name)
     $sc := compositor.scene_new()
 
@@ -350,6 +357,9 @@ fn displayd_serve_loop() int {
         wrc := compositor.display_waitset_wait(ws_h, $&ev_key, u64(2))
         if wrc == sys.KERR_CANCELED {
             <-
+        }
+        if wrc > 0 && ev_key == u64(0xB007) {
+            ->
         }
         if wrc > 0 {
             // Drain any pending client connections from accept channel
@@ -463,6 +473,7 @@ fn displayd_serve_loop() int {
                                     last_fence_seq: u32(0),
                                     in_ep_h: 0,
                                     in_key: u64(0),
+                                    in_key32: [32]u8{},
                                     in_seq: u32(0),
                                     alpha: u8(255),
                                     alpha_blend: false
@@ -630,6 +641,7 @@ fn displayd_serve_loop() int {
                             k := compositor.input_session_key(own_pid, req.surface_id, salt_ent)
                             surfs[sidx].in_ep_h = cap_h
                             surfs[sidx].in_key = k
+                            surfs[sidx].in_key32 = compositor.input_derive_key32_bytes(k)
                             surfs[sidx].in_seq = u32(0)
                             cap_h = 0
                             sub_lo = u32(k & u64(0xFFFFFFFF))

@@ -108,9 +108,10 @@ pub fn xucore_parse_xapp_bundle(bundle_ptr *raw u8, bundle_len int, out_epath *r
     if mf_pa == u64(0) {
         << false
     }
+    mf_va := hal.arch_pa_to_kva(mf_pa)
     $m_got := 0
     unsafe {
-        m_got = xucore_vfs_read_core(($&mpath[0]) as *raw u8, mpath_len, u64(0), usize(mf_pa) as *raw u8, int(msize_u))
+        m_got = xucore_vfs_read_core(($&mpath[0]) as *raw u8, mpath_len, u64(0), usize(mf_va) as *raw u8, int(msize_u))
     }
     $man := xkernel.XappManifest{
         id: [48]u8{}, id_len: 0,
@@ -127,7 +128,7 @@ pub fn xucore_parse_xapp_bundle(bundle_ptr *raw u8, bundle_len int, out_epath *r
     $parsed_ok := false
     if m_got == int(msize_u) {
         unsafe {
-            parsed_ok = xkernel.xapp_parse_manifest(usize(mf_pa) as *raw u8, m_got, ($&man) as *raw xkernel.XappManifest)
+            parsed_ok = xkernel.xapp_parse_manifest(usize(mf_va) as *raw u8, m_got, ($&man) as *raw xkernel.XappManifest)
         }
     }
     pmm.pmm_free_frame(mf_pa)
@@ -1394,7 +1395,7 @@ fn xucore_sys_install_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
         dpage := pmm.pmm_alloc_frame()
         $dcnt := 0
         if dpage != u64(0) {
-            dcnt = fs.installer_enum_disks(usize(dpage) as *raw fs.InstallDiskInfo, 8)
+            dcnt = fs.installer_enum_disks(usize(hal.arch_pa_to_kva(dpage)) as *raw fs.InstallDiskInfo, 8)
             pmm.pmm_free_frame(dpage)
         }
         $env := xkernel.XuInstallEnvInfo{
@@ -1452,13 +1453,14 @@ fn xucore_sys_install_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
             << xucore_kerr_u64(xkernel.KERR_NO_MEM)
         }
         unsafe {
-            darr := usize(dpage) as *raw fs.InstallDiskInfo
+            dva := hal.arch_pa_to_kva(dpage)
+            darr := usize(dva) as *raw fs.InstallDiskInfo
             dcnt := fs.installer_enum_disks(darr, lim)
             $recs := [8]xkernel.XuInstallDiskRec{}
             $parts := [16]xkernel.GptPartitionEntry{}
             $i := 0
             while i < dcnt && i < lim {
-                d := (usize(dpage) + usize(i * sizeof(fs.InstallDiskInfo))) as *raw fs.InstallDiskInfo
+                d := (usize(dva) + usize(i * sizeof(fs.InstallDiskInfo))) as *raw fs.InstallDiskInfo
                 recs[i] = xkernel.XuInstallDiskRec{
                     index: u32((*d).index),
                     bus_type: (*d).bus_type,
@@ -1522,7 +1524,7 @@ fn xucore_sys_install_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
             << xucore_kerr_u64(xkernel.KERR_NO_MEM)
         }
         unsafe {
-            dinfo := usize(dpage) as *raw fs.InstallDiskInfo
+            dinfo := usize(hal.arch_pa_to_kva(dpage)) as *raw fs.InstallDiskInfo
             if !fs.installer_lookup_disk(int(a1), dinfo) {
                 pmm.pmm_free_frame(dpage)
                 << xucore_kerr_u64(xkernel.KERR_NOT_FOUND)
@@ -1575,7 +1577,7 @@ fn xucore_sys_install_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
             << xucore_kerr_u64(xkernel.KERR_NO_MEM)
         }
         unsafe {
-            dinfo := usize(dpage) as *raw fs.InstallDiskInfo
+            dinfo := usize(hal.arch_pa_to_kva(dpage)) as *raw fs.InstallDiskInfo
             if !fs.installer_lookup_disk(int(a1), dinfo) {
                 pmm.pmm_free_frame(dpage)
                 << xucore_kerr_u64(xkernel.KERR_NOT_FOUND)
@@ -1711,12 +1713,13 @@ fn xucore_eg_hash_file(
     $h := 0xCBF29CE484222325u64
     $off := u64(0)
     unsafe {
+        pva := hal.arch_pa_to_kva(page)
         while off < lim {
             $req := int(lim - off)
             if req > 4096 { req = 4096 }
-            got := xucore_vfs_read_core(canon_p, canon_l, off, usize(page) as *raw u8, req)
+            got := xucore_vfs_read_core(canon_p, canon_l, off, usize(pva) as *raw u8, req)
             if got <= 0 { <- }
-            h = xucore_eg_fnv1a_update(h, usize(page) as *raw u8, got)
+            h = xucore_eg_fnv1a_update(h, usize(pva) as *raw u8, got)
             off += u64(got)
             if got < req { <- }
         }
@@ -2012,10 +2015,11 @@ fn xucore_sys_exec_guard_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
             if tpa == u64(0) {
                 << xucore_kerr_u64(xkernel.KERR_NO_MEM)
             }
-            n = xkernel.exec_guard_list(usize(tpa) as *raw xkernel.XuExecGuardEntryInfo, lim)
+            tva := hal.arch_pa_to_kva(tpa)
+            n = xkernel.exec_guard_list(usize(tva) as *raw xkernel.XuExecGuardEntryInfo, lim)
             if n > 0 {
                 hal.arch_ensure_user_write_range(a1, u64(n * sizeof(xkernel.XuExecGuardEntryInfo)))
-                if !hal.arch_copy_to_user(a1, usize(tpa) as *raw u8, usize(n * sizeof(xkernel.XuExecGuardEntryInfo))) {
+                if !hal.arch_copy_to_user(a1, usize(tva) as *raw u8, usize(n * sizeof(xkernel.XuExecGuardEntryInfo))) {
                     pmm.pmm_free_contiguous(tpa, tmp_pages)
                     << xucore_kerr_u64(xkernel.KERR_BAD_ADDRESS)
                 }
@@ -2071,9 +2075,10 @@ pub fn xucore_perm_load_from_disk() bool {
     if page == u64(0) { << false }
     $loaded := false
     unsafe {
-        n := fs.fs_read(($&pbuf[0]) as *raw u8, s_cfg.len, usize(page) as *raw u8, 4096)
+        pva := hal.arch_pa_to_kva(page)
+        n := fs.fs_read(($&pbuf[0]) as *raw u8, s_cfg.len, usize(pva) as *raw u8, 4096)
         if n > 0 {
-            _ := xkernel.perm_deserialize_policy(usize(page) as *raw u8, n)
+            _ := xkernel.perm_deserialize_policy(usize(pva) as *raw u8, n)
             loaded = true
         }
     }
@@ -2105,9 +2110,10 @@ pub fn xucore_perm_save_to_disk() bool {
     if page == u64(0) { << false }
     $ok := false
     unsafe {
-        n := xkernel.perm_serialize_policy(usize(page) as *raw u8, 4096)
+        pva := hal.arch_pa_to_kva(page)
+        n := xkernel.perm_serialize_policy(usize(pva) as *raw u8, 4096)
         xkernel.exec_guard_push_kernel_ctx()
-        ok = fs.fs_write(($&pbuf[0]) as *raw u8, s_cfg.len, usize(page) as *raw u8, n)
+        ok = fs.fs_write(($&pbuf[0]) as *raw u8, s_cfg.len, usize(pva) as *raw u8, n)
         xkernel.exec_guard_pop_user_ctx()
     }
     pmm.pmm_free_frame(page)
@@ -2288,10 +2294,11 @@ fn xucore_sys_perm_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
             if tpa == u64(0) {
                 << xucore_kerr_u64(xkernel.KERR_NO_MEM)
             }
-            n = xkernel.perm_list(usize(tpa) as *raw xkernel.XuPermEntryInfo, lim)
+            tva := hal.arch_pa_to_kva(tpa)
+            n = xkernel.perm_list(usize(tva) as *raw xkernel.XuPermEntryInfo, lim)
             if n > 0 {
                 hal.arch_ensure_user_write_range(a1, u64(n * sizeof(xkernel.XuPermEntryInfo)))
-                if !hal.arch_copy_to_user(a1, usize(tpa) as *raw u8, usize(n * sizeof(xkernel.XuPermEntryInfo))) {
+                if !hal.arch_copy_to_user(a1, usize(tva) as *raw u8, usize(n * sizeof(xkernel.XuPermEntryInfo))) {
                     pmm.pmm_free_contiguous(tpa, tmp_pages)
                     << xucore_kerr_u64(xkernel.KERR_BAD_ADDRESS)
                 }
@@ -2372,9 +2379,10 @@ pub fn xucore_auth_load_from_disk() bool {
     if page == u64(0) { << false }
     $loaded := false
     unsafe {
-        n := fs.fs_read(($&pbuf[0]) as *raw u8, s_db.len, usize(page) as *raw u8, 4096)
+        pva := hal.arch_pa_to_kva(page)
+        n := fs.fs_read(($&pbuf[0]) as *raw u8, s_db.len, usize(pva) as *raw u8, 4096)
         if n > 0 {
-            if xkernel.auth_deserialize_db(usize(page) as *raw u8, n) > 0 {
+            if xkernel.auth_deserialize_db(usize(pva) as *raw u8, n) > 0 {
                 loaded = true
             }
         }
@@ -2412,10 +2420,11 @@ pub fn xucore_auth_save_to_disk() bool {
     if page == u64(0) { << false }
     $ok := false
     unsafe {
-        n := xkernel.auth_serialize_db(usize(page) as *raw u8, 4096)
+        pva := hal.arch_pa_to_kva(page)
+        n := xkernel.auth_serialize_db(usize(pva) as *raw u8, 4096)
         if n > 0 {
             xkernel.exec_guard_push_kernel_ctx()
-            ok = fs.fs_write(($&pbuf[0]) as *raw u8, s_db.len, usize(page) as *raw u8, n)
+            ok = fs.fs_write(($&pbuf[0]) as *raw u8, s_db.len, usize(pva) as *raw u8, n)
             xkernel.exec_guard_pop_user_ctx()
         }
     }
@@ -2592,10 +2601,11 @@ fn xucore_sys_audit_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
         }
         $n := 0
         unsafe {
-            n = xkernel.audit_read_recent(usize(page) as *raw xkernel.XuAuditEntry, lim)
+            pva := hal.arch_pa_to_kva(page)
+            n = xkernel.audit_read_recent(usize(pva) as *raw xkernel.XuAuditEntry, lim)
             if n > 0 {
                 hal.arch_ensure_user_write_range(a1, u64(n * sizeof(xkernel.XuAuditEntry)))
-                if !hal.arch_copy_to_user(a1, usize(page) as *raw u8, usize(n * sizeof(xkernel.XuAuditEntry))) {
+                if !hal.arch_copy_to_user(a1, usize(pva) as *raw u8, usize(n * sizeof(xkernel.XuAuditEntry))) {
                     pmm.pmm_free_frame(page)
                     << xucore_kerr_u64(xkernel.KERR_BAD_ADDRESS)
                 }

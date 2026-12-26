@@ -44,6 +44,7 @@ KERNEL_DRV_FS      := drivers/fs/v9p.xu
 KERNEL_DRV_SRCS    := $(KERNEL_DRV_BUS) $(KERNEL_DRV_BOARD) $(KERNEL_DRV_STORAGE) $(KERNEL_DRV_DISPLAY) $(KERNEL_DRV_INPUT) $(KERNEL_DRV_AUDIO) $(KERNEL_DRV_ENTROPY) $(KERNEL_DRV_FS)
 KERNEL_FS_SRCS     := fs/xufs.xu fs/installer.xu
 KERNEL_NET_SRCS    := net/dhcp_dns.xu net/tls13.xu net/http_client.xu net/socket.xu
+KERNEL_SHARED_DIAG_SRCS := fs/xufs_selftest.xu net/net_selftest.xu
 KERNEL_XUCORE_SRCS := xucore/xucore_vfs.xu xucore/xucore_sys.xu
 KERNEL_PROC_SRCS   := proc/core_user.xu proc/sched.xu proc/ipc.xu proc/exec_vfs.xu proc/personality.xu proc/proc_ctx.xu proc/user_mm.xu proc/user_sock.xu proc/user_media_drm.xu proc/user_vfs_mm.xu proc/foreign_drvhost.xu proc/user_syscall.xu proc/user_loader.xu proc/user_xapp.xu
 KERNEL_BRIDGE_LINUX := bridge/linux/linux_drvhost.xu
@@ -63,7 +64,7 @@ KERNEL_SHARED_STACK_SRCS := $(KERNEL_KCONFIG_SRCS) $(KERNEL_SHARED_HAL_SRCS) $(K
 KERNEL_X64_PKG_SRCS := $(KERNEL_HAL_X64) $(KERNEL_DRV_SRCS) $(KERNEL_PROC_SRCS) $(KERNEL_BRIDGE_LINUX) $(KERNEL_BRIDGE_MAC) $(KERNEL_BRIDGE_WIN) $(KERNEL_SHELL_CORE_SRCS)
 KERNEL_MAIN_SRCS   := $(KERNEL_ENTRY_SRCS)
 KERNEL_RELEASE_SRCS := $(KERNEL_ENTRY_SRCS)
-XU_SRCS            := $(KERNEL_MAIN_SRCS) $(KERNEL_X64_PKG_SRCS) $(KERNEL_SHELL_DIAG_SRCS) $(KERNEL_SHARED_STACK_SRCS) $(KERNEL_PKG_SRCS)
+XU_SRCS            := $(KERNEL_MAIN_SRCS) $(KERNEL_X64_PKG_SRCS) $(KERNEL_SHELL_DIAG_SRCS) $(KERNEL_SHARED_STACK_SRCS) $(KERNEL_SHARED_DIAG_SRCS) $(KERNEL_PKG_SRCS)
 XU_RELEASE_SRCS    := $(KERNEL_RELEASE_SRCS) $(KERNEL_X64_PKG_SRCS) $(KERNEL_SHELL_STUB_SRCS) $(KERNEL_SHARED_STACK_SRCS) $(KERNEL_CORE_PKG_SRCS)
 SYS_PKG_SRCS := $(wildcard sys/*.xu)
 SYSD_PKG_SRCS := $(wildcard sysd/*.xu)
@@ -981,7 +982,7 @@ build/arm64/gen_xex_arm64.xu: build/arm64/app_arm64.xex scripts/embed_xex32.py |
 
 ARM64_COMMON_SHARED_SRCS := $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
 ARM64_RELEASE_DEPS := $(KERNEL_KCONFIG_SRCS) $(ARM64_COMMON_SHARED_SRCS) $(KERNEL_CORE_PKG_SRCS)
-ARM64_SHARED_DEPS := $(ARM64_RELEASE_DEPS) $(SURFACE_PKG_SRCS)
+ARM64_SHARED_DEPS := $(ARM64_RELEASE_DEPS) $(KERNEL_SHARED_DIAG_SRCS) $(SURFACE_PKG_SRCS)
 ARM64_SHARED_SRCS := arch/embedded/hal.xu arch/embedded/scheduler.xu arch/embedded/preempt_sched.xu
 ARM64_PKG_CORE_SRCS := arch/arm64/hal/uart_mmu.xu arch/arm64/hal/smmuv3.xu arch/arm64/hal/smp_arm64.xu arch/arm64/drivers/virtio_arm64.xu arch/arm64/drivers/pcie_blk_arm64.xu arch/arm64/drivers/xhci_arm64.xu arch/arm64/drivers/gop_console_arm64.xu arch/arm64/drivers/vmware_svga3_arm64.xu arch/arm64/drivers/pcie_net_arm64.xu arch/arm64/proc/proc_arm64.xu arch/arm64/proc/sched_arm64.xu arch/arm64/proc/drvhost_arm64.xu arch/arm64/proc/vfs_arm64.xu arch/arm64/proc/guest_arm64.xu arch/arm64/shell/shell_arm64.xu
 ARM64_PKG_MOBILE_CORE_SRCS := $(filter-out arch/arm64/proc/guest_arm64.xu,$(ARM64_PKG_CORE_SRCS)) arch/arm64/proc/guest_stub_arm64.xu
@@ -992,18 +993,21 @@ ARM64_RELEASE_XU_SRCS := arch/arm64/main.xu
 
 build/arm64/arm64.elf: $(ARM64_XU_SRCS) $(ARM64_PKG_CORE_SRCS) $(ARM64_PKG_DIAG_SRCS) $(ARM64_SHARED_DEPS) | build/arm64 $(wildcard $(XU))
 	$(XU) build --profile=freestanding --target=arm64-none -o $@ $(ARM64_XU_SRCS)
+	$(PYTHON) scripts/trim_elf_bss.py $@
 
 build/arm64/arm64.img: build/arm64/arm64.elf scripts/mkarm64img.py | build/arm64
 	$(PYTHON) scripts/mkarm64img.py build/arm64/arm64.elf $@
 
 build/arm64/arm64_release.elf: $(ARM64_RELEASE_XU_SRCS) $(ARM64_PKG_CORE_SRCS) $(ARM64_PKG_STUB_SRCS) $(ARM64_RELEASE_DEPS) | build/arm64 $(wildcard $(XU))
 	XU_SYMMAP=build/arm64/arm64_release.symmap $(XU) build --profile=freestanding --target=arm64-none --cfg=release -o $@ $(ARM64_RELEASE_XU_SRCS)
+	$(PYTHON) scripts/trim_elf_bss.py $@
 
 build/arm64/arm64_release.img: build/arm64/arm64_release.elf scripts/mkarm64img.py | build/arm64
 	$(PYTHON) scripts/mkarm64img.py build/arm64/arm64_release.elf $@
 
 build/arm64/arm64_mobile_release.elf: $(ARM64_RELEASE_XU_SRCS) $(ARM64_PKG_MOBILE_CORE_SRCS) $(ARM64_PKG_STUB_SRCS) $(ARM64_RELEASE_DEPS) | build/arm64 $(wildcard $(XU))
 	XU_SYMMAP=build/arm64/arm64_mobile_release.symmap $(XU) build --profile=freestanding --target=arm64-none --cfg=release --cfg=profile_mobile -o $@ $(ARM64_RELEASE_XU_SRCS)
+	$(PYTHON) scripts/trim_elf_bss.py $@
 
 build/arm64/arm64_mobile_release.img: build/arm64/arm64_mobile_release.elf scripts/mkarm64img.py | build/arm64
 	$(PYTHON) scripts/mkarm64img.py build/arm64/arm64_mobile_release.elf $@
@@ -1082,7 +1086,7 @@ verify-arm64-mobile: arm64-mobile-release build/arm64/disk.img build/nvme.img bu
 QEMU_RISCV64 ?= qemu-system-riscv64
 RISCV64_COMMON_SHARED_SRCS := $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
 RISCV64_RELEASE_DEPS := $(KERNEL_KCONFIG_SRCS) $(RISCV64_COMMON_SHARED_SRCS) $(KERNEL_CORE_PKG_SRCS)
-RISCV64_SHARED_DEPS := $(RISCV64_RELEASE_DEPS) $(SURFACE_PKG_SRCS)
+RISCV64_SHARED_DEPS := $(RISCV64_RELEASE_DEPS) $(KERNEL_SHARED_DIAG_SRCS) $(SURFACE_PKG_SRCS)
 RISCV64_PKG_CORE_SRCS := arch/riscv64/hal/uart_mmu.xu arch/riscv64/hal/smp_rv64.xu arch/riscv64/drivers/virtio_rv64.xu arch/riscv64/proc/proc_rv64.xu arch/riscv64/proc/drvhost_rv64.xu arch/riscv64/proc/sched_rv64.xu arch/riscv64/proc/guest_rv64.xu arch/riscv64/shell/shell_rv64.xu
 RISCV64_PKG_DIAG_SRCS := arch/riscv64/shell/diag_rv64.xu
 RISCV64_PKG_STUB_SRCS := arch/riscv64/shell/diag_stub_rv64.xu

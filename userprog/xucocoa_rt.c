@@ -292,10 +292,14 @@ typedef struct {
     uint32_t *surf_va;
     int surf_w;
     int surf_h_px;
+    int refcnt;
 } XuMeta;
 
 static XuMeta g_meta[MAX_META];
 static int g_meta_count = 0;
+static volatile int g_meta_lock = 0;
+static inline void meta_lock(void) { while (__atomic_test_and_set(&g_meta_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("pause"); } }
+static inline void meta_unlock(void) { __atomic_clear(&g_meta_lock, __ATOMIC_RELEASE); }
 static uint64_t g_windows[MAX_WINDOWS];
 static int g_win_count = 0;
 
@@ -441,17 +445,56 @@ static XuMeta *meta_get(uint64_t obj) {
 }
 
 static XuMeta *meta_ensure(uint64_t obj, int kind) {
-    XuMeta *m = meta_get(obj);
-    if (m) return m;
-    if (g_meta_count >= MAX_META) return NULL;
-    m = &g_meta[g_meta_count++];
+    meta_lock();
+    for (int i = 0; i < g_meta_count; i++) {
+        if (g_meta[i].obj == obj) { meta_unlock(); return &g_meta[i]; }
+    }
+    XuMeta *m = NULL;
+    for (int i = 0; i < g_meta_count; i++) {
+        if (g_meta[i].obj == 0) { m = &g_meta[i]; break; }
+    }
+    if (!m) {
+        if (g_meta_count >= MAX_META) { meta_unlock(); return NULL; }
+        m = &g_meta[g_meta_count++];
+    }
     c_memset(m, 0, sizeof(*m));
     m->obj = obj;
     m->kind = kind;
     m->bg_color = 0x1E2533;
     m->fg_color = 0xFFFFFF;
     m->font_size = 13.0;
+    m->refcnt = 1;
+    meta_unlock();
     return m;
+}
+
+static void meta_retain(uint64_t obj) {
+    if (!obj) return;
+    meta_lock();
+    for (int i = 0; i < g_meta_count; i++) {
+        if (g_meta[i].obj == obj) {
+            if (g_meta[i].refcnt > 0 && g_meta[i].refcnt < 0x3FFFFFFF) g_meta[i].refcnt++;
+            break;
+        }
+    }
+    meta_unlock();
+}
+
+static void meta_release(uint64_t obj) {
+    if (!obj) return;
+    meta_lock();
+    for (int i = 0; i < g_meta_count; i++) {
+        if (g_meta[i].obj == obj) {
+            if (g_meta[i].refcnt > 1) {
+                g_meta[i].refcnt--;
+            } else if ((g_meta[i].kind == KIND_STRING || g_meta[i].kind == KIND_COLOR || g_meta[i].kind == KIND_FONT) &&
+                       !g_meta[i].visible) {
+                c_memset(&g_meta[i], 0, sizeof(g_meta[i]));
+            }
+            break;
+        }
+    }
+    meta_unlock();
 }
 
 static const char *str_cstr(uint64_t obj) {
@@ -1107,8 +1150,9 @@ uint64_t xucocoa_objc_dispatch(ObjcCallFrame *f) {
         return o;
     }
     if (c_strcmp(sel, "init") == 0) return self;
-    if (c_strcmp(sel, "retain") == 0 || c_strcmp(sel, "autorelease") == 0 || c_strcmp(sel, "self") == 0) return self;
-    if (c_strcmp(sel, "release") == 0) return 0;
+    if (c_strcmp(sel, "retain") == 0) { meta_retain(self); return self; }
+    if (c_strcmp(sel, "autorelease") == 0 || c_strcmp(sel, "self") == 0) return self;
+    if (c_strcmp(sel, "release") == 0) { meta_release(self); return 0; }
     if (c_strcmp(sel, "class") == 0) return is_builtin_class(self) ? self : *(uint64_t *)(uintptr_t)self;
 
     /* 3. NSString / CFString */
@@ -1327,8 +1371,8 @@ static uint64_t rt_objc_alloc_init(uint64_t cls) { return objc_alloc_obj(cls); }
 static uint64_t rt_objc_opt_new(uint64_t cls) { return objc_alloc_obj(cls); }
 static uint64_t rt_objc_opt_class(uint64_t obj) { return obj ? *(uint64_t *)(uintptr_t)obj : 0; }
 static uint64_t rt_objc_opt_self(uint64_t obj) { return obj; }
-static uint64_t rt_objc_retain(uint64_t obj) { return obj; }
-static void rt_objc_release(uint64_t obj) { (void)obj; }
+static uint64_t rt_objc_retain(uint64_t obj) { meta_retain(obj); return obj; }
+static void rt_objc_release(uint64_t obj) { meta_release(obj); }
 static uint64_t rt_objc_autorelease(uint64_t obj) { return obj; }
 static uint64_t rt_objc_retainAutoreleasedReturnValue(uint64_t obj) { return obj; }
 static uint64_t rt_objc_retainAutorelease(uint64_t obj) { return obj; }
@@ -1978,8 +2022,32 @@ static void rt_memset_pattern16(void *b, const void *pat, size_t len) {
 static uint32_t g_mac_rand = 0x12345678u;
 static int rt_rand(void) { g_mac_rand = g_mac_rand * 1103515245u + 12345u; return (int)((g_mac_rand >> 16) & 0x7FFF); }
 static void rt_srand(unsigned s) { g_mac_rand = s; }
-static void *g_pthread_tls[64];
+#define MAC_TLS_MAX_THREADS 16
+#define MAC_TLS_MAX_KEYS    64
+static uint64_t g_pthread_tls_tids[MAC_TLS_MAX_THREADS];
+static void *g_pthread_tls[MAC_TLS_MAX_THREADS][MAC_TLS_MAX_KEYS];
+static volatile int g_pthread_tls_lock = 0;
 static int g_pthread_key_next = 1;
+static int rt_pthread_tls_slot(int alloc) {
+    uint64_t tid = (uint64_t)xucocoa_syscall6(DARWIN_THREAD_SELFID, 0, 0, 0, 0, 0, 0);
+    if (tid == 0ULL) tid = 1ULL;
+    for (int i = 0; i < MAC_TLS_MAX_THREADS; i++) {
+        if (__atomic_load_n(&g_pthread_tls_tids[i], __ATOMIC_ACQUIRE) == tid) return i;
+    }
+    if (!alloc) return -1;
+    while (__atomic_test_and_set(&g_pthread_tls_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("pause"); }
+    int pick = -1;
+    for (int i = 0; i < MAC_TLS_MAX_THREADS; i++) {
+        if (g_pthread_tls_tids[i] == tid) { pick = i; break; }
+        if (pick < 0 && g_pthread_tls_tids[i] == 0ULL) pick = i;
+    }
+    if (pick >= 0 && g_pthread_tls_tids[pick] == 0ULL) {
+        c_memset(g_pthread_tls[pick], 0, sizeof(g_pthread_tls[pick]));
+        __atomic_store_n(&g_pthread_tls_tids[pick], tid, __ATOMIC_RELEASE);
+    }
+    __atomic_clear(&g_pthread_tls_lock, __ATOMIC_RELEASE);
+    return pick;
+}
 static int rt_pthread_once(long *once, void (*init)(void)) {
     if (!once) return 0;
     for (;;) {
@@ -2003,8 +2071,18 @@ static int rt_pthread_key_create(unsigned long *key, void (*dtor)(void *)) {
     if (key) *key = (k < 64) ? (unsigned long)k : 1UL;
     return 0;
 }
-static void *rt_pthread_getspecific(unsigned long key) { return (key < 64UL) ? g_pthread_tls[key] : NULL; }
-static int rt_pthread_setspecific(unsigned long key, const void *v) { if (key < 64UL) g_pthread_tls[key] = (void *)v; return 0; }
+static void *rt_pthread_getspecific(unsigned long key) {
+    if (key >= MAC_TLS_MAX_KEYS) return NULL;
+    int s = rt_pthread_tls_slot(0);
+    return (s >= 0) ? g_pthread_tls[s][key] : NULL;
+}
+static int rt_pthread_setspecific(unsigned long key, const void *v) {
+    if (key >= MAC_TLS_MAX_KEYS) return 22;
+    int s = rt_pthread_tls_slot(1);
+    if (s < 0) return 11; /* EAGAIN */
+    g_pthread_tls[s][key] = (void *)v;
+    return 0;
+}
 
 #define MAC_THREAD_STACK_SZ (64 * 1024)
 typedef struct MacThread {

@@ -110,7 +110,7 @@ pub fn map_seg_pages(user_pml4 u64, file_buf *raw u8, seg_va u64, seg_memsz u64,
                 if c_end > c_start {
                     src_off := file_off + (c_start - seg_va)
                     dst_off := c_start - page_va
-                    mem.memcpy((frame + dst_off) as *raw u8, ((file_buf as usize) + usize(src_off)) as *raw u8, int(c_end - c_start))
+                    mem.memcpy((x64.vmm_phys_to_hhdm(frame) + dst_off) as *raw u8, ((file_buf as usize) + usize(src_off)) as *raw u8, int(c_end - c_start))
                 }
             }
             if !x64.vmm_map_page(user_pml4, page_va, frame, pte_flags) {
@@ -960,7 +960,7 @@ fn macho_try_read_vfs_path(path *raw u8, plen int, out_pa *raw u64, out_pages *r
     pages := (fsize + 4095) / 4096
     pa := pmm.pmm_alloc_contiguous(pages)
     if pa == u64(0) { << false }
-    got := vfs_read_any_at(path, plen, u64(0), pa as *raw u8, fsize)
+    got := vfs_read_any_at(path, plen, u64(0), x64.vmm_phys_to_hhdm(pa) as *raw u8, fsize)
     if got != fsize {
         pmm.pmm_free_contiguous(pa, pages)
         << false
@@ -1616,7 +1616,7 @@ fn load_macho_binary_ext(bin_buf *raw u8, bin_size int, user_pml4 u64, drv_resol
         << false
     }
     unsafe {
-        tb := tramp_frame as *raw u8
+        tb := x64.vmm_phys_to_hhdm(tramp_frame) as *raw u8
         mem.memset(tb, u8(0x90), 64)
         // +0x00: _clock_gettime
         *(((tb as usize) + usize(0)) as *raw u8) = u8(0xB8)
@@ -3077,12 +3077,13 @@ pub fn run_bin_path(path &string) u64 {
     if pbuf == u64(0) {
         << 0xFFFFFFFFFFFFFFFFu64
     }
+    pva := x64.vmm_phys_to_hhdm(pbuf)
     unsafe {
         for i in 0:path.len {
-            *((pbuf + u64(i)) as *raw u8) = u8(path[i] & 255)
+            *((pva + u64(i)) as *raw u8) = u8(path[i] & 255)
         }
     }
-    rc := user_run_binary(pbuf as *raw u8, path.len)
+    rc := user_run_binary(pva as *raw u8, path.len)
     pmm.pmm_free_frame(pbuf)
     << rc
 }

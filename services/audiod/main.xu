@@ -235,6 +235,10 @@ fn run_audiod_serve() int {
         << 12
     }
     _ := audio.audio_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, u64(1))
+    boot_h := sys.bootstrap_chan_handle()
+    if boot_h > 0 {
+        _ := audio.audio_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007))
+    }
     own_pid := audio.audio_svc_query_pid(&svc_name)
 
     $conns := [8]AudClientConn{}
@@ -262,6 +266,9 @@ fn run_audiod_serve() int {
         wrc := audio.audio_waitset_wait(ws_h, $&ev_key, u64(2))
         if wrc == sys.KERR_CANCELED {
             <-
+        }
+        if wrc > 0 && ev_key == u64(0xB007) {
+            ->
         }
         if wrc > 0 {
             $acc_guard := 0

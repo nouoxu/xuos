@@ -432,6 +432,7 @@ fn main() int {
         x64.kernel_halt_forever()
     }
     x64.vmm_init_highmem()
+    x64.mono_init_early()
     hal.arch_register_hhdm_ops(x64.vmm_phys_to_hhdm, x64.vmm_kva_to_pa)
     xkernel.register_highmem_ops(pmm.pmm_alloc_user_frame, x64.vmm_phys_to_hhdm)
     total_ram_bytes := u64(pmm.pmm_total_frames()) * u64(4096)
