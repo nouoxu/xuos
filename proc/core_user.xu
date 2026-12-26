@@ -516,6 +516,9 @@ pub struct SchedUserState {
     pub clear_tid_va u64
     pub init_mmap_cursor u64
     pub fork_regs [16]u64
+    pub tg_leader_us_pa u64
+    pub tg_refs u32
+    pub tg_kill u32
 }
 
 static_assert(sizeof(SchedUserState) <= SCHED_USER_STATE_PAGES * pmm.PAGE_SIZE, "SchedUserState exceeds 3 pages")

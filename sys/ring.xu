@@ -171,8 +171,12 @@ fn ensure_app_xuring() bool {
         }
         hdr := rva as *raw AppRingHeader
         if (*hdr).magic != XURING_MAGIC {
+            _ := arch.syscall2(XU_SYS_VMAR_FREE, rva, u64(4096))
+            _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, u64(pair[0]))
+            _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, u64(pair[1]))
             << false
         }
+        _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, u64(pair[1]))
         g_ring_h = u64(pair[0])
         g_ring_va = rva
         << true
@@ -188,8 +192,7 @@ fn ensure_tcp_io_vmo() bool {
         if vh == u64(0) || vh >= 0xFFFFFFFFFFFF0000u64 {
             << false
         }
-        packed := u64(4) | ((RIGHT_READ | RIGHT_WRITE | RIGHT_MAP) << u64(32))
-        va := arch.syscall3(XU_SYS_VMAR_MAP_RANGE, vh, u64(0), packed)
+        va := arch.syscall4(XU_SYS_VMAR_MAP_RANGE, vh, u64(0), u64(4), RIGHT_READ | RIGHT_WRITE | RIGHT_MAP)
         if va == u64(0) || va >= 0xFFFFFFFFFFFFF000u64 {
             _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, vh)
             << false
@@ -246,8 +249,7 @@ pub fn ring_fb_map() u64 {
         }
         fh := arch.syscall1(XU_SYS_FB_VMO_CREATE, u64(0))
         if fh > u64(0) && fh < 0xFFFFFFFFFFFF0000u64 {
-            packed := u64(pages) | ((RIGHT_READ | RIGHT_WRITE | RIGHT_MAP) << u64(32))
-            va := arch.syscall3(XU_SYS_VMAR_MAP_RANGE, fh, u64(0), packed)
+            va := arch.syscall4(XU_SYS_VMAR_MAP_RANGE, fh, u64(0), u64(pages), RIGHT_READ | RIGHT_WRITE | RIGHT_MAP)
             if va != u64(0) && va < 0xFFFFFFFFFFFFF000u64 {
                 g_fb_vmo_h = fh
                 g_fb_vmo_va = va
@@ -419,8 +421,7 @@ pub fn vfs_native_read_vmo(path &string) string {
         if vh == u64(0) || vh >= 0xFFFFFFFFFFFF0000u64 {
             << ""
         }
-        packed := u64(pages) | ((RIGHT_READ | RIGHT_WRITE | RIGHT_MAP) << u64(32))
-        vmo_va = arch.syscall3(XU_SYS_VMAR_MAP_RANGE, vh, u64(0), packed)
+        vmo_va = arch.syscall4(XU_SYS_VMAR_MAP_RANGE, vh, u64(0), u64(pages), RIGHT_READ | RIGHT_WRITE | RIGHT_MAP)
         if vmo_va == u64(0) || vmo_va >= 0xFFFFFFFFFFFFF000u64 {
             _ := arch.syscall1(XU_SYS_HANDLE_CLOSE, vh)
             << ""
@@ -505,6 +506,9 @@ pub fn ring_tcp_open(host_port &string, out_ip $&u32) int {
             if ring_netd_rpc(u8(14), u32(14), u16(0), u32(0), u32(0), (($&hbuf[0]) as *raw u8) as u64, host_port.len, 0, (($&rep[0]) as *raw u8) as u64) {
                 sid := ring_netd_rd_u16((($&rep[0]) as *raw u8) as u64, 18)
                 if sid != u16(0) {
+                    if g_netd_stream_id != u16(0) && g_netd_stream_id != sid {
+                        _ := ring_tcp_close()
+                    }
                     g_netd_stream_id = sid
                     *out_ip = ring_netd_rd_u32((($&rep[0]) as *raw u8) as u64, 20)
                     << 0

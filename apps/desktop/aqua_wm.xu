@@ -814,6 +814,7 @@ fn aq_save_rect_cache(src *raw u32, cache $&[]u32, rx int, ry int, rw int, rh in
     bh := y1 - y0
     if bw <= 0 || bh <= 0 { << }
     need := bw * bh
+    if cache.len < need { cache.reserve(need) }
     while cache.len < need { cache.push(u32(0)) }
     c_ptr := aq_slice_ptr(cache)
     unsafe {
@@ -1513,6 +1514,7 @@ fn aq_spr_circle(buf $&[]u32, off int, cx f64, cy f64, rad f64, lw f64, fill boo
 fn aq_bake_dock_sprites() []u32 {
     $sp := []u32{}
     total := AQ_NUM_DOCK * 4096
+    sp.reserve(total)
     for i in 0:total { sp.push(u32(0)) }
 
     // 0: Folio · Files (XU Obsidian + Sky Geometric Vault Icon)
@@ -1613,6 +1615,7 @@ fn aq_build_wallpaper(theme int) []u32 {
 fn aq_build_wallpaper_mode(theme int, dark bool) []u32 {
     $wp := []u32{}
     total := aq_w() * aq_h()
+    wp.reserve(total)
     base_fill := aq_sel_i(dark, 0xFF0B0A0F, 0xFFFAF9F6)
     for i in 0:total { wp.push(u32(base_fill)) }
 
@@ -1766,6 +1769,7 @@ fn aq_blur_rect(base *raw u32, tmp $&[]u32, rx int, ry int, rw int, rh int, rad 
 
     hcap := hw * hh
     need := hcap * 2
+    if tmp.len < need { tmp.reserve(need) }
     while tmp.len < need { tmp.push(u32(0)) }
 
     $hrad := (rad + 1) / 2
@@ -1902,6 +1906,7 @@ fn aq_blur_rrect(base *raw u32, tmp $&[]u32, rx int, ry int, rw int, rh int, rad
 
     orig_off := bw * bh
     need := orig_off * 2
+    if tmp.len < need { tmp.reserve(need) }
     while tmp.len < need { tmp.push(u32(0)) }
     ic := int(math.ceil(rad_corner + 1.5))
 

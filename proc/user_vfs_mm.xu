@@ -622,6 +622,7 @@ pub fn ufd_close_proc_fds() {
         ufd_close_one(fd)
         fd += 1
     }
+    bridge_mach_cleanup_ports()
     unsafe {
         cur_pml4 := (*cpu_local()).active_user_pml4
         user_surface_cleanup_pml4(cur_pml4)

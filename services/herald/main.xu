@@ -8,8 +8,6 @@
 #xuos/netstack
 #xuos/audio
 
-static $g_pkg_stage_buf [262144]u8
-
 fn herald_spawn_daemon_cmd(bundle &string, boot_cmd &string, out_proc $&int, out_boot $&int, out_pid $&u32) bool {
     *out_proc = 0
     *out_boot = 0
@@ -691,10 +689,12 @@ fn herald_run_live_pkg() int {
         $f_mode := u32(0)
         $f_ino := u64(0)
         if pkg.rt_vnode_stat(vh_src, $&f_sz, $&f_mode, $&f_ino) && f_sz >= u64(128) && f_sz <= u64(262144) {
-            unsafe {
-                src_sz = pkg.rt_vnode_read_bytes(vh_src, u64(0), (($&g_pkg_stage_buf[0]) as *raw u8) as u64, int(f_sz))
-                if src_sz == int(f_sz) {
-                    bptr := (($&g_pkg_stage_buf[0]) as *raw u8) as u64
+            stage_blob := pkg.rt_vnode_read_file(&src_bin, 262144)
+            if stage_blob.len == int(f_sz) {
+                src_sz = stage_blob.len
+                unsafe {
+                    bdesc := (&stage_blob) as *raw u64
+                    bptr := *bdesc
                     src_sha = pkg.pkg_sha256_hex(bptr, src_sz)
                     _ := pkg.pkg_load_xunative_fixture(&fix_blob, &src_sha, 2, $&src_ed, $&src_pq)
                 }
@@ -2115,6 +2115,7 @@ fn herald_run_pid1_ui_session() int {
                         $dec := i64(-1)
                         if proc_hs[idx] > 0 {
                             _ := sysd.rt_proc_wait(proc_hs[idx], $&dec, u64(50))
+                            _ := sys.waitset_bind(ws, proc_hs[idx], u32(0), u64(0))
                             _ := sysd.rt_handle_close(proc_hs[idx])
                             proc_hs[idx] = 0
                         }

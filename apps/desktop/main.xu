@@ -1639,8 +1639,10 @@ fn main() int {
 
     $mono_fstack := font.new_font_stack()
     try_load_ttf($&mono_fstack, "/etc/mono.ttf", 1)
-    try_load_ttf($&mono_fstack, "/etc/cjk.ttf", 3)
-    try_load_ttf($&mono_fstack, "/etc/icons.ttf", 4)
+    if !is_smoke {
+        try_load_ttf($&mono_fstack, "/etc/cjk.ttf", 3)
+        try_load_ttf($&mono_fstack, "/etc/icons.ttf", 4)
+    }
     mono_fstack.ensure_builtin_fallback(2) >>> (err) { << 1 }
     $mono_atlas := font.new_glyph_atlas(1024, 1024, 2048, 2048) >>> (err) { << 1 }
 

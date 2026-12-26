@@ -11,6 +11,7 @@ $x64
 
 #core/fmt
 #core/mem
+#core/sync
 #xuos/drivers
 #xuos/xkernel
 #xuos/hal/pmm
@@ -110,8 +111,10 @@ pub struct NtHandle {
     pub kind u8
     pub readonly u8
     pub pad0 u8
-    pub pad1 u32
+    pub owner_pid u32
 }
+
+static $g_nt_env_lock sync.IrqSpinlock
 
 @repr("C")
 pub struct NtRegVal {
@@ -1295,7 +1298,9 @@ pub fn nt_resolve_path(win_path *raw u8, win_len int, is_write bool, out $&NtRes
 }
 
 fn nt_alloc_handle(kind u8, blk_idx i16, dev_idx i16, total_bytes u64, readonly u8, flags u32) u64 {
+    cur_pid := kproc.proc_current_pid()
     unsafe {
+        _g := g_nt_env_lock.acquire()
         $i := 0
         while i < NT_MAX_HANDLES {
             h := nt_handle_at(i)
@@ -1308,12 +1313,29 @@ fn nt_alloc_handle(kind u8, blk_idx i16, dev_idx i16, total_bytes u64, readonly 
                 (*h).total_bytes = total_bytes
                 (*h).readonly = readonly
                 (*h).flags = flags
+                (*h).owner_pid = cur_pid
                 << NT_HANDLE_BASE + u64(i)
             }
             i += 1
         }
     }
     << 0xFFFFFFFFFFFFFFFFu64
+}
+
+pub fn nt_cleanup_proc_handles() {
+    cur_pid := kproc.proc_current_pid()
+    if cur_pid == u32(0) { << }
+    unsafe {
+        _g := g_nt_env_lock.acquire()
+        $i := 0
+        while i < NT_MAX_HANDLES {
+            h := nt_handle_at(i)
+            if (*h).used != u8(0) && (*h).owner_pid == cur_pid {
+                mem.memset(h as *raw u8, u8(0), sizeof(NtHandle))
+            }
+            i += 1
+        }
+    }
 }
 
 pub fn nt_is_nt_handle(h u64) bool {
@@ -1402,9 +1424,12 @@ pub fn nt_env_open_path(win_path *raw u8, win_len int, access u32, disp u32) u64
 pub fn nt_handle_close(h u64) bool {
     if !nt_is_nt_handle(h) { << false }
     idx := int(h - NT_HANDLE_BASE)
+    cur_pid := kproc.proc_current_pid()
     unsafe {
+        _g := g_nt_env_lock.acquire()
         nh := nt_handle_at(idx)
         if (*nh).used == u8(0) { << false }
+        if cur_pid != u32(0) && (*nh).owner_pid != u32(0) && (*nh).owner_pid != cur_pid { << false }
         mem.memset(nh as *raw u8, u8(0), sizeof(NtHandle))
     }
     << true

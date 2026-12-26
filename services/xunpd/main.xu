@@ -281,7 +281,7 @@ fn xunpd_serve_loop() int {
         if bcmd == "STOP" { <- }
 
         $ev_key := u64(0)
-        wrc := xunp.xunp_waitset_wait(ws_h, $&ev_key, u64(5))
+        wrc := xunp.xunp_waitset_wait(ws_h, $&ev_key, u64(25))
         if wrc == sys.KERR_CANCELED {
             <-
         }

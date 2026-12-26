@@ -603,7 +603,7 @@ fn pkgd_serve_loop() int {
         if bcmd == "STOP" { <- }
 
         $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
-        wrc := sysd.rt_waitset_wait(ws_h, $&ev, u64(5))
+        wrc := sysd.rt_waitset_wait(ws_h, $&ev, u64(25))
         if wrc == sys.KERR_CANCELED { <- }
         if wrc > 0 {
             $ctag := 0

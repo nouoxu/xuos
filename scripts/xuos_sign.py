@@ -13,6 +13,7 @@ packed into disk images.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import os
 import struct
@@ -213,26 +214,38 @@ def _xu_env() -> dict[str, str]:
 
 def ensure_host_signer() -> str:
     os.makedirs(HOST_SIGNER_DIR, exist_ok=True)
-    need_src = True
-    if os.path.exists(HOST_SIGNER_SRC):
-        with open(HOST_SIGNER_SRC, "r", encoding="utf-8") as f:
-            if f.read() == _HELPER_XU:
-                need_src = False
-    if need_src:
-        with open(HOST_SIGNER_SRC, "w", encoding="utf-8") as f:
-            f.write(_HELPER_XU)
-    if need_src or not os.path.exists(HOST_SIGNER_BIN):
-        xu = _find_xu()
-        res = subprocess.run(
-            [xu, "build", HOST_SIGNER_SRC, "-o", HOST_SIGNER_BIN],
-            env=_xu_env(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        if res.returncode != 0:
-            sys.stderr.write(res.stdout)
-            raise RuntimeError(f"failed to build host signer: rc={res.returncode}")
+    lock_path = os.path.join(HOST_SIGNER_DIR, ".lock")
+    with open(lock_path, "w", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            need_src = True
+            if os.path.exists(HOST_SIGNER_SRC):
+                with open(HOST_SIGNER_SRC, "r", encoding="utf-8") as f:
+                    if f.read() == _HELPER_XU:
+                        need_src = False
+            if need_src:
+                src_tmp = f"{HOST_SIGNER_SRC}.tmp.{os.getpid()}"
+                with open(src_tmp, "w", encoding="utf-8") as f:
+                    f.write(_HELPER_XU)
+                os.replace(src_tmp, HOST_SIGNER_SRC)
+            if need_src or not os.path.exists(HOST_SIGNER_BIN):
+                xu = _find_xu()
+                bin_tmp = f"{HOST_SIGNER_BIN}.tmp.{os.getpid()}"
+                res = subprocess.run(
+                    [xu, "build", HOST_SIGNER_SRC, "-o", bin_tmp],
+                    env=_xu_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                if res.returncode != 0:
+                    if os.path.exists(bin_tmp):
+                        os.unlink(bin_tmp)
+                    sys.stderr.write(res.stdout)
+                    raise RuntimeError(f"failed to build host signer: rc={res.returncode}")
+                os.replace(bin_tmp, HOST_SIGNER_BIN)
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
     return HOST_SIGNER_BIN
 
 
@@ -241,13 +254,21 @@ def ensure_keys() -> str:
     if not key_dir:
         key_dir = os.path.join(ROOT, "build", "signing_keys")
     os.makedirs(key_dir, exist_ok=True)
-    for fname, label in _DEV_SEED_LABELS.items():
-        fpath = os.path.join(key_dir, fname)
-        if not os.path.exists(fpath):
-            seed = hashlib.sha256(label).digest()
-            with open(fpath, "wb") as f:
-                f.write(seed)
-            os.chmod(fpath, 0o600)
+    lock_path = os.path.join(key_dir, ".lock")
+    with open(lock_path, "w", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            for fname, label in _DEV_SEED_LABELS.items():
+                fpath = os.path.join(key_dir, fname)
+                if not os.path.exists(fpath):
+                    seed = hashlib.sha256(label).digest()
+                    tmp_path = f"{fpath}.tmp.{os.getpid()}"
+                    with open(tmp_path, "wb") as f:
+                        f.write(seed)
+                    os.chmod(tmp_path, 0o600)
+                    os.replace(tmp_path, fpath)
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
     return key_dir
 
 
@@ -315,6 +336,63 @@ def xex_canonical_sig_msg(buf: bytes | bytearray) -> bytes:
     return b"XUOS-XEX-SIG-V1:" + h.digest()
 
 
+def _compact_xex_trailing_bss(data: bytearray) -> int:
+    """Idempotently trim trailing all-zero 4 KiB pages from the final writable XEX_SEG_DATA segment.
+
+    Leaves `memsz` untouched so loaders zero-fill `.bss`, and removes the corresponding
+    trailing SHA-256 page hash entries before updating `hash_off` and `hash_page_count`.
+    """
+    seg_off, seg_cnt = struct.unpack_from("<IH", data, 40)
+    reloc_off, reloc_cnt = struct.unpack_from("<II", data, 52)
+    hash_off, hash_cnt = struct.unpack_from("<II", data, 60)
+    if seg_cnt < 1 or hash_cnt < 1 or hash_off < 128 or hash_off + hash_cnt * 32 != len(data):
+        return 0
+    si = seg_cnt - 1
+    desc_off = seg_off + si * 48
+    if desc_off + 48 > len(data):
+        return 0
+    kind, sflags, vaddr, memsz, foff, fsz, _align = struct.unpack_from("<IIQQQQQ", data, desc_off)
+    # Only compact final writable non-exec XEX_SEG_DATA (kind=3, W=2, X=4) directly before hash table.
+    if kind != 3 or (sflags & 4) != 0 or (sflags & 2) == 0:
+        return 0
+    if fsz < 8192 or (foff & 0xFFF) != 0 or (fsz & 0xFFF) != 0 or foff + fsz != hash_off:
+        return 0
+    arch = struct.unpack_from("<H", data, 6)[0]
+    rel_width = 4 if arch in (3, 4) else 8
+    orig_pages = fsz // 4096
+    min_pages = 1
+    for ri in range(reloc_cnt):
+        roff = reloc_off + ri * 16
+        if roff + 16 > len(data):
+            break
+        rva, _add = struct.unpack_from("<QQ", data, roff)
+        if vaddr <= rva < vaddr + fsz:
+            need_p = ((rva - vaddr + rel_width) + 4095) // 4096
+            if need_p > min_pages:
+                min_pages = need_p
+    zero_page = b"\x00" * 4096
+    keep_pages = orig_pages
+    while keep_pages > min_pages:
+        p_off = foff + (keep_pages - 1) * 4096
+        if data[p_off : p_off + 4096] == zero_page:
+            keep_pages -= 1
+        else:
+            break
+    if keep_pages >= orig_pages:
+        return 0
+    drop_pages = orig_pages - keep_pages
+    if drop_pages >= hash_cnt:
+        return 0
+    new_fsz = keep_pages * 4096
+    new_hash_cnt = hash_cnt - drop_pages
+    new_hash_off = foff + new_fsz
+    kept_hashes = bytes(data[hash_off : hash_off + new_hash_cnt * 32])
+    data[new_hash_off:] = kept_hashes
+    struct.pack_into("<Q", data, desc_off + 32, new_fsz)
+    struct.pack_into("<II", data, 60, new_hash_off, new_hash_cnt)
+    return drop_pages * 4096
+
+
 def sign_xex_file(path: str, key_dir: str, key_id: int = XEX_SIG_KEY_ROOT_V3) -> None:
     with open(path, "rb") as f:
         data = bytearray(f.read())
@@ -346,6 +424,8 @@ def sign_xex_file(path: str, key_dir: str, key_id: int = XEX_SIG_KEY_ROOT_V3) ->
                 max_end = hash_end
             if max_end <= len(data) <= max_end + 3:
                 del data[max_end:]
+
+    _compact_xex_trailing_bss(data)
 
     pad = (-len(data)) & 3
     if pad:

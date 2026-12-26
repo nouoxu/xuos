@@ -90,7 +90,7 @@ pub fn load_xex_binary_tier(bin_buf *raw u8, bin_size int, user_pml4 u64, requir
                 << false
             }
             unsafe {
-                mem.memset(frame as *raw u8, u8(0), 4096)
+                mem.memset(x64.vmm_phys_to_hhdm(frame) as *raw u8, u8(0), 4096)
             }
             off_in_seg := u64(pi * 4096)
             if off_in_seg < seg.filesz {
@@ -100,12 +100,12 @@ pub fn load_xex_binary_tier(bin_buf *raw u8, bin_size int, user_pml4 u64, requir
                 }
                 src_off := seg.file_off + off_in_seg
                 unsafe {
-                    mem.memcpy(frame as *raw u8, ((bin_buf as usize) + usize(src_off)) as *raw u8, int(copy_len))
+                    mem.memcpy(x64.vmm_phys_to_hhdm(frame) as *raw u8, ((bin_buf as usize) + usize(src_off)) as *raw u8, int(copy_len))
                 }
             }
             if signed && pi < file_pages {
                 unsafe {
-                    ksha256(frame as *raw u8, 4096, ($&digest[0]) as *raw u8)
+                    ksha256(x64.vmm_phys_to_hhdm(frame) as *raw u8, 4096, ($&digest[0]) as *raw u8)
                     exp_ptr := ((bin_buf as usize) + usize(parsed.hash_off) + usize(page_hash_idx * 32)) as *raw u8
                     $hi := 0
                     while hi < 32 {

@@ -404,7 +404,7 @@ pub fn commpage_print_vm_stat() {
         ps := pmm.pmm_state()
         vs := x64.vmm_state()
         total := (*ps).total_frames
-        free_f := (*ps).free_frames
+        free_f := int((*ps).free_frames)
         active := total - free_f
         x64.serial_puts("Mach Virtual Memory Statistics: (page size of 4096 bytes)\n")
         x64.serial_puts("Pages free:                               ")

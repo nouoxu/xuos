@@ -4,6 +4,7 @@ $x64
 
 #core/fmt
 #core/mem
+#core/sync
 #xuos/hal/pmm
 #xuos/hal/x64
 kproc #xuos/proc
@@ -35,6 +36,7 @@ struct SbxRule {
     prefix [28]u8
 }
 
+static $g_sbx_lock sync.IrqSpinlock
 static $g_sbx_profile int
 static $g_sbx_rule_count int
 static $g_sbx_rules [SBX_MAX_RULES]SbxRule
@@ -60,7 +62,7 @@ fn sbx_cstr_prefix_match(target *raw u8, target_len int, pref *raw u8, plen int)
     << true
 }
 
-fn sbx_add_rule(allow bool, op int, pref string) {
+fn sbx_add_rule_locked(allow bool, op int, pref string) {
     unsafe {
         if g_sbx_rule_count >= SBX_MAX_RULES {
             <<
@@ -80,7 +82,7 @@ fn sbx_add_rule(allow bool, op int, pref string) {
     }
 }
 
-pub fn sandbox_reset_process() {
+fn sandbox_reset_locked() {
     unsafe {
         g_sbx_profile = SBX_PROFILE_NONE
         g_sbx_rule_count = 0
@@ -88,42 +90,48 @@ pub fn sandbox_reset_process() {
     }
 }
 
+pub fn sandbox_reset_process() {
+    unsafe {
+        _g := g_sbx_lock.acquire()
+        sandbox_reset_locked()
+    }
+}
+
 /// Compiles an Apple Seatbelt profile (`kSBXProfile*`) into ordered MAC enforcement rules (last matching rule wins).
 pub fn sandbox_apply_profile(profile_id int) bool {
-    sandbox_reset_process()
-    if profile_id == SBX_PROFILE_NONE {
-        << true
-    }
     unsafe {
+        _g := g_sbx_lock.acquire()
+        sandbox_reset_locked()
+        if profile_id == SBX_PROFILE_NONE {
+            << true
+        }
         g_sbx_profile = profile_id
+        if profile_id == SBX_PROFILE_NO_INTERNET {
+            sbx_add_rule_locked(true, 0, "")
+            sbx_add_rule_locked(false, SBX_OP_NET_OUTBOUND, "")
+            << true
+        }
+        if profile_id == SBX_PROFILE_NO_WRITE_EXCEPT_TMP {
+            sbx_add_rule_locked(true, 0, "")
+            sbx_add_rule_locked(false, SBX_OP_FILE_WRITE, "")
+            sbx_add_rule_locked(true, SBX_OP_FILE_WRITE, "/tmp/")
+            sbx_add_rule_locked(false, SBX_OP_MACH_LOOKUP, "org.xulang.private")
+            << true
+        }
+        if profile_id == SBX_PROFILE_PURE_COMPUTATION {
+            sbx_add_rule_locked(false, 0, "")
+            sbx_add_rule_locked(true, SBX_OP_SYSCTL_READ, "hw.")
+            << true
+        }
+        sandbox_reset_locked()
     }
-    if profile_id == SBX_PROFILE_NO_INTERNET {
-        sbx_add_rule(true, 0, "")
-        sbx_add_rule(false, SBX_OP_NET_OUTBOUND, "")
-        << true
-    }
-    if profile_id == SBX_PROFILE_NO_WRITE_EXCEPT_TMP {
-        // (version 1) (allow default) (deny file-write*) (allow file-write* (subpath "/tmp/"))
-        // (deny mach-lookup (global-name "org.xulang.private"))
-        sbx_add_rule(true, 0, "")
-        sbx_add_rule(false, SBX_OP_FILE_WRITE, "")
-        sbx_add_rule(true, SBX_OP_FILE_WRITE, "/tmp/")
-        sbx_add_rule(false, SBX_OP_MACH_LOOKUP, "org.xulang.private")
-        << true
-    }
-    if profile_id == SBX_PROFILE_PURE_COMPUTATION {
-        // Deny everything except sysctl read & /dev/null
-        sbx_add_rule(false, 0, "")
-        sbx_add_rule(true, SBX_OP_SYSCTL_READ, "hw.")
-        << true
-    }
-    sandbox_reset_process()
     << false
 }
 
 /// Evaluates the active TrustedBSD MAC / Seatbelt policy on `(op, target[0..target_len))`.
 pub fn sandbox_check_op(op int, target *raw u8, target_len int) bool {
     unsafe {
+        _g := g_sbx_lock.acquire()
         if g_sbx_profile == SBX_PROFILE_NONE || g_sbx_rule_count == 0 {
             << true
         }

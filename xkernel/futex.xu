@@ -296,12 +296,36 @@ pub fn futex_wake(key_hi u64, key_lo u64, max_wake int, bitset u32) int {
     }
     bidx := futex_bucket_index(key_hi, key_lo)
 
-    // Path A: Broadcast wake-all uses Abort Gate + O(1) bulk detach + split wake outside locks.
+    // Path A: Broadcast wake-all selectively detaches ONLY matching key nodes under bucket lock,
+    // leaving colliding unrelated waiters untouched so concurrent timeouts never race.
     if max_wake >= FUTEX_MAX_WAITERS && bitset == FUTEX_BITSET_MATCH_ANY {
         $head := 0 as *raw sync.WaitNode
+        $tail := 0 as *raw sync.WaitNode
         unsafe {
             wqp := (&g_futex_buckets[bidx].wq) as *raw sync.WaitQueue
-            head = (*wqp).abort_and_detach_all()
+            lp := (&(*wqp).lock) as *raw sync.IrqSpinlock
+            (*lp).lock()
+            _ := (*wqp).bump_abort_epoch()
+            $cur := (*wqp).head
+            while cur != 0 as *raw sync.WaitNode {
+                nxt := (*cur).next
+                w := cur as *raw FutexWaiter
+                if (*w).key_hi == key_hi && (*w).key_lo == key_lo {
+                    (*wqp).unlink_node_locked(cur)
+                    (*cur).next = 0 as *raw sync.WaitNode
+                    (*cur).prev = 0 as *raw sync.WaitNode
+                    (*cur).state = u32(sync.WAIT_ABORTED)
+                    if tail == 0 as *raw sync.WaitNode {
+                        head = cur
+                        tail = cur
+                    } else {
+                        (*tail).next = cur
+                        tail = cur
+                    }
+                }
+                cur = nxt
+            }
+            (*lp).unlock()
             if true {
                 _g := g_futex_pool_lock.acquire()
                 g_futex_bulk_detaches += u64(1)

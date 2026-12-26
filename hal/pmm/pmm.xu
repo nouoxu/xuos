@@ -17,9 +17,9 @@ const PCP_BATCH = 16
 @repr("C")
 pub struct PmmState {
     pub mem_bytes u64
+    pub free_frames u64
+    pub used_frames u64
     pub total_frames int
-    pub free_frames int
-    pub used_frames int
     pub reserved_frames int
     pub next_hint int
     pub lock sync.IrqSpinlock
@@ -345,9 +345,9 @@ pub fn pmm_init_region(cfg *raw PmmRegionConfig) {
         st := pmm_state()
         *st = PmmState{
             mem_bytes: u64(frames) * u64(PAGE_SIZE),
+            free_frames: u64(frames - init_used),
+            used_frames: u64(init_used),
             total_frames: frames,
-            free_frames: frames - init_used,
-            used_frames: init_used,
             reserved_frames: init_used,
             next_hint: rsvd,
             lock: sync.irq_spinlock_new()
@@ -563,7 +563,7 @@ fn pmm_claim_bitmap_batch(out_frames *raw int, max_count int) int {
             if !pmm_test_bit(f) {
                 pmm_set_bit(f)
                 arch.atomic_store_u16(pmm_refcnt_ptr(f), u16(0))
-                *(((out_frames as usize) + usize(got * 8)) as *raw int) = f
+                *(((out_frames as usize) + usize(got * sizeof(int))) as *raw int) = f
                 got += 1
             }
             f += 1
@@ -598,7 +598,7 @@ pub fn pmm_alloc_frame() u64 {
             }
         }
         if addr != u64(0) {
-            mem.memset(addr as *raw u8, u8(0), PAGE_SIZE)
+            mem.memset(hal.arch_pa_to_kva(addr) as *raw u8, u8(0), PAGE_SIZE)
             << addr
         }
 
@@ -644,7 +644,7 @@ pub fn pmm_alloc_frame() u64 {
         }
     }
     if addr != u64(0) {
-        mem.memset(addr as *raw u8, u8(0), PAGE_SIZE)
+        mem.memset(hal.arch_pa_to_kva(addr) as *raw u8, u8(0), PAGE_SIZE)
     }
     << addr
 }
@@ -699,7 +699,7 @@ pub fn pmm_alloc_contiguous(count int) u64 {
         addr = pmm_alloc_contiguous_locked(count)
     }
     if addr != u64(0) {
-        mem.memset(addr as *raw u8, u8(0), count * PAGE_SIZE)
+        mem.memset(hal.arch_pa_to_kva(addr) as *raw u8, u8(0), count * PAGE_SIZE)
     }
     << addr
 }
