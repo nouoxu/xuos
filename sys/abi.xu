@@ -123,6 +123,8 @@ pub const AUTH_FLAG_SYSTEM      = u8(1)
 pub const AUTH_FLAG_CAN_ELEVATE = u8(2)
 
 pub const XURING_MAGIC          = 0x474E495255583031u64
+pub const XURING_SQ_CAP         = 32
+pub const XURING_CQ_CAP         = 32
 pub const XURING_SQ_OFF         = 64
 pub const XURING_CQ_OFF         = 1344
 pub const RING_INP_OFF          = 2176
@@ -130,13 +132,21 @@ pub const RING_INP_CAP          = 1024
 pub const RING_TCP_OFF          = 3200
 pub const RING_VFS_OFF          = 3712
 
-pub const XURING_OP_VFS_READ    = u8(8)
-pub const XURING_VFS_OP_STAT    = u64(1) << u64(32)
+pub const XURING_OP_NOP          = u8(1)
+pub const XURING_OP_WAITSET_POLL = u8(5)
+pub const XURING_OP_VFS_READ     = u8(8)
+pub const XURING_OP_NET_TCP      = u8(9)
+pub const XURING_OP_UI_STEP      = u8(10)
+pub const XURING_OP_VFS_WRITE    = u8(11)
+pub const XURING_VFS_OP_DATA          = u64(0) << u64(32)
+pub const XURING_VFS_OP_STAT          = u64(1) << u64(32)
+pub const XURING_VFS_OP_SYNC          = u64(6) << u64(32)
+pub const XURING_VFS_OP_WRITE_NOTRUNC = u64(7) << u64(32)
 pub const VMO_MAX_PAGES         = 4194304
-pub const XURING_OP_NET_TCP     = u8(9)
-pub const XURING_OP_UI_STEP     = u8(10)
 pub const XURING_SQE_RING_BUF   = u8(1)
 pub const XURING_SQE_VMO_IO     = u8(2)
+pub const XURING_SQE_IO_LINK    = u8(4)
+pub const XURING_SQE_HARD_LINK  = u8(8)
 
 pub const RIGHT_READ            = u64(1)
 pub const RIGHT_WRITE           = u64(2)

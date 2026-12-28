@@ -14,6 +14,8 @@ static $g_fb_vmo_bytes u64 = u64(0)
 static $g_ring_input_stash_len int = 0
 static $g_ring_input_cap_ok int = 0
 static $g_netd_stream_id u16 = u16(0)
+static $g_ring_enter_syscalls u64 = u64(0)
+static $g_ring_completed_cqes u64 = u64(0)
 
 fn ring_netd_crc32c(ptr u64, n int) u32 {
     if ptr == u64(0) || n <= 0 { << u32(0) }
@@ -216,9 +218,11 @@ fn ring_submit_one(sqe AppSqe, out_aux $&u64) i64 {
         *sq_ptr = sqe
         (*hdr).sq_tail = sq_t + u32(1)
         rc := arch.syscall2(XU_SYS_RING_ENTER, g_ring_h, u64(1))
+        g_ring_enter_syscalls += u64(1)
         if rc == u64(0) || rc >= 0xFFFFFFFFFFFFF000u64 {
             << i64(-10)
         }
+        g_ring_completed_cqes += rc
         cq_h := (*hdr).cq_head
         cq_idx := int(cq_h & u32(31))
         cq_ptr := (g_ring_va + u64(XURING_CQ_OFF + cq_idx * 24)) as *raw AppCqe
@@ -227,6 +231,139 @@ fn ring_submit_one(sqe AppSqe, out_aux $&u64) i64 {
         (*hdr).cq_head = (*hdr).cq_tail
         << res
     }
+}
+
+pub fn ring_enter_syscalls_total() u64 {
+    unsafe { << g_ring_enter_syscalls }
+}
+
+pub fn ring_completed_cqes_total() u64 {
+    unsafe { << g_ring_completed_cqes }
+}
+
+// Phase 1 io_uring-style batched SQ/CQ submission: writes 1..32 SQEs into the
+// shared-memory SQ ring, advances `sq_tail` once, executes one `XU_SYS_RING_ENTER`
+// syscall, and drains all produced CQEs from the CQ ring.
+pub fn ring_submit_batch(sqes &[]AppSqe, out_cqes $&[]AppCqe) int {
+    n := sqes.len
+    if n <= 0 || n > XURING_SQ_CAP || out_cqes.len < n {
+        << -1
+    }
+    if !ensure_app_xuring() {
+        << -11
+    }
+    unsafe {
+        hdr := g_ring_va as *raw AppRingHeader
+        sq_t := (*hdr).sq_tail
+        $i := 0
+        while i < n {
+            sq_idx := int((sq_t + u32(i)) & u32(31))
+            sq_ptr := (g_ring_va + u64(XURING_SQ_OFF + sq_idx * 40)) as *raw AppSqe
+            *sq_ptr = sqes[i]
+            i += 1
+        }
+        (*hdr).sq_tail = sq_t + u32(n)
+        rc := arch.syscall2(XU_SYS_RING_ENTER, g_ring_h, u64(n))
+        g_ring_enter_syscalls += u64(1)
+        if rc == u64(0) || rc >= 0xFFFFFFFFFFFFF000u64 {
+            << -10
+        }
+        $done := int(rc)
+        if done > n { done = n }
+        g_ring_completed_cqes += u64(done)
+        cq_h := (*hdr).cq_head
+        $j := 0
+        while j < done {
+            cq_idx := int((cq_h + u32(j)) & u32(31))
+            cq_ptr := (g_ring_va + u64(XURING_CQ_OFF + cq_idx * 24)) as *raw AppCqe
+            out_cqes[j] = *cq_ptr
+            j += 1
+        }
+        (*hdr).cq_head = (*hdr).cq_tail
+        << done
+    }
+}
+
+pub fn ring_sqe_vfs_read(path_off int, path_len int, file_off u64, dst_addr u64, max_len u32, flags u8, user_data u64) AppSqe {
+    << AppSqe{
+        opcode: XURING_OP_VFS_READ,
+        flags: flags,
+        pad0: u16(path_len),
+        handle: i32(path_off),
+        arg0: XURING_VFS_OP_DATA | (file_off & u64(0x0FFFFFFF)),
+        addr: dst_addr,
+        len: max_len,
+        attach_h: i32(0),
+        user_data: user_data
+    }
+}
+
+pub fn ring_sqe_vfs_write(path_off int, path_len int, file_off u64, src_addr u64, write_len u32, flags u8, user_data u64) AppSqe {
+    << AppSqe{
+        opcode: XURING_OP_VFS_WRITE,
+        flags: flags,
+        pad0: u16(path_len),
+        handle: i32(path_off),
+        arg0: XURING_VFS_OP_DATA | (file_off & u64(0x0FFFFFFF)),
+        addr: src_addr,
+        len: write_len,
+        attach_h: i32(0),
+        user_data: user_data
+    }
+}
+
+pub fn ring_sqe_vfs_fsync(path_off int, path_len int, user_data u64) AppSqe {
+    << AppSqe{
+        opcode: XURING_OP_VFS_WRITE,
+        flags: u8(0),
+        pad0: u16(path_len),
+        handle: i32(path_off),
+        arg0: XURING_VFS_OP_SYNC,
+        addr: u64(0),
+        len: u32(0),
+        attach_h: i32(0),
+        user_data: user_data
+    }
+}
+
+pub fn ring_sqe_waitset_poll(ws_h int, max_ev int, out_addr u64, flags u8, user_data u64) AppSqe {
+    << AppSqe{
+        opcode: XURING_OP_WAITSET_POLL,
+        flags: flags,
+        pad0: u16(0),
+        handle: i32(ws_h),
+        arg0: u64(max_ev),
+        addr: out_addr,
+        len: u32(0),
+        attach_h: i32(0),
+        user_data: user_data
+    }
+}
+
+pub fn ring_vfs_fsync(path &string) bool {
+    if path.len <= 0 || path.len > 104 || !ensure_app_xuring() {
+        << false
+    }
+    unsafe {
+        pdesc := path as *raw u64
+        app_copy_bytes(g_ring_va + u64(RING_VFS_OFF), *pdesc, path.len)
+    }
+    $aux := u64(0)
+    res := ring_submit_one(ring_sqe_vfs_fsync(RING_VFS_OFF, path.len, u64(10)), $&aux)
+    << res >= i64(0)
+}
+
+pub fn ring_waitset_poll_key(ws_h int, max_ev int, out_key $&u64) int {
+    *out_key = u64(0)
+    if ws_h <= 0 || max_ev <= 0 || max_ev > 16 || !ensure_app_xuring() {
+        << -1
+    }
+    $aux := u64(0)
+    res := ring_submit_one(ring_sqe_waitset_poll(ws_h, max_ev, u64(0), u8(0), u64(11)), $&aux)
+    if res > i64(0) {
+        *out_key = aux
+    }
+    << int(res)
 }
 
 pub fn ring_fb_map() u64 {

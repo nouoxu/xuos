@@ -561,6 +561,126 @@ fn test_move_and_vfs_subops() bool {
     << ok
 }
 
+fn test_xuring_phase1_rw_fsync_poll() bool {
+    free0 := hal_free_frames()
+    $ok := true
+    if true {
+        ht := handle_table_create()
+        $ea := u32(0)
+        $eb := u32(0)
+        unsafe {
+            if chan_create_pair_raw(($&ea) as *raw u32, ($&eb) as *raw u32) != KERR_OK {
+                ok = false
+            }
+        }
+        ep_a := chan_wrap(ea)
+        ep_b := chan_wrap(eb)
+        $ws := waitset_create()
+        $rid := u32(0)
+        $rvid := u32(0)
+        unsafe {
+            if xuring_create_raw(($&rid) as *raw u32, ($&rvid) as *raw u32) != KERR_OK {
+                ok = false
+            }
+        }
+        ring_r := xuring_from_raw(rid)
+        rvmo_r := vmo_from_raw(rvid)
+        h_ws := ht.insert(OBJ_WAITSET, ws.into_raw(), RIGHT_WAIT)
+        if !ht.is_valid() || h_ws <= 0 || !ep_a.is_valid() || !ep_b.is_valid() || !ring_r.is_valid() || !rvmo_r.is_valid() {
+            ok = false
+        } else {
+            // Bind WaitSet to ep_b and send 1 byte on ep_a so POLL completes immediately.
+            $ws_id := u32(0)
+            $tx := [4]u8{u8(0x50), u8(0x31), u8(0x49), u8(0x4F)} // "P1IO"
+            unsafe {
+                if ht.resolve(h_ws, OBJ_WAITSET, RIGHT_WAIT, ($&ws_id) as *raw u32) != KERR_OK {
+                    ok = false
+                } else {
+                    wsr := waitset_ref(ws_id)
+                    if wsr.bind_channel(eb, SIG_READABLE, u64(0x20190001)) != KERR_OK {
+                        ok = false
+                    }
+                }
+                if chan_send_raw(ea, u32(19), ($&tx[0]) as *raw u8, 4, u32(0)) != KERR_OK {
+                    ok = false
+                }
+            }
+            rpa_raw := xuring_vmo_pa(rid)
+            if rpa_raw == u64(0) {
+                ok = false
+            } else {
+                rpa := hal_pa_to_kva(rpa_raw)
+                path := "/tmp/xuring_p1.bin"
+                unsafe {
+                    hdr := usize(rpa) as *raw XuRingHeader
+                    p_off := XURING_ARENA_OFF
+                    w_off := XURING_ARENA_OFF + 64
+                    r_off := XURING_ARENA_OFF + 128
+                    $pi := 0
+                    while pi < path.len {
+                        *(usize(rpa + u64(p_off + pi)) as *raw u8) = u8(path[pi] & 255)
+                        pi += 1
+                    }
+                    $wi := 0
+                    while wi < 4 {
+                        *(usize(rpa + u64(w_off + wi)) as *raw u8) = tx[wi]
+                        wi += 1
+                    }
+                    sq0 := usize(rpa + u64(XURING_SQ_OFF)) as *raw XuSqe
+                    sq1 := usize(rpa + u64(XURING_SQ_OFF + sizeof(XuSqe))) as *raw XuSqe
+                    sq2 := usize(rpa + u64(XURING_SQ_OFF + 2 * sizeof(XuSqe))) as *raw XuSqe
+                    sq3 := usize(rpa + u64(XURING_SQ_OFF + 3 * sizeof(XuSqe))) as *raw XuSqe
+                    *sq0 = XuSqe{opcode: XURING_OP_VFS_WRITE, flags: XURING_SQE_RING_BUF, pad0: u16(path.len), handle: i32(p_off), arg0: XURING_VFS_OP_DATA, addr: u64(w_off), len: u32(4), attach_h: i32(0), user_data: u64(3001)}
+                    *sq1 = XuSqe{opcode: XURING_OP_VFS_WRITE, flags: u8(0), pad0: u16(path.len), handle: i32(p_off), arg0: XURING_VFS_OP_SYNC, addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(3002)}
+                    *sq2 = XuSqe{opcode: XURING_OP_VFS_READ, flags: XURING_SQE_RING_BUF, pad0: u16(path.len), handle: i32(p_off), arg0: XURING_VFS_OP_DATA, addr: u64(r_off), len: u32(4), attach_h: i32(0), user_data: u64(3003)}
+                    *sq3 = XuSqe{opcode: XURING_OP_WAITSET_POLL, flags: u8(0), pad0: u16(0), handle: i32(h_ws), arg0: u64(4), addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(3004)}
+                    (*hdr).sq_tail = u32(4)
+                    done := xuring_enter(rid, u32(ht.id), u32(4))
+                    cq0 := usize(rpa + u64(XURING_CQ_OFF)) as *raw XuCqe
+                    cq1 := usize(rpa + u64(XURING_CQ_OFF + sizeof(XuCqe))) as *raw XuCqe
+                    cq2 := usize(rpa + u64(XURING_CQ_OFF + 2 * sizeof(XuCqe))) as *raw XuCqe
+                    cq3 := usize(rpa + u64(XURING_CQ_OFF + 3 * sizeof(XuCqe))) as *raw XuCqe
+                    if done != 4 || (*hdr).submitted != u64(4) || (*hdr).completed != u64(4) {
+                        ok = false
+                    }
+                    // Poll must always observe the signaled channel key.
+                    if (*cq3).res != i64(1) || (*cq3).aux != u64(0x20190001) {
+                        ok = false
+                    }
+                    if (*cq0).res == i64(4) {
+                        // VFS mounted: verify fsync + read-back payload + unlink cleanup.
+                        $rok := true
+                        $ri := 0
+                        while ri < 4 {
+                            if *(usize(rpa + u64(r_off + ri)) as *raw u8) != tx[ri] {
+                                rok = false
+                            }
+                            ri += 1
+                        }
+                        if (*cq1).res < i64(0) || (*cq2).res != i64(4) || !rok {
+                            ok = false
+                        }
+                        sq4 := usize(rpa + u64(XURING_SQ_OFF + 4 * sizeof(XuSqe))) as *raw XuSqe
+                        *sq4 = XuSqe{opcode: XURING_OP_VFS_WRITE, flags: u8(0), pad0: u16(path.len), handle: i32(p_off), arg0: XURING_VFS_OP_UNLINK, addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(3005)}
+                        (*hdr).sq_tail = u32(5)
+                        _ := xuring_enter(rid, u32(ht.id), u32(1))
+                    } else if (*cq0).res != i64(KERR_NOT_SUPPORTED) {
+                        ok = false
+                    }
+                }
+            }
+        }
+        _ := ep_a.is_valid()
+        _ := ep_b.is_valid()
+        _ := ring_r.is_valid()
+        _ := rvmo_r.is_valid()
+    }
+    if hal_free_frames() != free0 || xuring_active_count() != u32(0) || vmo_active_count() != u32(0) || chan_active_pairs() != u32(0) {
+        ok = false
+    }
+    << ok
+}
+
 pub fn xucore_self_test() bool {
     if !is_ready() {
         << false
@@ -572,6 +692,7 @@ pub fn xucore_self_test() bool {
     ok4 := test_channel_and_waitset()
     ok_arch := test_arch_pillars()
     ok_mv := test_move_and_vfs_subops()
+    ok_p1 := test_xuring_phase1_rw_fsync_poll()
     ok_vfs := vfs_router_selftest()
     ok5 := hal_free_frames() == free_before
 
@@ -580,7 +701,7 @@ pub fn xucore_self_test() bool {
               kerr_to_darwin(KERR_WOULD_BLOCK) == u64(35) &&
               kerr_to_ntstatus(KERR_PEER_CLOSED) == u32(0xC000014B)
 
-    ok := ok1 && ok2 && ok3 && ok4 && ok_arch && ok_mv && ok_vfs && ok5 && ok_err
+    ok := ok1 && ok2 && ok3 && ok4 && ok_arch && ok_mv && ok_p1 && ok_vfs && ok5 && ok_err
     if ok {
         msg := "[XUCORE] raii_frames=OK vmo_cow=OK addrspace=OK caps=OK chan_vmo=OK waitset=OK err_bridge=OK reclaim=OK\n"
         $buf := [128]u8{}
