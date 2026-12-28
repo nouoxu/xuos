@@ -110,7 +110,7 @@ pub fn map_seg_pages(user_pml4 u64, file_buf *raw u8, seg_va u64, seg_memsz u64,
                 if c_end > c_start {
                     src_off := file_off + (c_start - seg_va)
                     dst_off := c_start - page_va
-                    mem.memcpy((frame + dst_off) as *raw u8, ((file_buf as usize) + usize(src_off)) as *raw u8, int(c_end - c_start))
+                    mem.memcpy((x64.vmm_phys_to_hhdm(frame) + dst_off) as *raw u8, ((file_buf as usize) + usize(src_off)) as *raw u8, int(c_end - c_start))
                 }
             }
             if !x64.vmm_map_page(user_pml4, page_va, frame, pte_flags) {
@@ -960,7 +960,7 @@ fn macho_try_read_vfs_path(path *raw u8, plen int, out_pa *raw u64, out_pages *r
     pages := (fsize + 4095) / 4096
     pa := pmm.pmm_alloc_contiguous(pages)
     if pa == u64(0) { << false }
-    got := vfs_read_any_at(path, plen, u64(0), pa as *raw u8, fsize)
+    got := vfs_read_any_at(path, plen, u64(0), x64.vmm_phys_to_hhdm(pa) as *raw u8, fsize)
     if got != fsize {
         pmm.pmm_free_contiguous(pa, pages)
         << false
@@ -1616,7 +1616,7 @@ fn load_macho_binary_ext(bin_buf *raw u8, bin_size int, user_pml4 u64, drv_resol
         << false
     }
     unsafe {
-        tb := tramp_frame as *raw u8
+        tb := x64.vmm_phys_to_hhdm(tramp_frame) as *raw u8
         mem.memset(tb, u8(0x90), 64)
         // +0x00: _clock_gettime
         *(((tb as usize) + usize(0)) as *raw u8) = u8(0xB8)
@@ -1935,7 +1935,8 @@ fn prepare_user_binary_argv_env(
     }
     $hdr_req := 4096
     if fsize_u < u64(4096) { hdr_req = int(fsize_u) }
-    hdr_got := vfs_read_any_at(path, path_len, u64(0), hdr_pa as *raw u8, hdr_req)
+    hdr_kva := x64.vmm_phys_to_hhdm(hdr_pa) as *raw u8
+    hdr_got := vfs_read_any_at(path, path_len, u64(0), hdr_kva, hdr_req)
     if hdr_got < 32 {
         pmm.pmm_free_frame(hdr_pa)
         << u64(0)
@@ -1952,23 +1953,24 @@ fn prepare_user_binary_argv_env(
     $xex_load_bias := u64(0)
     $load_ok := false
     $aux := ElfAuxInfo{phdr_va: u64(0), phent: u64(56), phnum: u64(0), base_va: u64(0), entry_va: u64(0)}
-    magic := rd_u32(hdr_pa as *raw u8, usize(0))
+    magic := rd_u32(hdr_kva, usize(0))
     if magic == u32(0x464C457F) {
         unsafe {
-            load_ok = load_elf_vfs(path, path_len, fsize_u, hdr_pa as *raw u8, hdr_got, user_pml4, ($&entry) as *raw u64, ($&abi) as *raw u64, ($&aux) as *raw ElfAuxInfo)
+            load_ok = load_elf_vfs(path, path_len, fsize_u, hdr_kva, hdr_got, user_pml4, ($&entry) as *raw u64, ($&abi) as *raw u64, ($&aux) as *raw ElfAuxInfo)
         }
-    } else if magic == xkernel.XEX_MAGIC && fsize_u <= u64(16777216) {
+    } else if magic == xkernel.XEX_MAGIC && fsize_u <= u64(67108864) {
         abi = u64(4)
         fsize := int(fsize_u)
         scratch_pages := (fsize + 4095) / 4096
         bin_phys := pmm.pmm_alloc_contiguous(scratch_pages)
         if bin_phys != u64(0) {
-            if vfs_read_any_at(path, path_len, u64(0), bin_phys as *raw u8, fsize) == fsize {
+            bin_kva := x64.vmm_phys_to_hhdm(bin_phys) as *raw u8
+            if vfs_read_any_at(path, path_len, u64(0), bin_kva, fsize) == fsize {
                 broot := xkernel.exec_guard_extract_xapp_root(path, path_len)
                 user_approved := xkernel.exec_guard_is_approved(path, path_len) ||
                                  (broot > 0 && xkernel.exec_guard_is_approved(path, broot))
                 unsafe {
-                    load_ok = load_xex_binary_tier(bin_phys as *raw u8, fsize, user_pml4, !user_approved, ($&entry) as *raw u64, ($&xex_load_bias) as *raw u64)
+                    load_ok = load_xex_binary_tier(bin_kva, fsize, user_pml4, !user_approved, ($&entry) as *raw u64, ($&xex_load_bias) as *raw u64)
                 }
             }
             pmm.pmm_free_contiguous(bin_phys, scratch_pages)
@@ -1979,9 +1981,10 @@ fn prepare_user_binary_argv_env(
         scratch_pages := (fsize + 4095) / 4096
         bin_phys := pmm.pmm_alloc_contiguous(scratch_pages)
         if bin_phys != u64(0) {
-            if vfs_read_any_at(path, path_len, u64(0), bin_phys as *raw u8, fsize) == fsize {
+            bin_kva := x64.vmm_phys_to_hhdm(bin_phys) as *raw u8
+            if vfs_read_any_at(path, path_len, u64(0), bin_kva, fsize) == fsize {
                 unsafe {
-                    load_ok = load_macho_binary(bin_phys as *raw u8, fsize, user_pml4, ($&entry) as *raw u64)
+                    load_ok = load_macho_binary(bin_kva, fsize, user_pml4, ($&entry) as *raw u64)
                 }
             }
             pmm.pmm_free_contiguous(bin_phys, scratch_pages)
@@ -1992,9 +1995,10 @@ fn prepare_user_binary_argv_env(
         scratch_pages := (fsize + 4095) / 4096
         bin_phys := pmm.pmm_alloc_contiguous(scratch_pages)
         if bin_phys != u64(0) {
-            if vfs_read_any_at(path, path_len, u64(0), bin_phys as *raw u8, fsize) == fsize {
+            bin_kva := x64.vmm_phys_to_hhdm(bin_phys) as *raw u8
+            if vfs_read_any_at(path, path_len, u64(0), bin_kva, fsize) == fsize {
                 unsafe {
-                    load_ok = bridge_load_pe(bin_phys as *raw u8, fsize, user_pml4, ($&entry) as *raw u64)
+                    load_ok = bridge_load_pe(bin_kva, fsize, user_pml4, ($&entry) as *raw u64)
                 }
             }
             pmm.pmm_free_contiguous(bin_phys, scratch_pages)
@@ -2033,17 +2037,18 @@ fn prepare_user_binary_argv_env(
         << u64(0)
     }
     unsafe {
-        mem.memset(tls_frame as *raw u8, u8(0), 4096)
+        tls_kva := x64.vmm_phys_to_hhdm(tls_frame)
+        mem.memset(tls_kva as *raw u8, u8(0), 4096)
         if abi == u64(1) || abi == u64(2) || abi == u64(4) {
-            *(tls_frame as *raw u64) = USER_TLS_VA
+            *(tls_kva as *raw u64) = USER_TLS_VA
         } else if abi == u64(3) {
             // Minimal XUOS-tailored Win64 TEB: StackBase (+0x08), StackLimit (+0x10), Self (+0x30),
             // ThreadLocalStoragePointer (+0x58), ProcessEnvironmentBlock (+0x60)
-            *((tls_frame + u64(0x08)) as *raw u64) = USER_ELF_STACK_TOP
-            *((tls_frame + u64(0x10)) as *raw u64) = USER_ELF_STACK_BASE
-            *((tls_frame + u64(0x30)) as *raw u64) = USER_TLS_VA
-            *((tls_frame + u64(0x58)) as *raw u64) = USER_TLS_VA + u64(0x200)
-            *((tls_frame + u64(0x60)) as *raw u64) = USER_TLS_VA + u64(0x400)
+            *((tls_kva + u64(0x08)) as *raw u64) = USER_ELF_STACK_TOP
+            *((tls_kva + u64(0x10)) as *raw u64) = USER_ELF_STACK_BASE
+            *((tls_kva + u64(0x30)) as *raw u64) = USER_TLS_VA
+            *((tls_kva + u64(0x58)) as *raw u64) = USER_TLS_VA + u64(0x200)
+            *((tls_kva + u64(0x60)) as *raw u64) = USER_TLS_VA + u64(0x400)
             if argc > 0 && (arg_pool as usize) != usize(0) && (arg_offs as usize) != usize(0) && (arg_lens as usize) != usize(0) {
                 tr_pa_raw := x64.vmm_translate(user_pml4, USER_WIN_TRAMP_VA)
                 if tr_pa_raw != u64(0) {
@@ -2109,7 +2114,7 @@ fn prepare_user_binary_argv_env(
             x64.vmm_destroy_user_pml4(user_pml4)
             << u64(0)
         }
-        unsafe { mem.memset(tls_neg_frame as *raw u8, u8(0), 4096) }
+        unsafe { mem.memset(x64.vmm_phys_to_hhdm(tls_neg_frame) as *raw u8, u8(0), 4096) }
         if !x64.vmm_map_page(user_pml4, USER_TLS_VA - u64(4096), tls_neg_frame, stk_flags) {
             pmm.pmm_free_frame(tls_neg_frame)
             x64.vmm_destroy_user_pml4(user_pml4)
@@ -2123,13 +2128,14 @@ fn prepare_user_binary_argv_env(
             << u64(0)
         }
         unsafe {
-            mem.memset(si_frame as *raw u8, u8(0), 4096)
+            si_kva := x64.vmm_phys_to_hhdm(si_frame)
+            mem.memset(si_kva as *raw u8, u8(0), 4096)
             cl_si := cpu_local()
             seed_a := (*cl_si).rng_state ^ arch.rdtsc() ^ 0x9E3779B97F4A7C15u64
             seed_b := (seed_a * 0xBF58476D1CE4E5B9u64) ^ (xex_load_bias | u64(1))
             (*cl_si).rng_state = seed_b
             nc := x64.smp_online_cpu_count()
-            si := si_frame as *raw xkernel.XexStartInfo
+            si := si_kva as *raw xkernel.XexStartInfo
             (*si).magic = xkernel.XEX_START_MAGIC
             (*si).abi_version = u32(1)
             (*si).pid = u32(1)
@@ -2665,7 +2671,7 @@ pub fn sys_execve_impl(path_va u64, argv_va u64, envp_va u64) u64 {
 
         cl := cpu_local()
         old_pml4 := (*cl).active_user_pml4
-        sched_reap_clone_threads_for_pml4(old_pml4)
+        reaped_siblings := sched_reap_clone_threads_for_pml4(old_pml4)
 
         vfs_set_proc_exe(($&pbuf[0]) as *raw u8, plen)
         (*cl).active_user_pml4 = new_pml4
@@ -2676,7 +2682,7 @@ pub fn sys_execve_impl(path_va u64, argv_va u64, envp_va u64) u64 {
         sched_update_current_exec_pml4(new_pml4, new_abi, fs_new)
         arch.write_cr3(x64.vmm_prepare_cr3_switch(new_pml4))
         arch.wrmsr(u32(arch.MSR_IA32_FS_BASE), fs_new)
-        if old_pml4 != u64(0) && old_pml4 != new_pml4 {
+        if reaped_siblings && old_pml4 != u64(0) && old_pml4 != new_pml4 {
             x64.vmm_destroy_user_pml4(old_pml4)
         }
         frame_u := (*cl).active_syscall_frame
@@ -3071,12 +3077,13 @@ pub fn run_bin_path(path &string) u64 {
     if pbuf == u64(0) {
         << 0xFFFFFFFFFFFFFFFFu64
     }
+    pva := x64.vmm_phys_to_hhdm(pbuf)
     unsafe {
         for i in 0:path.len {
-            *((pbuf + u64(i)) as *raw u8) = u8(path[i] & 255)
+            *((pva + u64(i)) as *raw u8) = u8(path[i] & 255)
         }
     }
-    rc := user_run_binary(pbuf as *raw u8, path.len)
+    rc := user_run_binary(pva as *raw u8, path.len)
     pmm.pmm_free_frame(pbuf)
     << rc
 }

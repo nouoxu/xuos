@@ -247,7 +247,7 @@ pub fn xex_parse_and_validate_abi(buf *raw u8, buf_len int, expect_arch u16, exp
         << false
     }
     hash_bytes := u64(hash_page_count) * u64(32)
-    if hash_page_count > u32(4096) || u64(hash_off) > u64(buf_len) || hash_bytes > u64(buf_len) - u64(hash_off) {
+    if hash_page_count > u32(16384) || u64(hash_off) > u64(buf_len) || hash_bytes > u64(buf_len) - u64(hash_off) {
         << false
     }
 

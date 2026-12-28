@@ -97,7 +97,7 @@ fn dir_slot_path_ptr(idx int) *raw u8 {
 fn dir_slot_data_ptr(idx int) *raw u8 {
     << ((dir_slot_at(idx) as usize) + usize(offsetof(DirOpenSlot, data))) as *raw u8
 }
-static $g_vfs_io_buf_pa u64 = u64(0)
+static $g_vfs_io_buf_pa [x64.SMP_MAX_CPUS]u64
 @align(16)
 static $g_exec_arg_pool [EXEC_ARG_POOL_CAP]u8
 @align(16)
@@ -114,15 +114,22 @@ static $g_exec_stage2_lens [EXEC_MAX_ARGS]int
 static $g_exec_vfs_lock sync.IrqSpinlock
 
 pub fn vfs_io_buf_ptr() *raw u8 {
+    $cpu := x64.smp_current_cpu_idx()
+    if cpu < 0 || cpu >= x64.SMP_MAX_CPUS { cpu = 0 }
     unsafe {
-        _g := g_exec_vfs_lock.acquire()
-        if g_vfs_io_buf_pa == u64(0) {
-            g_vfs_io_buf_pa = pmm.pmm_alloc_frame()
-            if g_vfs_io_buf_pa != u64(0) {
-                mem.memset(g_vfs_io_buf_pa as *raw u8, u8(0), pmm.PAGE_SIZE)
+        if g_vfs_io_buf_pa[cpu] == u64(0) {
+            _g := g_exec_vfs_lock.acquire()
+            if g_vfs_io_buf_pa[cpu] == u64(0) {
+                pa := pmm.pmm_alloc_frame()
+                if pa != u64(0) {
+                    mem.memset(x64.vmm_phys_to_hhdm(pa) as *raw u8, u8(0), pmm.PAGE_SIZE)
+                    g_vfs_io_buf_pa[cpu] = pa
+                }
             }
         }
-        << g_vfs_io_buf_pa as *raw u8
+        pa := g_vfs_io_buf_pa[cpu]
+        if pa == u64(0) { << 0 as *raw u8 }
+        << x64.vmm_phys_to_hhdm(pa) as *raw u8
     }
 }
 
@@ -1838,14 +1845,21 @@ pub fn sys_statx_dfd(dfd i64, path_ptr u64, flags u64, statx_ptr u64) u64 {
 pub fn sys_getcwd_buf(buf_ptr u64, size u64) u64 {
     vfs_ensure_cwd_init()
     unsafe {
-        need := u64(g_proc_cwd_len + 1)
+        ps := user_proc_state()
+        $src := ($&g_proc_cwd[0]) as *raw u8
+        $n := g_proc_cwd_len
+        if (ps as usize) != usize(0) && (*ps).proc_cwd_len > 0 {
+            src = ((ps as usize) + usize(offsetof(UserProcState, proc_cwd))) as *raw u8
+            n = (*ps).proc_cwd_len
+        }
+        need := u64(n + 1)
         if size < need {
             << 0xFFFFFFFFFFFFFFDEu64
         }
         if !user_range_ok(buf_ptr, need, u64(4096)) {
             << 0xFFFFFFFFFFFFFFF2u64
         }
-        if !user_copy_to_user(buf_ptr, ($&g_proc_cwd[0]) as *raw u8, usize(need)) {
+        if !user_copy_to_user(buf_ptr, src, usize(need)) {
             << 0xFFFFFFFFFFFFFFF2u64
         }
         << need
@@ -1875,8 +1889,16 @@ pub fn sys_chdir_path(path_ptr u64) u64 {
         if (fmode & u32(0xF000)) != u32(0x4000) {
             << 0xFFFFFFFFFFFFFFECu64
         }
-        mem.memcpy(($&g_proc_cwd[0]) as *raw u8, lp, llen + 1)
-        g_proc_cwd_len = llen
+        ps := user_proc_state()
+        if (ps as usize) != usize(0) {
+            dst := ((ps as usize) + usize(offsetof(UserProcState, proc_cwd))) as *raw u8
+            mem.memcpy(dst, lp, llen + 1)
+            (*ps).proc_cwd_len = llen
+        } else {
+            _g := g_exec_vfs_lock.acquire()
+            mem.memcpy(($&g_proc_cwd[0]) as *raw u8, lp, llen + 1)
+            g_proc_cwd_len = llen
+        }
     }
     << u64(0)
 }
@@ -1906,9 +1928,15 @@ pub fn sys_readlinkat_dfd(dfd i64, path_ptr u64, buf_ptr u64, bufsiz u64) u64 {
         p_exe := "/proc/self/exe"
         if kstr_eq_lit(kp, klen, &p_exe) {
             vfs_ensure_cwd_init()
+            ps := user_proc_state()
+            $src_e := ($&g_proc_exe[0]) as *raw u8
             $n := g_proc_exe_len
+            if (ps as usize) != usize(0) && (*ps).proc_exe_len > 0 {
+                src_e = ((ps as usize) + usize(offsetof(UserProcState, proc_exe))) as *raw u8
+                n = (*ps).proc_exe_len
+            }
             if u64(n) > lim { n = int(lim) }
-            if !user_copy_to_user(buf_ptr, ($&g_proc_exe[0]) as *raw u8, usize(n)) {
+            if !user_copy_to_user(buf_ptr, src_e, usize(n)) {
                 << 0xFFFFFFFFFFFFFFF2u64
             }
             << u64(n)

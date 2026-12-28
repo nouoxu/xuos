@@ -400,7 +400,7 @@ pub fn xucore_vfs_rename_core(old_path *raw u8, old_len int, new_path *raw u8, n
             if iob_pa == u64(0) {
                 << false
             }
-            iob := usize(iob_pa) as *raw u8
+            iob := usize(hal.arch_pa_to_kva(iob_pa)) as *raw u8
             $copied := u64(0)
             while copied < st_sz {
                 $chk := int(st_sz - copied)
@@ -918,7 +918,7 @@ pub fn xucore_list_xapps(user_buf u64, max_len u64) u64 {
     is_arm64 := hal.arch_id() == hal.ARCH_ID_ARM64
     is_rv64 := hal.arch_id() == hal.ARCH_ID_RISCV64
     unsafe {
-        pbuf := usize(pbuf_pa) as *raw u8
+        pbuf := usize(hal.arch_pa_to_kva(pbuf_pa)) as *raw u8
         nbuf := ($&name_buf[0]) as *raw u8
         $fb := fmt.fmt_buf_new(pbuf, usize(XUCORE_VPROC_MAX))
         $idx := 0
@@ -1114,7 +1114,7 @@ pub fn xucore_sys_vfs_read_all(path_ptr u64, dst_va u64, dst_cap u64, out_total_
         if iob_pa == u64(0) {
             << 0xFFFFFFFFFFFFFFF4u64 // -ENOMEM
         }
-        iob := usize(iob_pa) as *raw u8
+        iob := usize(hal.arch_pa_to_kva(iob_pa)) as *raw u8
         req := int(fsize)
         $done := 0
         while done < req {
@@ -1182,7 +1182,7 @@ pub fn xucore_sys_vfs_write_all(path_ptr u64, src_va u64, src_len u64) u64 {
             if iob_pa == u64(0) {
                 << 0xFFFFFFFFFFFFFFF4u64
             }
-            iob := usize(iob_pa) as *raw u8
+            iob := usize(hal.arch_pa_to_kva(iob_pa)) as *raw u8
             req := int(src_len)
             $done := 0
             while done < req {
@@ -1218,7 +1218,7 @@ pub fn xucore_sys_vfs_write_all(path_ptr u64, src_va u64, src_len u64) u64 {
         if tpa == u64(0) {
             << 0xFFFFFFFFFFFFFFF4u64
         }
-        tp := usize(tpa) as *raw u8
+        tp := usize(hal.arch_pa_to_kva(tpa)) as *raw u8
         if !hal.arch_copy_from_user(tp, src_va, usize(src_len)) {
             pmm.pmm_free_contiguous(tpa, pages)
             << 0xFFFFFFFFFFFFFFF2u64

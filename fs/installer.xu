@@ -70,11 +70,12 @@ pub fn installer_lookup_disk(idx int, out *raw InstallDiskInfo) bool {
         << false
     }
     unsafe {
-        arr := usize(page) as *raw InstallDiskInfo
+        pva := hal.arch_pa_to_kva(page)
+        arr := usize(pva) as *raw InstallDiskInfo
         cnt := installer_enum_disks(arr, 8)
         $i := 0
         while i < cnt {
-            cur := (usize(page) + usize(i * sizeof(InstallDiskInfo))) as *raw InstallDiskInfo
+            cur := (usize(pva) + usize(i * sizeof(InstallDiskInfo))) as *raw InstallDiskInfo
             if (*cur).index == idx {
                 *out = *cur
                 pmm.pmm_free_frame(page)
@@ -529,10 +530,11 @@ fn inst_copy_xufs_file_to_esp(vol *raw xkernel.Fat32Volume, src_lit &string, dst
             hal.arch_serial_puts("[INSTALL] ERROR: out of PMM memory staging payload\n")
             << false
         }
-        got := fs_read(sp, slen, usize(buf_pa) as *raw u8, int(fsize))
+        buf_va := hal.arch_pa_to_kva(buf_pa)
+        got := fs_read(sp, slen, usize(buf_va) as *raw u8, int(fsize))
         $ok := false
         if got == int(fsize) {
-            ok = xkernel.fat32_write_file_bulk(vol, dp, dlen, usize(buf_pa) as *raw u8, int(fsize))
+            ok = xkernel.fat32_write_file_bulk(vol, dp, dlen, usize(buf_va) as *raw u8, int(fsize))
         }
         pmm.pmm_free_contiguous(buf_pa, pages)
         if !ok {
@@ -612,10 +614,11 @@ fn inst_install_legacy_bios(ops xkernel.BlkDevOps) bool {
         if st2_pa == u64(0) {
             << false
         }
-        mem.memset(usize(st2_pa) as *raw u8, u8(0), st2_secs * 512)
-        got_st2 := fs_read(pst2, sl, usize(st2_pa) as *raw u8, st2_sz)
+        st2_va := hal.arch_pa_to_kva(st2_pa)
+        mem.memset(usize(st2_va) as *raw u8, u8(0), st2_secs * 512)
+        got_st2 := fs_read(pst2, sl, usize(st2_va) as *raw u8, st2_sz)
         wf := ops.write_sectors
-        $ok := (got_st2 == st2_sz) && (wf(ops.dev_id, u64(34), st2_secs, usize(st2_pa) as *raw u8) != 0)
+        $ok := (got_st2 == st2_sz) && (wf(ops.dev_id, u64(34), st2_secs, usize(st2_va) as *raw u8) != 0)
         pmm.pmm_free_contiguous(st2_pa, st2_pages)
         if !ok {
             << false

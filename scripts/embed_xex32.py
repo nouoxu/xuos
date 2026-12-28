@@ -39,10 +39,10 @@ def main() -> int:
         f"const EMBEDDED_XEX_LEN = {n}",
         f"static $embedded_xex_words [{w}]u32 = [{w}]u32{{",
     ]
-    row_size = 8
+    row_size = 16
     for i in range(0, w, row_size):
         chunk = words[i : i + row_size]
-        items = ", ".join(f"u32({val})" for val in chunk)
+        items = ", ".join(str(val) for val in chunk)
         comma = "," if i + row_size < w else ""
         lines.append(f"    {items}{comma}")
     lines.append("}")

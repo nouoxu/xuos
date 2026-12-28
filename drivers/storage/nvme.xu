@@ -172,7 +172,7 @@ fn nvme_submit_and_wait(bar0 u64, q *raw NvmeQueue, cmd *raw NvmeSqe) bool {
         (*q).next_cid = next
         (*cmd).cdw0 = ((*cmd).cdw0 & u32(0xFFFF)) | (u32(cid) << u32(16))
 
-        sq_slot := ((*q).sq_base + u64((*q).sq_tail) * u64(NVME_SQE_SIZE)) as *raw u8
+        sq_slot := (x64.vmm_phys_to_hhdm((*q).sq_base) + u64((*q).sq_tail) * u64(NVME_SQE_SIZE)) as *raw u8
         mem.memcpy(sq_slot, cmd as *raw u8, NVME_SQE_SIZE)
 
         $new_tail := (*q).sq_tail + u16(1)
@@ -184,7 +184,7 @@ fn nvme_submit_and_wait(bar0 u64, q *raw NvmeQueue, cmd *raw NvmeSqe) bool {
         arch.wmb()
         mmio.write32(bar0, (*q).sq_db_off, u32(new_tail))
 
-        cqe_addr := (*q).cq_base + u64((*q).cq_head) * u64(NVME_CQE_SIZE)
+        cqe_addr := x64.vmm_phys_to_hhdm((*q).cq_base) + u64((*q).cq_head) * u64(NVME_CQE_SIZE)
         want_phase := u32((*q).cq_phase)
         $steps := 0
         $matched := false
@@ -242,22 +242,11 @@ fn nvme_find_controller(out *raw pci.PciDevice) bool {
     << false
 }
 
-fn nvme_map_mmio(bar0_phys u64, span u64) bool {
-    pml4 := x64.vmm_kernel_pml4()
-    if pml4 == u64(0) {
-        << false
-    }
-    flags := u64(x64.VMM_PAGE_PRESENT | x64.VMM_PAGE_WRITABLE | x64.VMM_PAGE_PCD | x64.VMM_PAGE_PWT) | x64.vmm_nx_bit()
+fn nvme_map_mmio(bar0_phys u64, span u64) u64 {
     base := bar0_phys - (bar0_phys & u64(0xFFF))
-    $off := u64(0)
-    while off < span {
-        pa := base + off
-        if !x64.vmm_map_page(pml4, pa, pa, flags) {
-            << false
-        }
-        off += u64(4096)
-    }
-    << true
+    kva := x64.vmm_map_mmio_region(base, span, false)
+    if kva == u64(0) { << u64(0) }
+    << kva + (bar0_phys & u64(0xFFF))
 }
 
 pub fn nvme_init() bool {
@@ -288,7 +277,8 @@ pub fn nvme_init() bool {
         << false
     }
 
-    if !nvme_map_mmio(bar0_phys, u64(16384)) {
+    $bar0_kva := nvme_map_mmio(bar0_phys, u64(16384))
+    if bar0_kva == u64(0) {
         x64.serial_puts("[NVME] FAIL: BAR0 MMIO map failed\n")
         << false
     }
@@ -300,7 +290,7 @@ pub fn nvme_init() bool {
         cmd | u16(pci.PCI_CMD_MEM_SPACE | pci.PCI_CMD_BUS_MASTER | 0x0400)
     )
 
-    cap := nvme_read64(bar0_phys, u64(NVME_REG_CAP))
+    cap := nvme_read64(bar0_kva, u64(NVME_REG_CAP))
     mqes := int(cap & u64(0xFFFF)) + 1
     dstrd := u32((cap >> u64(32)) & u64(0xF))
     mpsmin := int((cap >> u64(48)) & u64(0xF))
@@ -330,18 +320,19 @@ pub fn nvme_init() bool {
     }
     if needed_span > u64(16384) {
         aligned_span := ((needed_span + u64(4095)) / u64(4096)) * u64(4096)
-        if !nvme_map_mmio(bar0_phys, aligned_span) {
+        bar0_kva = nvme_map_mmio(bar0_phys, aligned_span)
+        if bar0_kva == u64(0) {
             x64.serial_puts("[NVME] FAIL: extended doorbell MMIO map failed\n")
             << false
         }
     }
 
     // Disable controller (CC.EN = 0) and wait for CSTS.RDY == 0
-    cc_cur := mmio.read32(bar0_phys, u64(NVME_REG_CC))
+    cc_cur := mmio.read32(bar0_kva, u64(NVME_REG_CC))
     if (cc_cur & u32(1)) != u32(0) {
-        mmio.write32(bar0_phys, u64(NVME_REG_CC), cc_cur ^ u32(1))
+        mmio.write32(bar0_kva, u64(NVME_REG_CC), cc_cur ^ u32(1))
     }
-    if !nvme_wait_ready(bar0_phys, false) {
+    if !nvme_wait_ready(bar0_kva, false) {
         x64.serial_puts("[NVME] FAIL: timeout waiting for CSTS.RDY == 0\n")
         << false
     }
@@ -357,7 +348,7 @@ pub fn nvme_init() bool {
             << false
         }
     } else {
-        mem.memset(dma_phys as *raw u8, u8(0), NVME_DMA_PAGES * 4096)
+        mem.memset(x64.vmm_phys_to_hhdm(dma_phys) as *raw u8, u8(0), NVME_DMA_PAGES * 4096)
     }
 
     asq_pa := dma_phys
@@ -366,18 +357,19 @@ pub fn nvme_init() bool {
     iocq_pa := dma_phys + u64(3 * 4096)
     prp_list_pa := dma_phys + u64(4 * 4096)
     bounce_pa := dma_phys + u64(5 * 4096)
+    bounce_kva := x64.vmm_phys_to_hhdm(bounce_pa)
 
     // Program Admin Queue Attributes and base addresses
     aqa := (u32(q_depth - 1) << u32(16)) | u32(q_depth - 1)
-    mmio.write32(bar0_phys, u64(NVME_REG_AQA), aqa)
-    nvme_write64(bar0_phys, u64(NVME_REG_ASQ), asq_pa)
-    nvme_write64(bar0_phys, u64(NVME_REG_ACQ), acq_pa)
-    mmio.write32(bar0_phys, u64(NVME_REG_INTMS), u32(0xFFFFFFFF))
+    mmio.write32(bar0_kva, u64(NVME_REG_AQA), aqa)
+    nvme_write64(bar0_kva, u64(NVME_REG_ASQ), asq_pa)
+    nvme_write64(bar0_kva, u64(NVME_REG_ACQ), acq_pa)
+    mmio.write32(bar0_kva, u64(NVME_REG_INTMS), u32(0xFFFFFFFF))
 
     // Enable controller: IOSQES=6 (64B), IOCQES=4 (16B), MPS=0 (4K), CSS=0, EN=1
     cc_enable := u32((6 << 16) | (4 << 20) | 1)
-    mmio.write32(bar0_phys, u64(NVME_REG_CC), cc_enable)
-    if !nvme_wait_ready(bar0_phys, true) {
+    mmio.write32(bar0_kva, u64(NVME_REG_CC), cc_enable)
+    if !nvme_wait_ready(bar0_kva, true) {
         if nvme_state_dma_unowned(dma_phys) {
             pmm.pmm_free_contiguous(dma_phys, NVME_DMA_PAGES)
         }
@@ -388,14 +380,14 @@ pub fn nvme_init() bool {
     $admin_q := nvme_queue_init(asq_pa, acq_pa, u16(0), u16(q_depth), dstrd)
 
     // 1. Identify Controller (CNS=1)
-    mem.memset(bounce_pa as *raw u8, u8(0), 4096)
+    mem.memset(bounce_kva as *raw u8, u8(0), 4096)
     $id_ctrl := nvme_empty_sqe()
     id_ctrl.cdw0 = u32(NVME_ADMIN_IDENTIFY)
     id_ctrl.prp1 = bounce_pa
     id_ctrl.cdw10 = u32(1)
     $ok := false
     unsafe {
-        ok = nvme_submit_and_wait(bar0_phys, (&admin_q) as *raw NvmeQueue, (&id_ctrl) as *raw NvmeSqe)
+        ok = nvme_submit_and_wait(bar0_kva, (&admin_q) as *raw NvmeQueue, (&id_ctrl) as *raw NvmeSqe)
     }
     if !ok {
         if nvme_state_dma_unowned(dma_phys) {
@@ -406,14 +398,14 @@ pub fn nvme_init() bool {
     }
 
     // 2. Identify Namespace 1 (CNS=0, NSID=1)
-    mem.memset(bounce_pa as *raw u8, u8(0), 4096)
+    mem.memset(bounce_kva as *raw u8, u8(0), 4096)
     $id_ns := nvme_empty_sqe()
     id_ns.cdw0 = u32(NVME_ADMIN_IDENTIFY)
     id_ns.nsid = u32(1)
     id_ns.prp1 = bounce_pa
     id_ns.cdw10 = u32(0)
     unsafe {
-        ok = nvme_submit_and_wait(bar0_phys, (&admin_q) as *raw NvmeQueue, (&id_ns) as *raw NvmeSqe)
+        ok = nvme_submit_and_wait(bar0_kva, (&admin_q) as *raw NvmeQueue, (&id_ns) as *raw NvmeSqe)
     }
     if !ok {
         if nvme_state_dma_unowned(dma_phys) {
@@ -426,10 +418,10 @@ pub fn nvme_init() bool {
     $nsze := u64(0)
     $block_size := u32(0)
     unsafe {
-        nsze = *(bounce_pa as *raw u64)
-        flbas := *((bounce_pa + u64(26)) as *raw u8)
+        nsze = *(bounce_kva as *raw u64)
+        flbas := *((bounce_kva + u64(26)) as *raw u8)
         lba_fmt_idx := int(flbas) & 0x0F
-        lbaf := *((bounce_pa + u64(128 + lba_fmt_idx * 4)) as *raw u32)
+        lbaf := *((bounce_kva + u64(128 + lba_fmt_idx * 4)) as *raw u32)
         lbads := int((lbaf >> u32(16)) & u32(0xFF))
         if lbads >= 9 && lbads <= 12 {
             block_size = u32(1) << u32(lbads)
@@ -450,7 +442,7 @@ pub fn nvme_init() bool {
     create_cq.cdw10 = (u32(q_depth - 1) << u32(16)) | u32(1)
     create_cq.cdw11 = u32(1)
     unsafe {
-        ok = nvme_submit_and_wait(bar0_phys, (&admin_q) as *raw NvmeQueue, (&create_cq) as *raw NvmeSqe)
+        ok = nvme_submit_and_wait(bar0_kva, (&admin_q) as *raw NvmeQueue, (&create_cq) as *raw NvmeSqe)
     }
     if !ok {
         if nvme_state_dma_unowned(dma_phys) {
@@ -467,7 +459,7 @@ pub fn nvme_init() bool {
     create_sq.cdw10 = (u32(q_depth - 1) << u32(16)) | u32(1)
     create_sq.cdw11 = (u32(1) << u32(16)) | u32(1)
     unsafe {
-        ok = nvme_submit_and_wait(bar0_phys, (&admin_q) as *raw NvmeQueue, (&create_sq) as *raw NvmeSqe)
+        ok = nvme_submit_and_wait(bar0_kva, (&admin_q) as *raw NvmeQueue, (&create_sq) as *raw NvmeSqe)
     }
     if !ok {
         if nvme_state_dma_unowned(dma_phys) {
@@ -481,7 +473,7 @@ pub fn nvme_init() bool {
     unsafe {
         nvme_state = NvmeState{
             ready: u64(1),
-            bar0: bar0_phys,
+            bar0: bar0_kva,
             dma_base: dma_phys,
             prp_list_pa: prp_list_pa,
             bounce_buf: bounce_pa,
@@ -555,7 +547,7 @@ fn nvme_rw_sectors(is_write bool, lba u64, count int, buf *raw u8) bool {
         }
         $saved_cr3 := u64(0)
         switched := storage_enter_kernel_mmio_cr3(($&saved_cr3) as *raw u64)
-        bounce := nvme_state.bounce_buf as *raw u8
+        bounce := x64.vmm_phys_to_hhdm(nvme_state.bounce_buf) as *raw u8
         $done := 0
         $ok := true
         while done < count {
@@ -577,7 +569,7 @@ fn nvme_rw_sectors(is_write bool, lba u64, count int, buf *raw u8) bool {
             cmd.prp1 = nvme_state.bounce_buf
             if chunk > 16 {
                 num_pages := (nbytes + 4095) / 4096
-                prp_arr := nvme_state.prp_list_pa as *raw u64
+                prp_arr := x64.vmm_phys_to_hhdm(nvme_state.prp_list_pa) as *raw u64
                 $pi := 0
                 while pi < (num_pages - 1) && pi < 512 {
                     *(((prp_arr as usize) + usize(pi * 8)) as *raw u64) = nvme_state.bounce_buf + u64((pi + 1) * 4096)

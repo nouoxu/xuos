@@ -16,10 +16,10 @@ const AHCI_PCI_SUBCLASS = 0x06
 const AHCI_PCI_PROG_IF = 0x01
 const AHCI_PCI_BAR5_OFFSET = 0x24
 
-const AHCI_DMA_PAGES = 4
+const AHCI_DMA_PAGES = 11
 const AHCI_POLL_MAX = 5000000
 const AHCI_SECTOR_SIZE = 512
-const AHCI_MAX_CHUNK_SECTORS = 8
+const AHCI_MAX_CHUNK_SECTORS = 64
 const AHCI_MMIO_SPAN = 8192
 
 const AHCI_REG_CAP = 0x00
@@ -154,22 +154,11 @@ fn ahci_find_controller(out *raw pci.PciDevice) bool {
     << false
 }
 
-fn ahci_map_mmio(abar_phys u64, span u64) bool {
-    pml4 := x64.vmm_kernel_pml4()
-    if pml4 == u64(0) {
-        << false
-    }
-    flags := u64(x64.VMM_PAGE_PRESENT | x64.VMM_PAGE_WRITABLE | x64.VMM_PAGE_PCD | x64.VMM_PAGE_PWT) | x64.vmm_nx_bit()
+fn ahci_map_mmio(abar_phys u64, span u64) u64 {
     base := abar_phys - (abar_phys & u64(0xFFF))
-    $off := u64(0)
-    while off < span {
-        pa := base + off
-        if !x64.vmm_map_page(pml4, pa, pa, flags) {
-            << false
-        }
-        off += u64(4096)
-    }
-    << true
+    kva := x64.vmm_map_mmio_region(base, span, false)
+    if kva == u64(0) { << u64(0) }
+    << kva + (abar_phys & u64(0xFFF))
 }
 
 fn ahci_wait_port_cmd_clear(pbase u64, mask u32) bool {
@@ -260,13 +249,15 @@ fn ahci_issue_cmd(
     mmio.write32(pbase, u64(AHCI_PORT_SERR), u32(0xFFFFFFFF))
 
     unsafe {
-        mem.memset(ctba_pa as *raw u8, u8(0), 144)
+        ctba_kva := x64.vmm_phys_to_hhdm(ctba_pa)
+        clb_kva := x64.vmm_phys_to_hhdm(clb_pa)
+        mem.memset(ctba_kva as *raw u8, u8(0), 144)
 
         $hdr_flags := u16(5)
         if is_write {
             hdr_flags = hdr_flags | u16(0x40)
         }
-        hdr := clb_pa as *raw AhciCmdHeader
+        hdr := clb_kva as *raw AhciCmdHeader
         *hdr = AhciCmdHeader{
             flags: hdr_flags,
             prdtl: u16(1),
@@ -279,7 +270,7 @@ fn ahci_issue_cmd(
             rsv3: u32(0)
         }
 
-        fis := ctba_pa as *raw AhciFisRegH2D
+        fis := ctba_kva as *raw AhciFisRegH2D
         *fis = AhciFisRegH2D{
             fis_type: u8(AHCI_FIS_TYPE_REG_H2D),
             pmport_c: u8(0x80),
@@ -303,7 +294,7 @@ fn ahci_issue_cmd(
             rsv3: u8(0)
         }
 
-        prdt := (ctba_pa + u64(0x80)) as *raw AhciPrdtEntry
+        prdt := (ctba_kva + u64(0x80)) as *raw AhciPrdtEntry
         *prdt = AhciPrdtEntry{
             dba: u32(buf_pa & u64(0xFFFFFFFF)),
             dbau: u32(buf_pa >> u64(32)),
@@ -404,7 +395,8 @@ pub fn ahci_init() bool {
         << false
     }
 
-    if !ahci_map_mmio(abar, u64(AHCI_MMIO_SPAN)) {
+    abar_kva := ahci_map_mmio(abar, u64(AHCI_MMIO_SPAN))
+    if abar_kva == u64(0) {
         x64.serial_puts("[AHCI] FAIL: BAR5 MMIO map failed\n")
         << false
     }
@@ -415,15 +407,15 @@ pub fn ahci_init() bool {
         cmd | u16(pci.PCI_CMD_MEM_SPACE | pci.PCI_CMD_BUS_MASTER)
     )
 
-    ghc := mmio.read32(abar, u64(AHCI_REG_GHC))
-    mmio.write32(abar, u64(AHCI_REG_GHC), (ghc | u32(AHCI_GHC_AE)) & u32(0xFFFFFFFD))
+    ghc := mmio.read32(abar_kva, u64(AHCI_REG_GHC))
+    mmio.write32(abar_kva, u64(AHCI_REG_GHC), (ghc | u32(AHCI_GHC_AE)) & u32(0xFFFFFFFD))
 
-    pi := mmio.read32(abar, u64(AHCI_REG_PI))
+    pi := mmio.read32(abar_kva, u64(AHCI_REG_PI))
     $active_port := -1
     $active_pbase := u64(0)
     for p in 0:32 {
         if (pi & (u32(1) << u32(p))) != u32(0) {
-            pbase := abar + u64(AHCI_PORT_BASE_OFF) + u64(p) * u64(AHCI_PORT_STRIDE)
+            pbase := abar_kva + u64(AHCI_PORT_BASE_OFF) + u64(p) * u64(AHCI_PORT_STRIDE)
             ssts := mmio.read32(pbase, u64(AHCI_PORT_SSTS))
             det := ssts & u32(0x0F)
             ipm := (ssts >> u32(8)) & u32(0x0F)
@@ -456,7 +448,7 @@ pub fn ahci_init() bool {
             << false
         }
     }
-    mem.memset(dma_phys as *raw u8, u8(0), AHCI_DMA_PAGES * 4096)
+    mem.memset(x64.vmm_phys_to_hhdm(dma_phys) as *raw u8, u8(0), AHCI_DMA_PAGES * 4096)
 
     clb_pa := dma_phys
     fb_pa := dma_phys + u64(4096)
@@ -471,7 +463,7 @@ pub fn ahci_init() bool {
     mmio.write32(active_pbase, u64(AHCI_PORT_IE), u32(0))
     mmio.write32(active_pbase, u64(AHCI_PORT_SERR), u32(0xFFFFFFFF))
     mmio.write32(active_pbase, u64(AHCI_PORT_IS), u32(0xFFFFFFFF))
-    mmio.write32(abar, u64(AHCI_REG_IS), u32(1) << u32(active_port))
+    mmio.write32(abar_kva, u64(AHCI_REG_IS), u32(1) << u32(active_port))
 
     if !ahci_start_port(active_pbase) {
         if ahci_state_dma_unowned(dma_phys) {
@@ -482,7 +474,7 @@ pub fn ahci_init() bool {
     }
 
     if !ahci_issue_cmd(
-        abar, u32(active_port), active_pbase, clb_pa, ctba_pa, bounce_pa,
+        abar_kva, u32(active_port), active_pbase, clb_pa, ctba_pa, bounce_pa,
         u32(AHCI_SECTOR_SIZE), u8(AHCI_ATA_CMD_IDENTIFY), u64(0), u16(0), u8(0), false
     ) {
         if ahci_state_dma_unowned(dma_phys) {
@@ -493,7 +485,7 @@ pub fn ahci_init() bool {
     }
 
     arch.rmb()
-    id_buf := bounce_pa as *raw u8
+    id_buf := x64.vmm_phys_to_hhdm(bounce_pa) as *raw u8
     w83 := ahci_read_u16_le(id_buf, 83 * 2)
     $total_sectors := u64(0)
     if (w83 & u16(0x0400)) != u16(0) {
@@ -512,7 +504,7 @@ pub fn ahci_init() bool {
     unsafe {
         ahci_state = AhciState{
             ready: u64(1),
-            abar: abar,
+            abar: abar_kva,
             port: u32(active_port),
             rsv0: u32(0),
             port_base: active_pbase,
@@ -558,7 +550,7 @@ fn ahci_rw_sectors(is_write bool, lba u64, count int, buf *raw u8) bool {
             << false
         }
         guard := ahci_state.lock.acquire()
-        bounce := ahci_state.bounce_pa as *raw u8
+        bounce := x64.vmm_phys_to_hhdm(ahci_state.bounce_pa) as *raw u8
         $cur_lba := lba
         $remaining := count
         $offset := usize(0)

@@ -110,8 +110,13 @@ pub fn xunp_chan_recv_frame_wait(ep_h int, out $&WireFrame256, wait_ticks int) b
         if xunp_chan_recv_frame(ep_h, out) {
             << true
         }
-        sys.sleep_tick()
-        iter += 1
+        $rem := wait_ticks - iter
+        if rem <= 0 { <- }
+        if !sys.chan_wait_readable(ep_h, u64(rem)) {
+            iter = wait_ticks
+        } else {
+            iter += 1
+        }
     }
     << false
 }

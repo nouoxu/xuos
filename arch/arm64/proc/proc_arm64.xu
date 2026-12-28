@@ -252,6 +252,30 @@ fn a64_ensure_user_page(page_va u64, for_write bool) u64 {
                 << u64(0)
             }
             if for_write && (pte & u64(0xC0)) == a64hal.PTE_AP_EL0_RO {
+                if (pte & a64hal.PTE_SW_COW) != u64(0) && (pte & a64hal.PTE_SW_RO_LOCKED) == u64(0) {
+                    old_pa := pte & a64hal.VMM_PA_MASK
+                    old_kva := a64hal.arm64_pa_to_kva(old_pa)
+                    $rw_flags := u64(a64hal.VMM_PAGE_PRESENT | a64hal.VMM_PAGE_WRITABLE | a64hal.VMM_PAGE_USER)
+                    if (pte & a64hal.PTE_UXN) != u64(0) {
+                        rw_flags = rw_flags | a64hal.vmm_nx_bit()
+                    }
+                    if pmm.pmm_ref_count(old_kva) > u16(1) {
+                        new_pa := pmm.pmm_alloc_user_frame()
+                        if new_pa == u64(0) { << u64(0) }
+                        new_kva := a64hal.arm64_pa_to_kva(new_pa)
+                        mem.memcpy(usize(new_kva) as *raw u8, usize(old_kva) as *raw u8, 4096)
+                        if !a64hal.vmm_map_page(l0, page_va, new_pa, rw_flags) {
+                            pmm.pmm_free_frame(new_pa)
+                            << u64(0)
+                        }
+                        pmm.pmm_free_frame(old_kva)
+                        << new_kva
+                    }
+                    if !a64hal.vmm_map_page(l0, page_va, old_kva, rw_flags) {
+                        << u64(0)
+                    }
+                    << old_kva
+                }
                 << u64(0)
             }
             << a64hal.arm64_pa_to_kva(pte & a64hal.VMM_PA_MASK)
@@ -1313,7 +1337,7 @@ fn a64_prepare_xex_from_fs(epath *raw u8, elen int, out_entry *raw u64, out_bias
         << u64(0)
     }
     fsize := fs.fs_file_size(epath, elen)
-    if fsize <= 128 || fsize > 16777216 {
+    if fsize <= 128 || fsize > 67108864 {
         a64_log_xex_fail(1)
         << u64(0)
     }

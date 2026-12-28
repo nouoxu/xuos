@@ -271,9 +271,14 @@ fn bx64_virtio_blk_msix_arm() {
     unsafe {
         caps_ok = virtio.pci_probe_virtio_blk_modern(($&caps) as *raw virtio.VirtioPciModernCaps)
     }
-    if !caps_ok || caps.common_cfg == u64(0) {
+    if !caps_ok || caps.common_cfg == u64(0) || caps.bar_phys == u64(0) {
         <<
     }
+    bar_kva := x64.vmm_map_mmio_region(caps.bar_phys, caps.bar_span, false)
+    if bar_kva == u64(0) {
+        <<
+    }
+    caps.common_cfg = bar_kva + (caps.common_cfg - caps.bar_phys)
     if !xu_bus.pci_enable_msix_entry(vdev.bus, vdev.dev, vdev.func, u16(0), u8(0x50), x64.apic_bsp_id(), 0 as *raw u64, 0 as *raw u8) {
         <<
     }
@@ -876,10 +881,16 @@ pub fn pci_msix_self_test() bool {
     unsafe {
         caps_ok = virtio.pci_probe_virtio_blk_modern(($&caps) as *raw virtio.VirtioPciModernCaps)
     }
-    if !caps_ok || caps.common_cfg == u64(0) {
+    if !caps_ok || caps.common_cfg == u64(0) || caps.bar_phys == u64(0) {
         x64.serial_puts("[MSIX] FAIL: VirtIO-Blk Modern caps unavailable\n")
         << false
     }
+    bar_kva := x64.vmm_map_mmio_region(caps.bar_phys, caps.bar_span, false)
+    if bar_kva == u64(0) {
+        x64.serial_puts("[MSIX] FAIL: VirtIO-Blk Modern KMMIO map failed\n")
+        << false
+    }
+    caps.common_cfg = bar_kva + (caps.common_cfg - caps.bar_phys)
 
     lapic := arch.lapic_base()
     if lapic == u64(0) {

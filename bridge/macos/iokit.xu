@@ -7,6 +7,7 @@ $x64
 #core/fmt
 #core/mem
 #core/pci
+#core/sync
 #xuos/drivers
 #xuos/hal/pmm
 #xuos/hal/x64
@@ -487,13 +488,31 @@ pub fn iokit_format_proc(buf *raw u8, cap int) int {
     }
 }
 
+static $g_ioreg_lock sync.IrqSpinlock
+
 pub fn iokit_register_driver_node(name *raw u8, name_len int, cls *raw u8, cls_len int, prop *raw u8, prop_len int, addr u64) int {
     iokit_init()
     unsafe {
-        if g_ioreg_count >= IOREG_MAX_NODES || name_len <= 0 {
+        if name_len <= 0 {
             << -1
         }
-        idx := g_ioreg_count
+        _g := g_ioreg_lock.acquire()
+        $idx := -1
+        $si := 0
+        while si < g_ioreg_count {
+            if g_ioreg_nodes[si].used == u8(0) {
+                idx = si
+                <-
+            }
+            si += 1
+        }
+        if idx < 0 {
+            if g_ioreg_count >= IOREG_MAX_NODES {
+                << -1
+            }
+            idx = g_ioreg_count
+            g_ioreg_count += 1
+        }
         nd := ($&g_ioreg_nodes[idx]) as *raw IoRegNode
         mem.memset(nd as *raw u8, u8(0), sizeof(IoRegNode))
         (*nd).used = u8(1)
@@ -514,7 +533,6 @@ pub fn iokit_register_driver_node(name *raw u8, name_len int, cls *raw u8, cls_l
         if pl > 47 { pl = 47 }
         if (prop as usize) != usize(0) && pl > 0 { mem.memcpy(($&g_ioreg_nodes[idx].prop[0]) as *raw u8, prop, pl) }
         (*nd).prop_len = u8(pl)
-        g_ioreg_count += 1
         g_ioreg_matched += 1
         << idx
     }
@@ -522,6 +540,7 @@ pub fn iokit_register_driver_node(name *raw u8, name_len int, cls *raw u8, cls_l
 
 pub fn iokit_unregister_driver_node(idx int) {
     unsafe {
+        _g := g_ioreg_lock.acquire()
         if idx >= 0 && idx < g_ioreg_count && g_ioreg_nodes[idx].used != u8(0) {
             if g_ioreg_nodes[idx].matched != u8(0) && g_ioreg_matched > 0 {
                 g_ioreg_matched -= 1

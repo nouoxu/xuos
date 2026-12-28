@@ -336,42 +336,44 @@ fn radix_alloc_meta(page_count int, out_level $&int, out_top_cnt $&int, out_top 
     << false
 }
 
-fn vmo_install_slot(level u8, top_cnt u8, cow_shared u8, page_count int, top &[16]u64, src_mark_cow int) int {
-    $slot := -1
+fn vmo_install_slot_locked(level u8, top_cnt u8, cow_shared u8, page_count int, top &[16]u64, src_mark_cow int) int {
     unsafe {
-        if true {
-            _g := g_vmo_lock.acquire()
-            $i := 0
-            while i < VMO_MAX {
-                sv := vmo_slot(i) as $&VmoSlot
-                if sv.active == u8(0) {
-                    mem.memset(vmo_slot(i) as *raw u8, u8(0), sizeof(VmoSlot))
-                    if src_mark_cow >= 0 && src_mark_cow < VMO_MAX {
-                        src_p := vmo_slot(src_mark_cow)
-                        if (*src_p).active != u8(0) {
-                            (*src_p).cow_shared = u8(1)
-                        }
+        $i := 0
+        while i < VMO_MAX {
+            sv := vmo_slot(i) as $&VmoSlot
+            if sv.active == u8(0) {
+                mem.memset(vmo_slot(i) as *raw u8, u8(0), sizeof(VmoSlot))
+                if src_mark_cow >= 0 && src_mark_cow < VMO_MAX {
+                    src_p := vmo_slot(src_mark_cow)
+                    if (*src_p).active != u8(0) {
+                        (*src_p).cow_shared = u8(1)
                     }
-                    sv.active = u8(1)
-                    sv.indir_level = level
-                    sv.indir_count = top_cnt
-                    sv.cow_shared = cow_shared
-                    sv.page_count = u32(page_count)
-                    sv.refs = u32(1)
-                    $k := 0
-                    while k < VMO_INLINE_PAGES {
-                        sv.pages[k] = top[k]
-                        k += 1
-                    }
-                    g_vmo_active_count += u32(1)
-                    slot = i
-                    <-
                 }
-                i += 1
+                sv.active = u8(1)
+                sv.indir_level = level
+                sv.indir_count = top_cnt
+                sv.cow_shared = cow_shared
+                sv.page_count = u32(page_count)
+                sv.refs = u32(1)
+                $k := 0
+                while k < VMO_INLINE_PAGES {
+                    sv.pages[k] = top[k]
+                    k += 1
+                }
+                g_vmo_active_count += u32(1)
+                << i
             }
+            i += 1
         }
     }
-    << slot
+    << -1
+}
+
+fn vmo_install_slot(level u8, top_cnt u8, cow_shared u8, page_count int, top &[16]u64, src_mark_cow int) int {
+    unsafe {
+        _g := g_vmo_lock.acquire()
+        << vmo_install_slot_locked(level, top_cnt, cow_shared, page_count, top, src_mark_cow)
+    }
 }
 
 pub fn owned_subsystem_reset() {
@@ -621,7 +623,6 @@ fn vmo_clone_cow_by_id(src_id u32) Vmo {
     $src_slots := [16]u64{}
     $pcnt := 0
     $src_lvl := 0
-    $src_top := 0
     unsafe {
         if true {
             _g := g_vmo_lock.acquire()
@@ -631,43 +632,40 @@ fn vmo_clone_cow_by_id(src_id u32) Vmo {
             }
             pcnt = int(src_v.page_count)
             src_lvl = int(src_v.indir_level)
-            src_top = int(src_v.indir_count)
-            $i := 0
-            while i < VMO_INLINE_PAGES {
-                src_slots[i] = src_v.pages[i]
-                i += 1
-            }
-        }
-    }
-    if pcnt <= 0 || pcnt > VMO_MAX_PAGES {
-        << Vmo{id: u64(0)}
-    }
-
-    if src_lvl == 0 {
-        $inc_ok := 0
-        while inc_ok < pcnt {
-            if hal_ref_inc(src_slots[inc_ok]) == u16(0) {
-                $r := 0
-                while r < inc_ok {
-                    hal_free_frame(src_slots[r])
-                    r += 1
-                }
+            if pcnt <= 0 || pcnt > VMO_MAX_PAGES {
                 << Vmo{id: u64(0)}
             }
-            inc_ok += 1
-        }
-        slot := vmo_install_slot(u8(0), u8(0), u8(1), pcnt, &src_slots, src_idx)
-        if slot < 0 {
-            $r := 0
-            while r < pcnt {
-                hal_free_frame(src_slots[r])
-                r += 1
+            if src_lvl == 0 {
+                $i := 0
+                while i < pcnt {
+                    pa := src_v.pages[i]
+                    if pa == u64(0) || hal_ref_inc(pa) == u16(0) {
+                        $r := 0
+                        while r < i {
+                            hal_free_frame(src_slots[r])
+                            r += 1
+                        }
+                        << Vmo{id: u64(0)}
+                    }
+                    src_slots[i] = pa
+                    i += 1
+                }
+                slot := vmo_install_slot_locked(u8(0), u8(0), u8(1), pcnt, &src_slots, src_idx)
+                if slot < 0 {
+                    $r := 0
+                    while r < pcnt {
+                        hal_free_frame(src_slots[r])
+                        r += 1
+                    }
+                    << Vmo{id: u64(0)}
+                }
+                << Vmo{id: u64(slot + 1)}
             }
-            << Vmo{id: u64(0)}
         }
-        << Vmo{id: u64(slot + 1)}
     }
 
+    // Tier-1 / Tier-2 radix VMO: pre-allocate destination metadata unlocked,
+    // then re-validate source and clone all page references atomically under g_vmo_lock.
     $dst_lvl := 0
     $dst_top_cnt := 0
     $dst_top := [16]u64{}
@@ -675,20 +673,40 @@ fn vmo_clone_cow_by_id(src_id u32) Vmo {
         << Vmo{id: u64(0)}
     }
 
-    $inc_p := 0
-    while inc_p < pcnt {
-        pa := radix_top_get(src_lvl, src_top, &src_slots, inc_p)
-        if pa == u64(0) || hal_ref_inc(pa) == u16(0) {
-            radix_free_all(dst_lvl, dst_top_cnt, &dst_top, inc_p)
-            << Vmo{id: u64(0)}
+    $inc_done := 0
+    $ok := true
+    $slot2 := -1
+    unsafe {
+        if true {
+            _g := g_vmo_lock.acquire()
+            src_v := vmo_slot(src_idx) as $&VmoSlot
+            if src_v.active == u8(0) || int(src_v.page_count) != pcnt || int(src_v.indir_level) != src_lvl {
+                ok = false
+            } else {
+                src_top := int(src_v.indir_count)
+                $k := 0
+                while k < VMO_INLINE_PAGES {
+                    src_slots[k] = src_v.pages[k]
+                    k += 1
+                }
+                while inc_done < pcnt {
+                    pa := radix_top_get(src_lvl, src_top, &src_slots, inc_done)
+                    if pa == u64(0) || hal_ref_inc(pa) == u16(0) {
+                        ok = false
+                        <-
+                    }
+                    radix_top_set(dst_lvl, dst_top_cnt, &dst_top, inc_done, pa)
+                    inc_done += 1
+                }
+                slot2 = vmo_install_slot_locked(u8(dst_lvl), u8(dst_top_cnt), u8(1), pcnt, &dst_top, src_idx)
+                if slot2 < 0 {
+                    ok = false
+                }
+            }
         }
-        radix_top_set(dst_lvl, dst_top_cnt, &dst_top, inc_p, pa)
-        inc_p += 1
     }
-
-    slot2 := vmo_install_slot(u8(dst_lvl), u8(dst_top_cnt), u8(1), pcnt, &dst_top, src_idx)
-    if slot2 < 0 {
-        radix_free_all(dst_lvl, dst_top_cnt, &dst_top, pcnt)
+    if !ok {
+        radix_free_all(dst_lvl, dst_top_cnt, &dst_top, inc_done)
         << Vmo{id: u64(0)}
     }
     << Vmo{id: u64(slot2 + 1)}
@@ -720,7 +738,7 @@ pub fn (v &VmoRef) write_u64(page_idx int, byte_off int, val u64) int {
     if byte_off < 0 || byte_off + 8 > PAGE_BYTES || (byte_off & 7) != 0 {
         << KERR_INVALID_ARG
     }
-    pa := v.page_pa(page_idx)
+    pa := vmo_ensure_unique_page(u32(v.id), page_idx)
     if pa == u64(0) {
         << KERR_BAD_HANDLE
     }

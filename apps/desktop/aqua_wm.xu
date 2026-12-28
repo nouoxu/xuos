@@ -814,6 +814,7 @@ fn aq_save_rect_cache(src *raw u32, cache $&[]u32, rx int, ry int, rw int, rh in
     bh := y1 - y0
     if bw <= 0 || bh <= 0 { << }
     need := bw * bh
+    if cache.len < need { cache.reserve(need) }
     while cache.len < need { cache.push(u32(0)) }
     c_ptr := aq_slice_ptr(cache)
     unsafe {
@@ -1513,6 +1514,7 @@ fn aq_spr_circle(buf $&[]u32, off int, cx f64, cy f64, rad f64, lw f64, fill boo
 fn aq_bake_dock_sprites() []u32 {
     $sp := []u32{}
     total := AQ_NUM_DOCK * 4096
+    sp.reserve(total)
     for i in 0:total { sp.push(u32(0)) }
 
     // 0: Folio · Files (XU Obsidian + Sky Geometric Vault Icon)
@@ -1613,6 +1615,7 @@ fn aq_build_wallpaper(theme int) []u32 {
 fn aq_build_wallpaper_mode(theme int, dark bool) []u32 {
     $wp := []u32{}
     total := aq_w() * aq_h()
+    wp.reserve(total)
     base_fill := aq_sel_i(dark, 0xFF0B0A0F, 0xFFFAF9F6)
     for i in 0:total { wp.push(u32(base_fill)) }
 
@@ -1766,6 +1769,7 @@ fn aq_blur_rect(base *raw u32, tmp $&[]u32, rx int, ry int, rw int, rh int, rad 
 
     hcap := hw * hh
     need := hcap * 2
+    if tmp.len < need { tmp.reserve(need) }
     while tmp.len < need { tmp.push(u32(0)) }
 
     $hrad := (rad + 1) / 2
@@ -1902,6 +1906,7 @@ fn aq_blur_rrect(base *raw u32, tmp $&[]u32, rx int, ry int, rw int, rh int, rad
 
     orig_off := bw * bh
     need := orig_off * 2
+    if tmp.len < need { tmp.reserve(need) }
     while tmp.len < need { tmp.push(u32(0)) }
     ic := int(math.ceil(rad_corner + 1.5))
 
@@ -6507,12 +6512,25 @@ fn (d &AqDesktop) current_overlay_band() AqBand {
     << AqBand{y0: y0, y1: y1}
 }
 
+fn (d $&AqDesktop) ensure_top_bg_cache() *raw u32 {
+    need := aq_w() * aq_h()
+    if d.top_bg_cache.len != need {
+        $tb := []u32{}
+        tb.reserve(need)
+        for i in 0:need {
+            tb.push(u32(0xFF0A090D))
+        }
+        d.top_bg_cache = tb
+    }
+    << aq_slice_ptr(&d.top_bg_cache)
+}
+
 pub fn (d $&AqDesktop) render(r $&xdf.SwRaster, fstack &font.FontStack, atl $&font.GlyphAtlas, mfstack &font.FontStack, matl $&font.GlyphAtlas, mx int, my int) {
     base := r.pix_ptr()
     wp_ptr := aq_slice_ptr(&d.wp_pixels)
     sc_ptr := aq_slice_ptr(&d.win_scene_cache)
     dg_ptr := aq_slice_ptr(&d.drag_bg_cache)
-    tb_ptr := aq_slice_ptr(&d.top_bg_cache)
+    $tb_ptr := aq_slice_ptr(&d.top_bg_cache)
 
     if d.drag_win >= 0 {
         wid := d.drag_win
@@ -6676,7 +6694,7 @@ pub fn (d $&AqDesktop) render(r $&xdf.SwRaster, fstack &font.FontStack, atl $&fo
     // Fast path 2: Live window resize using cached `top_bg_cache` (`< 3.5 ms`)
     if d.scene_valid && d.resize_dirty && d.resize_win >= 0 {
         rwid := d.resize_win
-        if rwid == d.top_win() && d.top_bg_wid == rwid {
+        if rwid == d.top_win() && d.top_bg_wid == rwid && d.top_bg_cache.len == aq_w() * aq_h() {
             rw_cur := d.wins[rwid]
             cur_ry0 := aq_clamp_i(rw_cur.y - 22, 0, aq_h())
             cur_ry1 := aq_clamp_i(rw_cur.y + rw_cur.h + 32, 0, aq_h())
@@ -6751,7 +6769,8 @@ pub fn (d $&AqDesktop) render(r $&xdf.SwRaster, fstack &font.FontStack, atl $&fo
             for oi in 0:d.win_order.len {
                 wid := d.win_order[oi]
                 if d.wins[wid].vis == 1 {
-                    if wid == top_w {
+                    if wid == top_w && d.resize_win >= 0 {
+                        tb_ptr = d.ensure_top_bg_cache()
                         aq_copy_rows_ptr(tb_ptr, sc_ptr, 0, aq_h())
                         d.top_bg_wid = top_w
                     }
@@ -6780,7 +6799,8 @@ pub fn (d $&AqDesktop) render(r $&xdf.SwRaster, fstack &font.FontStack, atl $&fo
         for oi in 0:d.win_order.len {
             wid := d.win_order[oi]
             if d.wins[wid].vis == 1 {
-                if wid == top_w {
+                if wid == top_w && fast_rsz {
+                    tb_ptr = d.ensure_top_bg_cache()
                     aq_copy_rows_ptr(tb_ptr, sc_ptr, 0, aq_h())
                     d.top_bg_wid = top_w
                 }

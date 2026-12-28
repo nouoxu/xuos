@@ -183,13 +183,14 @@ fn e1000_tx_frame(frame *raw u8, frame_len int) bool {
         e1000_w32(E1000_REG_TDT, u32(nxt))
         arch.mb()
 
-        dl := hal.arch_ticks() + u64(100)
-        while hal.arch_ticks() < dl {
+        $spins := 0
+        while spins < 250000 {
             arch.rmb()
             if ((*d).status & u8(1)) != u8(0) {
                 << true
             }
             arch.pause()
+            spins += 1
         }
     }
     << false

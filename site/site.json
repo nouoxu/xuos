@@ -48,8 +48,8 @@
         "label": { "en": "Desktop & Left Dock", "zh": "桌面与左侧 Dock" },
         "image": "/assets/showcase-desktop.webp",
         "alt": {
-          "en": "XUOS v0.81.0 1280×800 Ring 3 desktop compositor with auto-hide Left Dock",
-          "zh": "QEMU 中实机运行的 XUOS v0.81.0 1280×800 Ring 3 桌面与左侧 Dock"
+          "en": "XUOS v0.81.1 1280×800 Ring 3 desktop compositor with auto-hide Left Dock",
+          "zh": "QEMU 中实机运行的 XUOS v0.81.1 1280×800 Ring 3 桌面与左侧 Dock"
         },
         "caption": {
           "en": "Adaptive Ring 3 compositor with custom XU Folio icon, auto-hide & drag-reorder Left Dock, and XU Dot-Grid wallpaper.",
@@ -61,8 +61,8 @@
         "label": { "en": "Workspaces & /bin/xu", "zh": "工作区与原生编译" },
         "image": "/assets/showcase-workspaces.webp",
         "alt": {
-          "en": "XUOS v0.81.0 Dev workspace with Prompt running /bin/xu and bottom workspace switcher",
-          "zh": "XUOS v0.81.0 Dev 工作区：Prompt 运行原生 /bin/xu 与底部三工作区切换栏"
+          "en": "XUOS v0.81.1 Dev workspace with Prompt running /bin/xu and bottom workspace switcher",
+          "zh": "XUOS v0.81.1 Dev 工作区：Prompt 运行原生 /bin/xu 与底部三工作区切换栏"
         },
         "caption": {
           "en": "Auto-hide 3-workspace switcher paired with Prompt and Forge IDE compiling & running native Xu programs via /bin/xu.",
@@ -74,8 +74,8 @@
         "label": { "en": "System Settings", "zh": "六分类系统设置" },
         "image": "/assets/showcase-settings.webp",
         "alt": {
-          "en": "XUOS v0.81.0 6-tab System Settings panel configuring Left Dock and desktop behavior",
-          "zh": "XUOS v0.81.0 六分类系统设置面板配置左侧 Dock 与桌面行为"
+          "en": "XUOS v0.81.1 6-tab System Settings panel configuring Left Dock and desktop behavior",
+          "zh": "XUOS v0.81.1 六分类系统设置面板配置左侧 Dock 与桌面行为"
         },
         "caption": {
           "en": "Categorized 6-tab System Settings configuring Left Dock Auto-Hide/Smart Dodge, Workspaces, Aero Snap, and Shortcuts.",
@@ -87,8 +87,8 @@
         "label": { "en": "XuInstaller", "zh": "图形磁盘安装器" },
         "image": "/assets/showcase-installer.webp",
         "alt": {
-          "en": "XUOS v0.81.0 XuInstaller graphical disk installer for GPT and XuFS v4",
-          "zh": "XUOS v0.81.0 XuInstaller 图形化磁盘安装器（GPT 与 XuFS v4）"
+          "en": "XUOS v0.81.1 XuInstaller graphical disk installer for GPT and XuFS v4",
+          "zh": "XUOS v0.81.1 XuInstaller 图形化磁盘安装器（GPT 与 XuFS v4）"
         },
         "caption": {
           "en": "Graphical EL0/Ring-3 XuInstaller handling GPT partitioning, FAT32 EFI shim, XuFS v3 formatting, and cold-boot setup.",

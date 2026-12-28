@@ -4,8 +4,10 @@ $x64
 
 #core/fmt
 #core/mem
+#core/sync
 #xuos/hal/pmm
 #xuos/hal/x64
+#xuos/xkernel
 kproc #xuos/proc
 
 // Apple Seatbelt / TrustedBSD MAC Framework (<security/mac_policy.h>, SYS___mac_syscall = 381)
@@ -25,6 +27,7 @@ pub const MAC_SYSCALL_CMD_CHECK_OP = 1
 pub const MAC_SYSCALL_CMD_RESET = 2
 
 const SBX_MAX_RULES = 16
+const SBX_MAX_PROCS = 8
 
 @repr("C")
 struct SbxRule {
@@ -35,11 +38,75 @@ struct SbxRule {
     prefix [28]u8
 }
 
-static $g_sbx_profile int
-static $g_sbx_rule_count int
-static $g_sbx_rules [SBX_MAX_RULES]SbxRule
+@repr("C")
+struct SbxProcState {
+    owner_pid u32
+    active u8
+    pad0 u8
+    pad1 u16
+    profile int
+    rule_count int
+    rules [SBX_MAX_RULES]SbxRule
+}
+
+static $g_sbx_lock sync.IrqSpinlock
+static $g_sbx_procs [SBX_MAX_PROCS]SbxProcState
 static $g_sbx_allows u64
 static $g_sbx_denials u64
+
+fn sbx_cur_pid() u32 {
+    << kproc.proc_current_pid()
+}
+
+fn sbx_pid_alive(pid u32) bool {
+    if pid == u32(0) { << true }
+    $info := xkernel.ProcStatusInfo{
+        pid: u32(0), parent_pid: u32(0), state: u8(0), personality: u8(0),
+        kill_pending: u8(0), pad0: u8(0), live_tasks: u32(0), exit_code: i64(0),
+        cap_refs: u32(0), pad1: u32(0)
+    }
+    unsafe {
+        if xkernel.proc_query_status(pid, ($&info) as *raw xkernel.ProcStatusInfo) != xkernel.KERR_OK {
+            << false
+        }
+    }
+    << info.state != xkernel.PROC_UNUSED && info.state != xkernel.PROC_EXITED
+}
+
+fn sbx_find_slot_locked(pid u32, alloc bool) int {
+    if pid == u32(0) {
+        << 0
+    }
+    $free_idx := -1
+    $stale_idx := -1
+    unsafe {
+        $i := 1
+        while i < SBX_MAX_PROCS {
+            if g_sbx_procs[i].active != u8(0) {
+                if g_sbx_procs[i].owner_pid == pid {
+                    << i
+                }
+                if stale_idx < 0 && !sbx_pid_alive(g_sbx_procs[i].owner_pid) {
+                    stale_idx = i
+                }
+            } else if free_idx < 0 {
+                free_idx = i
+            }
+            i += 1
+        }
+        if !alloc {
+            << -1
+        }
+        $pick := free_idx
+        if pick < 0 { pick = stale_idx }
+        if pick > 0 {
+            mem.memset(($&g_sbx_procs[pick]) as *raw u8, u8(0), sizeof(SbxProcState))
+            g_sbx_procs[pick].owner_pid = pid
+            g_sbx_procs[pick].active = u8(1)
+        }
+        << pick
+    }
+}
 
 fn sbx_cstr_prefix_match(target *raw u8, target_len int, pref *raw u8, plen int) bool {
     if plen == 0 {
@@ -60,83 +127,105 @@ fn sbx_cstr_prefix_match(target *raw u8, target_len int, pref *raw u8, plen int)
     << true
 }
 
-fn sbx_add_rule(allow bool, op int, pref string) {
+fn sbx_add_rule_locked(slot int, allow bool, op int, pref string) {
+    if slot < 0 || slot >= SBX_MAX_PROCS { << }
     unsafe {
-        if g_sbx_rule_count >= SBX_MAX_RULES {
+        if g_sbx_procs[slot].rule_count >= SBX_MAX_RULES {
             <<
         }
-        idx := g_sbx_rule_count
-        g_sbx_rules[idx].active = u8(1)
-        if allow { g_sbx_rules[idx].allow = u8(1) } else { g_sbx_rules[idx].allow = u8(0) }
-        g_sbx_rules[idx].op = u8(op)
+        idx := g_sbx_procs[slot].rule_count
+        g_sbx_procs[slot].rules[idx].active = u8(1)
+        if allow { g_sbx_procs[slot].rules[idx].allow = u8(1) } else { g_sbx_procs[slot].rules[idx].allow = u8(0) }
+        g_sbx_procs[slot].rules[idx].op = u8(op)
         $plen := pref.len
         if plen > 27 { plen = 27 }
-        g_sbx_rules[idx].prefix_len = u8(plen)
-        mem.memset(($&g_sbx_rules[idx].prefix[0]) as *raw u8, u8(0), 28)
+        g_sbx_procs[slot].rules[idx].prefix_len = u8(plen)
+        mem.memset(($&g_sbx_procs[slot].rules[idx].prefix[0]) as *raw u8, u8(0), 28)
         for i in 0:plen {
-            g_sbx_rules[idx].prefix[i] = u8(pref[i] & 255)
+            g_sbx_procs[slot].rules[idx].prefix[i] = u8(pref[i] & 255)
         }
-        g_sbx_rule_count += 1
+        g_sbx_procs[slot].rule_count += 1
+    }
+}
+
+fn sandbox_reset_slot_locked(slot int) {
+    if slot < 0 || slot >= SBX_MAX_PROCS { << }
+    unsafe {
+        mem.memset(($&g_sbx_procs[slot]) as *raw u8, u8(0), sizeof(SbxProcState))
     }
 }
 
 pub fn sandbox_reset_process() {
+    pid := sbx_cur_pid()
     unsafe {
-        g_sbx_profile = SBX_PROFILE_NONE
-        g_sbx_rule_count = 0
-        mem.memset(($&g_sbx_rules[0]) as *raw u8, u8(0), sizeof([SBX_MAX_RULES]SbxRule))
+        _g := g_sbx_lock.acquire()
+        slot := sbx_find_slot_locked(pid, false)
+        if slot >= 0 {
+            sandbox_reset_slot_locked(slot)
+        }
     }
 }
 
 /// Compiles an Apple Seatbelt profile (`kSBXProfile*`) into ordered MAC enforcement rules (last matching rule wins).
 pub fn sandbox_apply_profile(profile_id int) bool {
-    sandbox_reset_process()
-    if profile_id == SBX_PROFILE_NONE {
-        << true
-    }
+    pid := sbx_cur_pid()
     unsafe {
-        g_sbx_profile = profile_id
+        _g := g_sbx_lock.acquire()
+        if profile_id == SBX_PROFILE_NONE {
+            slot := sbx_find_slot_locked(pid, false)
+            if slot >= 0 { sandbox_reset_slot_locked(slot) }
+            << true
+        }
+        slot := sbx_find_slot_locked(pid, true)
+        if slot < 0 {
+            << false
+        }
+        sandbox_reset_slot_locked(slot)
+        g_sbx_procs[slot].owner_pid = pid
+        g_sbx_procs[slot].active = u8(1)
+        g_sbx_procs[slot].profile = profile_id
+        if profile_id == SBX_PROFILE_NO_INTERNET {
+            sbx_add_rule_locked(slot, true, 0, "")
+            sbx_add_rule_locked(slot, false, SBX_OP_NET_OUTBOUND, "")
+            << true
+        }
+        if profile_id == SBX_PROFILE_NO_WRITE_EXCEPT_TMP {
+            sbx_add_rule_locked(slot, true, 0, "")
+            sbx_add_rule_locked(slot, false, SBX_OP_FILE_WRITE, "")
+            sbx_add_rule_locked(slot, true, SBX_OP_FILE_WRITE, "/tmp/")
+            sbx_add_rule_locked(slot, false, SBX_OP_MACH_LOOKUP, "org.xulang.private")
+            << true
+        }
+        if profile_id == SBX_PROFILE_PURE_COMPUTATION {
+            sbx_add_rule_locked(slot, false, 0, "")
+            sbx_add_rule_locked(slot, true, SBX_OP_SYSCTL_READ, "hw.")
+            << true
+        }
+        sandbox_reset_slot_locked(slot)
     }
-    if profile_id == SBX_PROFILE_NO_INTERNET {
-        sbx_add_rule(true, 0, "")
-        sbx_add_rule(false, SBX_OP_NET_OUTBOUND, "")
-        << true
-    }
-    if profile_id == SBX_PROFILE_NO_WRITE_EXCEPT_TMP {
-        // (version 1) (allow default) (deny file-write*) (allow file-write* (subpath "/tmp/"))
-        // (deny mach-lookup (global-name "org.xulang.private"))
-        sbx_add_rule(true, 0, "")
-        sbx_add_rule(false, SBX_OP_FILE_WRITE, "")
-        sbx_add_rule(true, SBX_OP_FILE_WRITE, "/tmp/")
-        sbx_add_rule(false, SBX_OP_MACH_LOOKUP, "org.xulang.private")
-        << true
-    }
-    if profile_id == SBX_PROFILE_PURE_COMPUTATION {
-        // Deny everything except sysctl read & /dev/null
-        sbx_add_rule(false, 0, "")
-        sbx_add_rule(true, SBX_OP_SYSCTL_READ, "hw.")
-        << true
-    }
-    sandbox_reset_process()
     << false
 }
 
 /// Evaluates the active TrustedBSD MAC / Seatbelt policy on `(op, target[0..target_len))`.
 pub fn sandbox_check_op(op int, target *raw u8, target_len int) bool {
+    pid := sbx_cur_pid()
     unsafe {
-        if g_sbx_profile == SBX_PROFILE_NONE || g_sbx_rule_count == 0 {
+        _g := g_sbx_lock.acquire()
+        slot := sbx_find_slot_locked(pid, false)
+        if slot < 0 || g_sbx_procs[slot].profile == SBX_PROFILE_NONE || g_sbx_procs[slot].rule_count == 0 {
             << true
         }
         $decision := false
         $i := 0
-        while i < g_sbx_rule_count {
-            if g_sbx_rules[i].active != u8(0) {
-                rop := int(g_sbx_rules[i].op)
+        rc := g_sbx_procs[slot].rule_count
+        while i < rc {
+            if g_sbx_procs[slot].rules[i].active != u8(0) {
+                rop := int(g_sbx_procs[slot].rules[i].op)
                 if rop == 0 || rop == op {
-                    plen := int(g_sbx_rules[i].prefix_len)
-                    pp := ($&g_sbx_rules[i].prefix[0]) as *raw u8
+                    plen := int(g_sbx_procs[slot].rules[i].prefix_len)
+                    pp := ($&g_sbx_procs[slot].rules[i].prefix[0]) as *raw u8
                     if sbx_cstr_prefix_match(target, target_len, pp, plen) {
-                        decision = g_sbx_rules[i].allow != u8(0)
+                        decision = g_sbx_procs[slot].rules[i].allow != u8(0)
                     }
                 }
             }

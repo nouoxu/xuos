@@ -37,22 +37,27 @@ INODE_HDR_FMT = "<IIIIIIIIIHH96s"     # 136 bytes: parent_ino(u32), name_len(u16
 EXTENT_FMT = "<II"                    # 8 bytes
 INODE_SIZE = 256
 
-_CRC32C_NIB = (
-    0x00000000, 0x105EC76F, 0x20BD8EDE, 0x30E349B1,
-    0x417B1DBC, 0x5125DAD3, 0x61C69362, 0x7198540D,
-    0x82F63B78, 0x92A8FC17, 0xA24BB5A6, 0xB21572C9,
-    0xC38D26C4, 0xD3D3E1AB, 0xE330A81A, 0xF36E6F75,
-)
+def _make_crc32c_table() -> tuple[int, ...]:
+    poly = 0x82F63B78
+    tbl = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = ((c >> 1) ^ poly) if (c & 1) else (c >> 1)
+        tbl.append(c & 0xFFFFFFFF)
+    return tuple(tbl)
+
+
+_CRC32C_BYTE = _make_crc32c_table()
 
 
 def crc32c(data: bytes | bytearray | memoryview) -> int:
     if len(data) == 0:
         return 0
     crc = 0xFFFFFFFF
-    tbl = _CRC32C_NIB
+    tbl = _CRC32C_BYTE
     for b in data:
-        crc = (crc >> 4) ^ tbl[(crc ^ (b & 0x0F)) & 0x0F]
-        crc = (crc >> 4) ^ tbl[(crc ^ ((b >> 4) & 0x0F)) & 0x0F]
+        crc = (crc >> 8) ^ tbl[(crc ^ b) & 0xFF]
     return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
 
 

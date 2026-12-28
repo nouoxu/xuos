@@ -153,17 +153,17 @@ pub fn pci_enable_msix_entry(bus u8, dev u8, func u8, entry_idx u16, vector u8, 
     msix_table_pa := bar_pa + tbl_off
     entry_pa := msix_table_pa + u64(entry_idx) * u64(16)
     entry_page := entry_pa - (entry_pa & u64(4095))
-    pml4 := x64.vmm_kernel_pml4()
-    mmio_flags := u64(x64.VMM_PAGE_WRITABLE | x64.VMM_PAGE_PCD | x64.VMM_PAGE_PWT) | x64.vmm_nx_bit()
-    if !x64.vmm_map_page(pml4, entry_page, entry_page, mmio_flags) {
+    entry_kva := x64.vmm_map_mmio_region(entry_page, u64(4096), false)
+    if entry_kva == u64(0) {
         << false
     }
+    entry_va := entry_kva + (entry_pa & u64(4095))
 
     unsafe {
-        volatile_write(usize(entry_pa) as *raw u32, u32(0xFEE00000) | (u32(dest_apic_id) << u32(12)))
-        volatile_write(usize(entry_pa + u64(4)) as *raw u32, u32(0))
-        volatile_write(usize(entry_pa + u64(8)) as *raw u32, u32(vector))
-        volatile_write(usize(entry_pa + u64(12)) as *raw u32, u32(0))
+        volatile_write(usize(entry_va) as *raw u32, u32(0xFEE00000) | (u32(dest_apic_id) << u32(12)))
+        volatile_write(usize(entry_va + u64(4)) as *raw u32, u32(0))
+        volatile_write(usize(entry_va + u64(8)) as *raw u32, u32(vector))
+        volatile_write(usize(entry_va + u64(12)) as *raw u32, u32(0))
         arch.wmb()
         if (out_table_pa as usize) != usize(0) {
             *out_table_pa = msix_table_pa

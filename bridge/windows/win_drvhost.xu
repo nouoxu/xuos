@@ -261,7 +261,7 @@ fn windrv_install_trampoline_page(user_pml4 u64, entry_va u64, data_va u64) bool
     frame := pmm.pmm_alloc_frame()
     if frame == u64(0) { << false }
     unsafe {
-        tb := frame as *raw u8
+        tb := x64.vmm_phys_to_hhdm(frame) as *raw u8
         mem.memset(tb, u8(0xCC), 4096)
 
         for i in 0:22 {
@@ -444,7 +444,7 @@ pub fn load_sys_driver_pe(bin_buf *raw u8, bin_size int, user_pml4 u64, data_va 
             if x64.vmm_translate(user_pml4, pva) == u64(0) {
                 f := pmm.pmm_alloc_frame()
                 if f == u64(0) { << false }
-                unsafe { mem.memset(f as *raw u8, u8(0), 4096) }
+                unsafe { mem.memset(x64.vmm_phys_to_hhdm(f) as *raw u8, u8(0), 4096) }
                 if !x64.vmm_map_page(user_pml4, pva, f, pflags) {
                     pmm.pmm_free_frame(f)
                     << false
@@ -463,7 +463,7 @@ pub fn load_sys_driver_pe(bin_buf *raw u8, bin_size int, user_pml4 u64, data_va 
                 if chunk > (rsz - copied) { chunk = rsz - copied }
                 unsafe {
                     src := ((bin_buf as usize) + usize(rptr + copied)) as *raw u8
-                    mem.memcpy(dst_pa as *raw u8, src, int(chunk))
+                    mem.memcpy(x64.vmm_phys_to_hhdm(dst_pa) as *raw u8, src, int(chunk))
                 }
                 copied += chunk
             }
@@ -492,8 +492,9 @@ pub fn load_sys_driver_pe(bin_buf *raw u8, bin_size int, user_pml4 u64, data_va 
                             tpa := x64.vmm_translate(user_pml4, tva)
                             if tpa != u64(0) {
                                 unsafe {
-                                    old_v := *(tpa as *raw u64)
-                                    *(tpa as *raw u64) = u64(i64(old_v) + delta)
+                                    t_kva := x64.vmm_phys_to_hhdm(tpa) as *raw u64
+                                    old_v := *t_kva
+                                    *t_kva = u64(i64(old_v) + delta)
                                 }
                             }
                         }
@@ -547,7 +548,7 @@ pub fn load_sys_driver_pe(bin_buf *raw u8, bin_size int, user_pml4 u64, data_va 
                            (i_pte & x64.VMM_PAGE_MMIO_BORROWED) == u64(0) {
                             iat_pa := x64.vmm_translate(user_pml4, iat_va)
                             if iat_pa != u64(0) {
-                                unsafe { *(iat_pa as *raw u64) = USER_WINDRV_TRAMP_VA + u64(fid * 16) }
+                                unsafe { *(x64.vmm_phys_to_hhdm(iat_pa) as *raw u64) = USER_WINDRV_TRAMP_VA + u64(fid * 16) }
                             }
                         }
                     }
@@ -1399,7 +1400,7 @@ pub fn windrv_self_test() bool {
 
     if found && user_pml4 != u64(0) && data_pa != u64(0) && stack_pa != u64(0) {
         unsafe {
-            mem.memset(data_pa as *raw u8, u8(0), 4096)
+            mem.memset(x64.vmm_phys_to_hhdm(data_pa) as *raw u8, u8(0), 4096)
             mem.memset(stack_pa as *raw u8, u8(0), 4096)
         }
         nx := x64.vmm_nx_bit()
@@ -1417,7 +1418,7 @@ pub fn windrv_self_test() bool {
 
         if pe_loaded && mapped_data && mapped_stk {
             // Populate USER_WINDRV_DATA_VA (Ring-3 DriverObject / params)
-            dp := data_pa as *raw u8
+            dp := x64.vmm_phys_to_hhdm(data_pa) as *raw u8
             s_msg := "[WINDRV-GUEST] Sample NDIS .sys DriverEntry\n"
             s_dev := "\\Device\\XuSampleDrv"
             s_sym := "\\??\\XuSample0"
@@ -1575,7 +1576,7 @@ pub fn windrv_load_and_run_file(path *raw u8, path_len int) bool {
 
     if user_pml4 != u64(0) && data_pa != u64(0) && stack_pa != u64(0) {
         unsafe {
-            mem.memset(data_pa as *raw u8, u8(0), 4096)
+            mem.memset(x64.vmm_phys_to_hhdm(data_pa) as *raw u8, u8(0), 4096)
             mem.memset(stack_pa as *raw u8, u8(0), 4096)
             st := wd_state_ptr()
             (*st).last_ro_iat = u32(0)
@@ -1589,7 +1590,7 @@ pub fn windrv_load_and_run_file(path *raw u8, path_len int) bool {
         user_stack_va := kproc.USER_ELF_STACK_TOP - u64(4096)
         user_rsp := kproc.USER_ELF_STACK_TOP - u64(8)
         $entry := u64(0)
-        pe_loaded = load_sys_driver_pe(bin_pa as *raw u8, fsize, user_pml4, USER_WINDRV_DATA_VA, ($&entry) as *raw u64)
+        pe_loaded = load_sys_driver_pe(x64.vmm_phys_to_hhdm(bin_pa) as *raw u8, fsize, user_pml4, USER_WINDRV_DATA_VA, ($&entry) as *raw u64)
         m_data := x64.vmm_map_page(user_pml4, USER_WINDRV_DATA_VA, data_pa, rw_flags)
         m_stk := x64.vmm_map_page(user_pml4, user_stack_va, stack_pa, rw_flags)
         if !m_data { pmm.pmm_free_frame(data_pa) }
@@ -1666,12 +1667,12 @@ fn wd_build_pml4(bin_pa u64, fsize int) u64 {
         << u64(0)
     }
     unsafe {
-        mem.memset(data_pa as *raw u8, u8(0), 4096)
-        mem.memset(stack_pa as *raw u8, u8(0), 4096)
+        mem.memset(x64.vmm_phys_to_hhdm(data_pa) as *raw u8, u8(0), 4096)
+        mem.memset(x64.vmm_phys_to_hhdm(stack_pa) as *raw u8, u8(0), 4096)
     }
     rw_flags := u64(x64.VMM_PAGE_PRESENT | x64.VMM_PAGE_WRITABLE | x64.VMM_PAGE_USER) | x64.vmm_nx_bit()
     $entry := u64(0)
-    pe_loaded := load_sys_driver_pe(bin_pa as *raw u8, fsize, user_pml4, USER_WINDRV_DATA_VA, ($&entry) as *raw u64)
+    pe_loaded := load_sys_driver_pe(x64.vmm_phys_to_hhdm(bin_pa) as *raw u8, fsize, user_pml4, USER_WINDRV_DATA_VA, ($&entry) as *raw u64)
     m_data := x64.vmm_map_page(user_pml4, USER_WINDRV_DATA_VA, data_pa, rw_flags)
     m_stk := x64.vmm_map_page(user_pml4, kproc.USER_ELF_STACK_TOP - u64(4096), stack_pa, rw_flags)
     if !m_data { pmm.pmm_free_frame(data_pa) }

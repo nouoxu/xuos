@@ -674,14 +674,59 @@ static MSAPI size_t wc_strftime(char *buf, size_t max, const char *fmt, const st
 }
 
 /* ---------- KERNEL32 & SHLWAPI helpers ---------- */
-static void *g_wc_tls[64];
-static uint32_t g_wc_tls_used[64];
+#define WIN_TLS_MAX_THREADS 16
+#define WIN_TLS_MAX_KEYS    64
+static uint32_t g_wc_tls_tids[WIN_TLS_MAX_THREADS];
+static void *g_wc_tls[WIN_TLS_MAX_THREADS][WIN_TLS_MAX_KEYS];
+static uint32_t g_wc_tls_used[WIN_TLS_MAX_KEYS];
+static volatile int g_wc_tls_lock = 0;
+static inline void wc_tls_lock(void) { while (__atomic_test_and_set(&g_wc_tls_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("pause"); } }
+static inline void wc_tls_unlock(void) { __atomic_clear(&g_wc_tls_lock, __ATOMIC_RELEASE); }
+static int wc_tls_slot(int alloc) {
+    uint32_t tid = (uint32_t)xuwin_syscall6(WIN_SYS_GET_CUR_TID, 0, 0, 0, 0, 0, 0);
+    if (tid == 0u) tid = 1u;
+    for (int i = 0; i < WIN_TLS_MAX_THREADS; i++) {
+        if (__atomic_load_n(&g_wc_tls_tids[i], __ATOMIC_ACQUIRE) == tid) return i;
+    }
+    if (!alloc) return -1;
+    wc_tls_lock();
+    int pick = -1;
+    for (int i = 0; i < WIN_TLS_MAX_THREADS; i++) {
+        if (g_wc_tls_tids[i] == tid) { pick = i; break; }
+        if (pick < 0 && g_wc_tls_tids[i] == 0u) pick = i;
+    }
+    if (pick >= 0 && g_wc_tls_tids[pick] == 0u) {
+        for (int k = 0; k < WIN_TLS_MAX_KEYS; k++) g_wc_tls[pick][k] = NULL;
+        __atomic_store_n(&g_wc_tls_tids[pick], tid, __ATOMIC_RELEASE);
+    }
+    wc_tls_unlock();
+    return pick;
+}
 static MSAPI uint32_t wk_TlsAlloc(void) {
-    for (uint32_t i = 0; i < 64; i++) { if (!g_wc_tls_used[i]) { g_wc_tls_used[i] = 1; g_wc_tls[i] = NULL; return i; } }
+    wc_tls_lock();
+    for (uint32_t i = 0; i < WIN_TLS_MAX_KEYS; i++) {
+        if (!g_wc_tls_used[i]) {
+            g_wc_tls_used[i] = 1u;
+            for (int t = 0; t < WIN_TLS_MAX_THREADS; t++) g_wc_tls[t][i] = NULL;
+            wc_tls_unlock();
+            return i;
+        }
+    }
+    wc_tls_unlock();
     return 0xFFFFFFFFu;
 }
-static MSAPI void *wk_TlsGetValue(uint32_t idx) { return (idx < 64) ? g_wc_tls[idx] : NULL; }
-static MSAPI int wk_TlsSetValue(uint32_t idx, void *v) { if (idx < 64) { g_wc_tls[idx] = v; return 1; } return 0; }
+static MSAPI void *wk_TlsGetValue(uint32_t idx) {
+    if (idx >= WIN_TLS_MAX_KEYS) return NULL;
+    int s = wc_tls_slot(0);
+    return (s >= 0) ? g_wc_tls[s][idx] : NULL;
+}
+static MSAPI int wk_TlsSetValue(uint32_t idx, void *v) {
+    if (idx >= WIN_TLS_MAX_KEYS) return 0;
+    int s = wc_tls_slot(1);
+    if (s < 0) return 0;
+    g_wc_tls[s][idx] = v;
+    return 1;
+}
 static MSAPI void *wk_GetModuleHandleA(const char *n) { (void)n; return (void *)0x140000000ULL; }
 static MSAPI uint32_t wk_GetModuleFileNameA(void *m, char *buf, uint32_t sz) {
     (void)m; wc_ensure_argv();

@@ -292,12 +292,35 @@ pub fn arch_serial_put_hex_padded(v u64, digits int) {
     }
 }
 
+static $g_mmio_kva_mapper fn(u64, u64) u64
+static $g_mmio_kva_mapper_set bool = false
+
+pub fn arch_register_mmio_kva_mapper(f fn(u64, u64) u64) {
+    unsafe {
+        g_mmio_kva_mapper = f
+        g_mmio_kva_mapper_set = true
+    }
+}
+
 pub fn arch_map_mmio_span(bar_phys u64, bar_span u64) bool {
     unsafe {
         if g_arch_plat_ready == 0 { << false }
         f := g_arch_plat.op_map_mmio_span
         << f(bar_phys, bar_span)
     }
+}
+
+pub fn arch_map_mmio_kva(bar_phys u64, bar_span u64) u64 {
+    unsafe {
+        if g_mmio_kva_mapper_set {
+            f := g_mmio_kva_mapper
+            << f(bar_phys, bar_span)
+        }
+    }
+    if arch_map_mmio_span(bar_phys, bar_span) {
+        << bar_phys
+    }
+    << u64(0)
 }
 
 pub fn arch_user_ready() bool {

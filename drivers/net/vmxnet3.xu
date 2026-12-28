@@ -116,8 +116,8 @@ fn vmx3_tx_frame(frame *raw u8, frame_len int) bool {
         vmx3_w32(g_vmx3.bar0, VMX3_PT_TXPROD, u32(nxt))
         arch.mb()
 
-        dl := hal.arch_ticks() + u64(100)
-        while hal.arch_ticks() < dl {
+        $spins := 0
+        while spins < 250000 {
             arch.rmb()
             cd := g_vmx3.tx_comp_kva + u64(g_vmx3.tx_comp_idx * 16)
             w3 := *(usize(cd + u64(12)) as *raw u32)
@@ -132,6 +132,7 @@ fn vmx3_tx_frame(frame *raw u8, frame_len int) bool {
                 << true
             }
             arch.pause()
+            spins += 1
         }
     }
     << false

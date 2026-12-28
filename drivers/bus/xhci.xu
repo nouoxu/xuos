@@ -99,6 +99,7 @@ struct XhciHidState {
 }
 
 static $g_xhci_hid_lock sync.IrqSpinlock
+static $g_xhci_hid_lock_init u8 = u8(0)
 static $g_xhci_hid XhciHidState
 
 @repr("C")
@@ -581,8 +582,27 @@ fn xhci_bringup_host(
     << true
 }
 
+fn xhci_ensure_lock() {
+    unsafe {
+        if g_xhci_hid_lock_init == u8(0) {
+            g_xhci_hid_lock = sync.irq_spinlock_new()
+            g_xhci_hid_lock_init = u8(1)
+        }
+    }
+}
+
 /// Probe and initialize the PCIe xHCI controller, verify NOOP/ENABLE_SLOT, and scan root ports.
 pub fn xhci_self_test() bool {
+    xhci_ensure_lock()
+    $ok_ret := false
+    unsafe {
+        _g := g_xhci_hid_lock.acquire()
+        ok_ret = xhci_self_test_locked()
+    }
+    << ok_ret
+}
+
+fn xhci_self_test_locked() bool {
     $bar0_pa := u64(0)
     $op_base := u64(0)
     $db_base := u64(0)
@@ -1011,10 +1031,13 @@ fn xhci_setup_boot_hid(verbose bool) bool {
 
 /// Initialize xHCI USB Boot HID Keyboard Interrupt IN endpoint silently at boot.
 pub fn xhci_hid_init() bool {
+    xhci_ensure_lock()
+    $ok := false
     unsafe {
-        g_xhci_hid_lock = sync.irq_spinlock_new()
+        _g := g_xhci_hid_lock.acquire()
+        ok = xhci_setup_boot_hid(false)
     }
-    << xhci_setup_boot_hid(false)
+    << ok
 }
 
 pub fn xhci_hid_is_ready() bool {
@@ -1091,5 +1114,11 @@ pub fn xhci_hid_poll_report(out_rep8 *raw u8) bool {
 
 /// Subsystem 47 self-test: USB xHCI Port Reset, ADDRESS_DEVICE, EP0 Control Descriptor & Interrupt IN HID Arm.
 pub fn xhci_usb_hid_self_test() bool {
-    << xhci_setup_boot_hid(true)
+    xhci_ensure_lock()
+    $ok := false
+    unsafe {
+        _g := g_xhci_hid_lock.acquire()
+        ok = xhci_setup_boot_hid(true)
+    }
+    << ok
 }

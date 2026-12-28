@@ -232,6 +232,11 @@ fn secagent_serve_loop() int {
         << 11
     }
     _ := sysd.rt_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, u64(1))
+    boot_h := sys.bootstrap_chan_handle()
+    $idle_ms := u64(25)
+    if boot_h > 0 && sysd.rt_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007)) == 0 {
+        idle_ms = u64(500)
+    }
 
     $own_pid := u32(0)
     $qinfo := sys.XuSvcInfo{
@@ -248,9 +253,12 @@ fn secagent_serve_loop() int {
         if bcmd == "STOP" { <- }
 
         $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
-        wrc := sysd.rt_waitset_wait(ws_h, $&ev, u64(5))
+        wrc := sysd.rt_waitset_wait(ws_h, $&ev, idle_ms)
         if wrc == sys.KERR_CANCELED {
             <-
+        }
+        if wrc > 0 && ev.key == u64(0xB007) {
+            ->
         }
         if wrc > 0 {
             $ctag := 0

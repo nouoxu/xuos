@@ -199,8 +199,13 @@ pub fn display_commit_recv_cap(ep_h int, out_tag $&int, out_cap_h $&int, out_msg
                 << false
             }
         }
-        sys.sleep_tick()
-        iter += 1
+        $rem := wait_ticks - iter
+        if rem <= 0 { <- }
+        if !sys.chan_wait_readable(ep_h, u64(rem)) {
+            iter = wait_ticks
+        } else {
+            iter += 1
+        }
     }
     << false
 }
@@ -389,6 +394,13 @@ pub fn display_input_send_sealed(ep_h int, tag int, msg &InputEventMsg, key u64)
     }
 }
 
+pub fn display_input_send_sealed_key32(ep_h int, tag int, msg &InputEventMsg, key32 &[32]u8) bool {
+    $pkt := input_msg_seal_key32(msg, key32)
+    unsafe {
+        << sys.chan_send_bytes(ep_h, tag, (($&pkt.bytes[0]) as *raw u8) as u64, 48)
+    }
+}
+
 pub fn display_input_try_recv_raw(ep_h int, out_tag $&int, out_pkt $&WirePacket48) int {
     $cap_h := 0
     $rlen := 0
@@ -435,6 +447,7 @@ static $g_cc_role u32 = u32(0)
 static $g_cc_seq u32 = u32(0)
 static $g_cc_in_rx_h int = 0
 static $g_cc_in_key u64 = u64(0)
+static $g_cc_in_key32 [32]u8
 static $g_cc_in_min_seq u32 = u32(1)
 
 pub fn comp_client_is_active() bool {
@@ -560,6 +573,9 @@ pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&
         g_cc_seq = u32(0)
         g_cc_in_rx_h = in_rx
         g_cc_in_key = in_key
+        if in_key != u64(0) {
+            g_cc_in_key32 = input_derive_key32_bytes(in_key)
+        }
         g_cc_in_min_seq = u32(1)
     }
     *out_va = va
@@ -606,7 +622,7 @@ pub fn comp_client_poll_input(buf_ptr u64, max_bytes int) int {
             trc := display_input_try_recv_raw(g_cc_in_rx_h, $&rtag, $&pkt)
             if trc <= 0 { <- }
             $imsg := input_msg_new(u32(0), u32(0), i32(0), i32(0), i32(0), u32(0), u32(0), u32(0))
-            if input_msg_open(&pkt, g_cc_in_key, g_cc_sid, g_cc_in_min_seq, $&imsg) {
+            if input_msg_open_key32(&pkt, &g_cc_in_key32, g_cc_sid, g_cc_in_min_seq, $&imsg) {
                 g_cc_in_min_seq = imsg.seq + u32(1)
                 $ev_k := i32(0)
                 if imsg.kind == COMP_IN_KEY_DOWN { ev_k = i32(1) }

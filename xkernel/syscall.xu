@@ -1994,6 +1994,14 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
     }
 
     if nr == XU_SYS_BOOTSTRAP_RECV {
+        if a0 == u64(0) && a1 == u64(0) {
+            $qbh := u32(0)
+            unsafe { qbh = (*cur_sys_session()).boot_chan_h }
+            if qbh == u32(0) {
+                << kerr_u64(KERR_BAD_HANDLE)
+            }
+            << u64(qbh)
+        }
         cap := int(a1)
         if cap <= 0 || cap > CHAN_INLINE_MAX || a0 == u64(0) {
             << kerr_u64(KERR_INVALID_ARG)

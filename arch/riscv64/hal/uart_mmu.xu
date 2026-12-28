@@ -39,10 +39,11 @@ pub const VMM_PAGE_WRITABLE  = 2
 pub const VMM_PAGE_USER      = 4
 pub const VMM_NX_FLAG        = 0x8000000000000000u64
 
-// Sv39 RSW software protection bits (bits [9:8])
-pub const PTE_RSW_RO_LOCKED  = 0x100u64
-pub const PTE_RSW_DMA_PINNED = 0x200u64
-pub const PTE_RSW_COW        = 0x100u64 // alias used in CoW test pages (distinct from DMA_PINNED)
+// Sv39 RSW software protection states (bits [9:8], mutually exclusive 2-bit enum)
+pub const PTE_RSW_MASK       = 0x300u64
+pub const PTE_RSW_COW        = 0x100u64 // RSW == 0b01: Copy-on-Write shared page
+pub const PTE_RSW_DMA_PINNED = 0x200u64 // RSW == 0b10: IOMMU/DMA pinned page
+pub const PTE_RSW_RO_LOCKED  = 0x300u64 // RSW == 0b11: Immutable W^X / RO-locked page
 
 pub const RV64_USER_PIE_BASE   = 0x0000000800000000u64
 pub const RV64_USER_PIE_LIMIT  = 0x0000000F00000000u64
@@ -535,11 +536,9 @@ fn flags_to_sv39_pte(flags u64) u64 {
     if (flags & u64(VMM_PAGE_USER)) != u64(0) {
         p = p | mmu.RV64_PTE_U
     }
-    if (flags & PTE_RSW_RO_LOCKED) != u64(0) {
-        p = p | PTE_RSW_RO_LOCKED
-    }
-    if (flags & PTE_RSW_DMA_PINNED) != u64(0) {
-        p = p | PTE_RSW_DMA_PINNED
+    rsw := flags & PTE_RSW_MASK
+    if rsw == PTE_RSW_RO_LOCKED || rsw == PTE_RSW_DMA_PINNED || rsw == PTE_RSW_COW {
+        p = p | rsw
     }
     << p
 }
@@ -579,13 +578,14 @@ pub fn rv64_mmu_init() bool {
         mmio_flags := mmu.RV64_PTE_V | mmu.RV64_PTE_R | mmu.RV64_PTE_W | mmu.RV64_PTE_A | mmu.RV64_PTE_D | mmu.RV64_PTE_G
         *sv39_pte_ptr(root_pa, usize(0)) = mmu.rv64_sv39_pte_make(u64(0), mmio_flags)
 
-        // VPN[2] = 2: 2 MiB megapages for [0x8000_0000, min(g_ram_end, 0xC000_0000))
-        //   [0x8000_0000, 0x8200_0000) -> R|W|X (OpenSBI + kernel ELF)
+        // VPN[2] = 2: 2 MiB megapages for [0x8020_0000, min(g_ram_end, 0xC000_0000))
+        //   Leave [0x8000_0000, 0x8020_0000) unmapped so S-mode never touches M-mode OpenSBI PMP RAM.
+        //   [0x8020_0000, 0x8200_0000) -> R|W|X (kernel ELF)
         //   [0x8200_0000, 0xC000_0000) -> R|W only (strict NX on PMM/arena/user data frames!)
         $ram2_end := g_ram_end
         if ram2_end > 0xC0000000u64 { ram2_end = 0xC0000000u64 }
-        $pa := KERN_LOAD_BASE
-        $i := usize(0)
+        $pa := KERN_LOAD_BASE + u64(0x200000)
+        $i := usize(1)
         while pa < ram2_end && i < usize(512) {
             $fl := mmu.RV64_PTE_V | mmu.RV64_PTE_R | mmu.RV64_PTE_W | mmu.RV64_PTE_A | mmu.RV64_PTE_D | mmu.RV64_PTE_G
             if pa < PMM_REFCNT_PA {
@@ -687,7 +687,7 @@ pub fn vmm_destroy_user_root(root_pa u64) {
                         if (p0 & mmu.RV64_PTE_V) != u64(0) && (p0 & rwx) != u64(0) {
                             *p0_ptr = u64(0)
                             leaf_pa := mmu.rv64_sv39_pte_phys(p0)
-                            if (p0 & PTE_RSW_DMA_PINNED) == u64(0) && leaf_pa >= PMM_POOL_BASE && leaf_pa < g_ram_end {
+                            if (p0 & PTE_RSW_MASK) != PTE_RSW_DMA_PINNED && leaf_pa >= PMM_POOL_BASE && leaf_pa < g_ram_end {
                                 free_pas[fcnt] = leaf_pa
                                 fcnt += 1
                                 if fcnt == 64 {
@@ -753,11 +753,15 @@ pub fn vmm_protect_page(root_pa u64, va u64, new_flags u64) bool {
             pte_ptr := sv39_walk_leaf_ptr(root_pa, va)
             if (pte_ptr as usize) != usize(0) {
                 cur := *pte_ptr
-                if (cur & mmu.RV64_PTE_V) != u64(0) && (cur & PTE_RSW_DMA_PINNED) == u64(0) {
+                cur_rsw := cur & PTE_RSW_MASK
+                if (cur & mmu.RV64_PTE_V) != u64(0) && cur_rsw != PTE_RSW_DMA_PINNED {
                     want_w := (new_flags & u64(VMM_PAGE_WRITABLE)) != u64(0)
-                    if !((cur & PTE_RSW_RO_LOCKED) != u64(0) && want_w) {
+                    if !(cur_rsw == PTE_RSW_RO_LOCKED && want_w) {
                         pa := mmu.rv64_sv39_pte_phys(cur)
-                        keep_rsw := cur & (PTE_RSW_RO_LOCKED | PTE_RSW_DMA_PINNED)
+                        $keep_rsw := u64(0)
+                        if cur_rsw == PTE_RSW_RO_LOCKED {
+                            keep_rsw = PTE_RSW_RO_LOCKED
+                        }
                         *pte_ptr = mmu.rv64_sv39_pte_make(pa, flags_to_sv39_pte(new_flags) | keep_rsw)
                         ok = true
                     }
@@ -780,7 +784,7 @@ pub fn vmm_unmap_page(root_pa u64, va u64) u64 {
             pte_ptr := sv39_walk_leaf_ptr(root_pa, va)
             if (pte_ptr as usize) != usize(0) {
                 cur := *pte_ptr
-                if (cur & mmu.RV64_PTE_V) != u64(0) && (cur & PTE_RSW_DMA_PINNED) == u64(0) {
+                if (cur & mmu.RV64_PTE_V) != u64(0) && (cur & PTE_RSW_MASK) != PTE_RSW_DMA_PINNED {
                     pa = mmu.rv64_sv39_pte_phys(cur)
                     *pte_ptr = u64(0)
                 }
@@ -812,7 +816,9 @@ pub fn vmm_clear_dma_pin(root_pa u64, va u64) {
         _g := g_vmm_lock.acquire()
         pte_ptr := sv39_walk_leaf_ptr(root_pa, va)
         if (pte_ptr as usize) != usize(0) {
-            *pte_ptr = (*pte_ptr) & (0xFFFFFFFFFFFFFFFFu64 ^ PTE_RSW_DMA_PINNED)
+            if (*pte_ptr & PTE_RSW_MASK) == PTE_RSW_DMA_PINNED {
+                *pte_ptr = (*pte_ptr) & (0xFFFFFFFFFFFFFFFFu64 ^ PTE_RSW_MASK)
+            }
         }
     }
 }
@@ -827,7 +833,7 @@ pub fn vmm_range_has_special_pages(root_pa u64, va u64, bytes u64) bool {
         pte := vmm_get_pte(root_pa, cur)
         if (pte & mmu.RV64_PTE_V) != u64(0) {
             pa := mmu.rv64_sv39_pte_phys(pte)
-            if (pte & PTE_RSW_DMA_PINNED) != u64(0) || !rv64_is_ram_frame(pa) {
+            if (pte & PTE_RSW_MASK) == PTE_RSW_DMA_PINNED || !rv64_is_ram_frame(pa) {
                 << true
             }
         }
@@ -891,16 +897,17 @@ pub fn vmm_mark_cow(root_pa u64, va u64) bool {
             pte_ptr := sv39_walk_leaf_ptr(root_pa, va)
             if (pte_ptr as usize) != usize(0) {
                 cur := *pte_ptr
-                if (cur & mmu.RV64_PTE_V) != u64(0) {
+                cur_rsw := cur & PTE_RSW_MASK
+                if (cur & mmu.RV64_PTE_V) != u64(0) && cur_rsw != PTE_RSW_RO_LOCKED && cur_rsw != PTE_RSW_DMA_PINNED {
                     pa := mmu.rv64_sv39_pte_phys(cur)
-                    fl := (cur & u64(0x3FF)) & (0xFFFFFFFFFFFFFFFFu64 ^ mmu.RV64_PTE_W)
+                    fl := (cur & u64(0x3FF)) & (0xFFFFFFFFFFFFFFFFu64 ^ (mmu.RV64_PTE_W | PTE_RSW_MASK))
                     *pte_ptr = mmu.rv64_sv39_pte_make(pa, fl | PTE_RSW_COW)
                     ok = true
                 }
             }
         }
     }
-    if ok { unsafe { arch.rv64_sfence_vma_addr(va) } }
+    if ok { arch.tlb_flush_page_smp(va) }
     << ok
 }
 

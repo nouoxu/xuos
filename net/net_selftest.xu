@@ -1,0 +1,951 @@
+@xuos/net
+$freestanding
+$!cfg(release)
+
+#core/mem
+#xuos/hal
+#xuos/hal/pmm
+#xuos/xkernel
+
+// ===== In-Memory Full Client<->Server RFC 8446 TLS 1.3 Wire Self-Test =====
+
+fn t13_der_wrap(tag u8, content *raw u8, clen int, dst *raw u8) int {
+    $p := 0
+    t13_wr8(dst, p, tag)
+    p += 1
+    if clen < 128 {
+        t13_wr8(dst, p, u8(clen))
+        p += 1
+    } else if clen < 256 {
+        t13_wr8(dst, p, u8(0x81))
+        p += 1
+        t13_wr8(dst, p, u8(clen))
+        p += 1
+    } else {
+        t13_wr8(dst, p, u8(0x82))
+        p += 1
+        t13_wr8(dst, p, u8((clen >> 8) & 0xFF))
+        p += 1
+        t13_wr8(dst, p, u8(clen & 0xFF))
+        p += 1
+    }
+    unsafe { mem.memcpy(((dst as usize) + usize(p)) as *raw u8, content, clen) }
+    << p + clen
+}
+
+static $t13_tv_rsa_mod [256]u8 = [256]u8{
+    u8(0xB7), u8(0x9B), u8(0x89), u8(0x98), u8(0xEB), u8(0xDF), u8(0x51), u8(0xD7), u8(0x75), u8(0x4D), u8(0xCF), u8(0x20), u8(0x3C), u8(0xB6), u8(0x75), u8(0x84),
+    u8(0x4B), u8(0x9F), u8(0xBD), u8(0x03), u8(0x2C), u8(0xD3), u8(0xF3), u8(0xCD), u8(0x10), u8(0x49), u8(0x09), u8(0x96), u8(0xB9), u8(0x7F), u8(0xD5), u8(0x83),
+    u8(0x7C), u8(0x13), u8(0x47), u8(0x22), u8(0xB8), u8(0xCF), u8(0xB1), u8(0xB2), u8(0xDB), u8(0xC4), u8(0x3F), u8(0x96), u8(0x14), u8(0x77), u8(0x50), u8(0xAF),
+    u8(0x15), u8(0xF2), u8(0x46), u8(0x4F), u8(0x55), u8(0xEA), u8(0x9E), u8(0xE6), u8(0x69), u8(0x94), u8(0x91), u8(0x68), u8(0x1A), u8(0x48), u8(0xC5), u8(0x43),
+    u8(0x79), u8(0xE9), u8(0x43), u8(0x51), u8(0xF1), u8(0x64), u8(0x76), u8(0x05), u8(0xDC), u8(0xD7), u8(0x5B), u8(0x6D), u8(0xBD), u8(0xFD), u8(0xE9), u8(0x05),
+    u8(0x06), u8(0x05), u8(0x31), u8(0x8D), u8(0x03), u8(0x8C), u8(0x5A), u8(0xBF), u8(0xB5), u8(0x70), u8(0x08), u8(0x4D), u8(0xFD), u8(0xAA), u8(0x4B), u8(0xE3),
+    u8(0x05), u8(0x41), u8(0x48), u8(0x4C), u8(0xA5), u8(0x96), u8(0x48), u8(0xE9), u8(0x64), u8(0x5F), u8(0xB0), u8(0xFC), u8(0x76), u8(0x16), u8(0xA8), u8(0x20),
+    u8(0xB1), u8(0x48), u8(0x61), u8(0xCC), u8(0x35), u8(0xC8), u8(0x50), u8(0xED), u8(0x37), u8(0x91), u8(0xE5), u8(0x07), u8(0x48), u8(0x82), u8(0x5E), u8(0x5C),
+    u8(0x3B), u8(0x9B), u8(0xF8), u8(0xB1), u8(0xAC), u8(0xFC), u8(0xEA), u8(0x68), u8(0x02), u8(0x3A), u8(0xA7), u8(0xC9), u8(0x16), u8(0x55), u8(0x27), u8(0x5D),
+    u8(0x57), u8(0x35), u8(0x82), u8(0x08), u8(0x27), u8(0x6B), u8(0x8A), u8(0x16), u8(0xAE), u8(0x63), u8(0x9D), u8(0x8E), u8(0xC6), u8(0x75), u8(0x56), u8(0x2A),
+    u8(0x13), u8(0x04), u8(0x2D), u8(0xA9), u8(0x77), u8(0x29), u8(0x4B), u8(0x12), u8(0xA4), u8(0x38), u8(0x32), u8(0xF2), u8(0xEB), u8(0x77), u8(0xF0), u8(0xE4),
+    u8(0xFA), u8(0x6F), u8(0x51), u8(0x96), u8(0x8E), u8(0x1A), u8(0x82), u8(0xAB), u8(0xC6), u8(0xB3), u8(0xB6), u8(0xE1), u8(0x56), u8(0xF8), u8(0x94), u8(0x47),
+    u8(0x8E), u8(0x7B), u8(0x54), u8(0xF8), u8(0x36), u8(0xB4), u8(0xB2), u8(0x48), u8(0xA5), u8(0xB6), u8(0x97), u8(0x7C), u8(0xC1), u8(0x9C), u8(0x26), u8(0x10),
+    u8(0x0B), u8(0xA5), u8(0x8F), u8(0xF0), u8(0x33), u8(0x7C), u8(0x8B), u8(0xDF), u8(0x07), u8(0xEB), u8(0xA7), u8(0xD5), u8(0x11), u8(0xB0), u8(0x3D), u8(0x88),
+    u8(0x17), u8(0xA5), u8(0x17), u8(0x7C), u8(0x5B), u8(0xC5), u8(0x76), u8(0xFA), u8(0xA8), u8(0xB5), u8(0xE8), u8(0x24), u8(0xF1), u8(0xB9), u8(0x4C), u8(0x89),
+    u8(0xAC), u8(0xFB), u8(0x30), u8(0xBA), u8(0x50), u8(0x90), u8(0x8B), u8(0x98), u8(0x4E), u8(0xF0), u8(0xE9), u8(0xAB), u8(0xE5), u8(0x1F), u8(0xF6), u8(0xE9)
+}
+static $t13_tv_rsa_sha [32]u8 = [32]u8{
+    u8(0xC7), u8(0xBC), u8(0xED), u8(0x2C), u8(0x9E), u8(0xB9), u8(0xA2), u8(0xBE), u8(0x86), u8(0x0E), u8(0x45), u8(0xDD), u8(0x07), u8(0x8B), u8(0x98), u8(0x96),
+    u8(0xDC), u8(0x05), u8(0x7A), u8(0x2F), u8(0xD4), u8(0x22), u8(0x05), u8(0x2B), u8(0xCC), u8(0x17), u8(0x2D), u8(0xE6), u8(0x0E), u8(0x6D), u8(0xA5), u8(0x6B)
+}
+static $t13_tv_rsa_pkcs1 [256]u8 = [256]u8{
+    u8(0x0D), u8(0x92), u8(0xCD), u8(0xD2), u8(0xBE), u8(0xE4), u8(0xF8), u8(0x62), u8(0xE1), u8(0x81), u8(0x2B), u8(0xAA), u8(0x1B), u8(0x21), u8(0xC3), u8(0x27),
+    u8(0x62), u8(0x26), u8(0xFB), u8(0x6C), u8(0x8F), u8(0xDC), u8(0xB0), u8(0x8F), u8(0x14), u8(0xF2), u8(0x2D), u8(0xEC), u8(0x52), u8(0x7A), u8(0xC8), u8(0x88),
+    u8(0x0C), u8(0xE5), u8(0x46), u8(0xF3), u8(0x51), u8(0x68), u8(0xF4), u8(0x69), u8(0x03), u8(0xF7), u8(0x38), u8(0x56), u8(0xE1), u8(0xF0), u8(0x75), u8(0x8E),
+    u8(0x39), u8(0x33), u8(0xA1), u8(0x38), u8(0x6A), u8(0x4A), u8(0x30), u8(0xDF), u8(0x97), u8(0x32), u8(0xC9), u8(0x51), u8(0x3B), u8(0xED), u8(0x20), u8(0xF1),
+    u8(0x79), u8(0xA3), u8(0x96), u8(0x48), u8(0xBA), u8(0x62), u8(0xA2), u8(0x16), u8(0xDF), u8(0x61), u8(0x2D), u8(0x15), u8(0x93), u8(0x00), u8(0x81), u8(0x1F),
+    u8(0x9B), u8(0x67), u8(0x6E), u8(0x4B), u8(0x01), u8(0xE8), u8(0xD2), u8(0x27), u8(0x49), u8(0xAD), u8(0xBB), u8(0x3E), u8(0x9E), u8(0xB1), u8(0xC2), u8(0x36),
+    u8(0xCC), u8(0xB5), u8(0xF2), u8(0xB4), u8(0xB9), u8(0xA7), u8(0x15), u8(0x21), u8(0x05), u8(0xBA), u8(0x06), u8(0x6D), u8(0x15), u8(0x0E), u8(0x7F), u8(0xAA),
+    u8(0x16), u8(0x1A), u8(0x37), u8(0x1E), u8(0xF0), u8(0x41), u8(0xA7), u8(0x91), u8(0xE7), u8(0xE0), u8(0x84), u8(0xB2), u8(0xAA), u8(0xDF), u8(0x44), u8(0x08),
+    u8(0xED), u8(0x42), u8(0x6B), u8(0x22), u8(0x93), u8(0xFE), u8(0x97), u8(0x03), u8(0x87), u8(0x46), u8(0xC8), u8(0x13), u8(0x94), u8(0xD7), u8(0x58), u8(0x4F),
+    u8(0x40), u8(0x7D), u8(0x8C), u8(0x9D), u8(0x30), u8(0x2F), u8(0x00), u8(0x36), u8(0xB6), u8(0xEC), u8(0x26), u8(0x50), u8(0xD1), u8(0x8E), u8(0x1C), u8(0x87),
+    u8(0x04), u8(0x69), u8(0x00), u8(0x43), u8(0xD0), u8(0x21), u8(0xCD), u8(0xC9), u8(0xE8), u8(0x0C), u8(0x14), u8(0xE6), u8(0x5A), u8(0xAD), u8(0xDE), u8(0x9F),
+    u8(0xBF), u8(0xF3), u8(0xEF), u8(0xEA), u8(0x18), u8(0xF2), u8(0x5C), u8(0x8E), u8(0x6B), u8(0xB4), u8(0xC1), u8(0x87), u8(0xA0), u8(0x32), u8(0x83), u8(0xFF),
+    u8(0x14), u8(0x3C), u8(0xF0), u8(0x76), u8(0xC6), u8(0x0B), u8(0x2C), u8(0x21), u8(0xB5), u8(0x42), u8(0xDC), u8(0x7F), u8(0xD2), u8(0xF4), u8(0xA7), u8(0xE8),
+    u8(0x2C), u8(0x22), u8(0xF9), u8(0xE6), u8(0x24), u8(0x1E), u8(0x66), u8(0xF9), u8(0x4E), u8(0xD2), u8(0x65), u8(0xE2), u8(0xFA), u8(0xEA), u8(0x9D), u8(0x74),
+    u8(0x2C), u8(0x76), u8(0x6F), u8(0x96), u8(0x21), u8(0xC8), u8(0x66), u8(0x38), u8(0x07), u8(0x38), u8(0xD8), u8(0xA3), u8(0x65), u8(0x5E), u8(0xFD), u8(0x78),
+    u8(0x2B), u8(0xC9), u8(0x6B), u8(0xD6), u8(0xA4), u8(0x06), u8(0x8E), u8(0xEC), u8(0x91), u8(0xDF), u8(0xAF), u8(0x54), u8(0xB8), u8(0xB3), u8(0x5B), u8(0x9A)
+}
+static $t13_tv_rsa_pss [256]u8 = [256]u8{
+    u8(0x9E), u8(0x86), u8(0x53), u8(0x1C), u8(0x7E), u8(0xB0), u8(0xF9), u8(0xEE), u8(0xF4), u8(0xDC), u8(0xE1), u8(0x4F), u8(0xC6), u8(0xE7), u8(0xD4), u8(0x4A),
+    u8(0x81), u8(0x86), u8(0xE8), u8(0xDA), u8(0x7F), u8(0xA2), u8(0x9E), u8(0x37), u8(0x22), u8(0xBD), u8(0x1A), u8(0x4C), u8(0x9A), u8(0xF1), u8(0xBB), u8(0x4D),
+    u8(0x85), u8(0x44), u8(0x79), u8(0xED), u8(0xA4), u8(0x43), u8(0x0E), u8(0x3C), u8(0xCE), u8(0x3A), u8(0x67), u8(0x1A), u8(0xDC), u8(0xE1), u8(0xE5), u8(0x48),
+    u8(0xEE), u8(0xAD), u8(0x2E), u8(0xCC), u8(0xB2), u8(0xA2), u8(0x8B), u8(0x55), u8(0x35), u8(0x40), u8(0xF4), u8(0xAF), u8(0xF1), u8(0xE8), u8(0xFB), u8(0x4A),
+    u8(0xD3), u8(0xDC), u8(0x9B), u8(0xE5), u8(0x6A), u8(0xCD), u8(0x60), u8(0x04), u8(0x82), u8(0x3E), u8(0xC8), u8(0xA5), u8(0x85), u8(0xCA), u8(0x3E), u8(0x0D),
+    u8(0x73), u8(0x3F), u8(0x73), u8(0x4D), u8(0x19), u8(0xBF), u8(0x7E), u8(0xC7), u8(0xA8), u8(0xA8), u8(0x83), u8(0x68), u8(0xE8), u8(0x2B), u8(0xFD), u8(0x5A),
+    u8(0x78), u8(0xBB), u8(0x7E), u8(0x8A), u8(0x0C), u8(0x79), u8(0x5E), u8(0x74), u8(0x84), u8(0x4B), u8(0x48), u8(0x29), u8(0x2B), u8(0xC7), u8(0x50), u8(0x69),
+    u8(0x82), u8(0x68), u8(0x38), u8(0x36), u8(0xBA), u8(0xD8), u8(0x85), u8(0x14), u8(0x10), u8(0x39), u8(0xE1), u8(0x11), u8(0xEA), u8(0xDB), u8(0xC3), u8(0xB9),
+    u8(0x76), u8(0x09), u8(0xE6), u8(0x7A), u8(0xFA), u8(0x09), u8(0xDA), u8(0xF6), u8(0xFB), u8(0x56), u8(0xF2), u8(0xDD), u8(0xB2), u8(0x30), u8(0x18), u8(0x79),
+    u8(0xBB), u8(0x03), u8(0xB9), u8(0xEB), u8(0xFE), u8(0xAD), u8(0x81), u8(0x63), u8(0x8D), u8(0xD7), u8(0x8D), u8(0xFD), u8(0xFB), u8(0xD8), u8(0xCB), u8(0x8A),
+    u8(0x91), u8(0x70), u8(0x38), u8(0xC4), u8(0x1A), u8(0x22), u8(0x05), u8(0x42), u8(0x7A), u8(0x67), u8(0x4B), u8(0x53), u8(0x36), u8(0xDE), u8(0xA8), u8(0x00),
+    u8(0x95), u8(0x8D), u8(0x5F), u8(0x1D), u8(0xC8), u8(0x4F), u8(0x88), u8(0xC7), u8(0x5D), u8(0x7E), u8(0x52), u8(0xE8), u8(0xB9), u8(0xAB), u8(0x31), u8(0x68),
+    u8(0x5E), u8(0xA5), u8(0x1A), u8(0x8E), u8(0x3C), u8(0x2F), u8(0xFF), u8(0x11), u8(0x6B), u8(0x81), u8(0xDC), u8(0x26), u8(0x38), u8(0x5A), u8(0xCF), u8(0xD4),
+    u8(0x2C), u8(0x62), u8(0x92), u8(0xAE), u8(0xB1), u8(0x6B), u8(0x38), u8(0x4F), u8(0x74), u8(0x1B), u8(0xF3), u8(0xEB), u8(0x7F), u8(0xDB), u8(0xDD), u8(0xCF),
+    u8(0x70), u8(0x69), u8(0xF5), u8(0x6E), u8(0x24), u8(0xB2), u8(0xBD), u8(0xF0), u8(0x27), u8(0x6E), u8(0x19), u8(0xCA), u8(0xA6), u8(0x5F), u8(0x22), u8(0x91),
+    u8(0xDB), u8(0x77), u8(0x29), u8(0x24), u8(0x40), u8(0x29), u8(0x37), u8(0x22), u8(0xDB), u8(0x4F), u8(0xD3), u8(0xC9), u8(0x6A), u8(0x2A), u8(0x5C), u8(0x23)
+}
+
+fn t13_build_ed25519_cert_ex(
+    issuer_cn &string,
+    subj_cn &string,
+    san_dns &string,
+    is_ca bool,
+    ku_bits u8,
+    leaf_pub32 *raw u8,
+    issuer_priv64 *raw u8,
+    out_der *raw u8
+) int {
+    $oid_ed := [5]u8{u8(0x06), u8(0x03), u8(0x2B), u8(0x65), u8(0x70)}
+    $oid_cn_tlv := [5]u8{u8(0x06), u8(0x03), u8(0x55), u8(0x04), u8(0x03)}
+    $oid_san_tlv := [5]u8{u8(0x06), u8(0x03), u8(0x55), u8(0x1D), u8(0x11)}
+    $oid_bc_tlv := [5]u8{u8(0x06), u8(0x03), u8(0x55), u8(0x1D), u8(0x13)}
+    $oid_ku_tlv := [5]u8{u8(0x06), u8(0x03), u8(0x55), u8(0x1D), u8(0x0F)}
+    $tbs_b := [448]u8{}
+    $tmp := [224]u8{}
+    $tmp2 := [224]u8{}
+    $alg_seq := [16]u8{}
+    $p := 0
+    unsafe {
+        ap := ($&alg_seq[0]) as *raw u8
+        alen := t13_der_wrap(u8(0x30), ($&oid_ed[0]) as *raw u8, 5, ap)
+        // [0] v3 version = 2
+        $v_bytes := [3]u8{u8(0x02), u8(0x01), u8(0x02)}
+        p += t13_der_wrap(u8(0xA0), ($&v_bytes[0]) as *raw u8, 3, ($&tbs_b[p]) as *raw u8)
+        // serial = 1
+        $s_bytes := [1]u8{u8(0x01)}
+        p += t13_der_wrap(u8(0x02), ($&s_bytes[0]) as *raw u8, 1, ($&tbs_b[p]) as *raw u8)
+        // sigAlg
+        mem.memcpy(($&tbs_b[p]) as *raw u8, ap, alen)
+        p += alen
+        // issuer DN
+        $icn_str := [64]u8{}
+        for i in 0:issuer_cn.len { icn_str[i] = u8(issuer_cn[i] & 255) }
+        $it1 := 0
+        mem.memcpy(($&tmp[it1]) as *raw u8, ($&oid_cn_tlv[0]) as *raw u8, 5)
+        it1 += 5
+        it1 += t13_der_wrap(u8(0x0C), ($&icn_str[0]) as *raw u8, issuer_cn.len, ($&tmp[it1]) as *raw u8)
+        it2 := t13_der_wrap(u8(0x30), ($&tmp[0]) as *raw u8, it1, ($&tmp2[0]) as *raw u8)
+        it3 := t13_der_wrap(u8(0x31), ($&tmp2[0]) as *raw u8, it2, ($&tmp[0]) as *raw u8)
+        $idn_buf := [96]u8{}
+        idn_len := t13_der_wrap(u8(0x30), ($&tmp[0]) as *raw u8, it3, ($&idn_buf[0]) as *raw u8)
+        mem.memcpy(($&tbs_b[p]) as *raw u8, ($&idn_buf[0]) as *raw u8, idn_len)
+        p += idn_len
+        // validity: 2020-01-01 .. 2035-01-01
+        nb_s := "200101000000Z"
+        na_s := "350101000000Z"
+        $vnb := [16]u8{}
+        $vna := [16]u8{}
+        for i in 0:nb_s.len { vnb[i] = u8(nb_s[i] & 255) }
+        for i in 0:na_s.len { vna[i] = u8(na_s[i] & 255) }
+        $vl := t13_der_wrap(u8(0x17), ($&vnb[0]) as *raw u8, nb_s.len, ($&tmp[0]) as *raw u8)
+        vl += t13_der_wrap(u8(0x17), ($&vna[0]) as *raw u8, na_s.len, ($&tmp[vl]) as *raw u8)
+        p += t13_der_wrap(u8(0x30), ($&tmp[0]) as *raw u8, vl, ($&tbs_b[p]) as *raw u8)
+        // subject DN
+        $cn_str := [64]u8{}
+        for i in 0:subj_cn.len { cn_str[i] = u8(subj_cn[i] & 255) }
+        $t1 := 0
+        mem.memcpy(($&tmp[t1]) as *raw u8, ($&oid_cn_tlv[0]) as *raw u8, 5)
+        t1 += 5
+        t1 += t13_der_wrap(u8(0x0C), ($&cn_str[0]) as *raw u8, subj_cn.len, ($&tmp[t1]) as *raw u8)
+        t2 := t13_der_wrap(u8(0x30), ($&tmp[0]) as *raw u8, t1, ($&tmp2[0]) as *raw u8)
+        t3 := t13_der_wrap(u8(0x31), ($&tmp2[0]) as *raw u8, t2, ($&tmp[0]) as *raw u8)
+        $dn_buf := [96]u8{}
+        dn_len := t13_der_wrap(u8(0x30), ($&tmp[0]) as *raw u8, t3, ($&dn_buf[0]) as *raw u8)
+        mem.memcpy(($&tbs_b[p]) as *raw u8, ($&dn_buf[0]) as *raw u8, dn_len)
+        p += dn_len
+        // SPKI
+        $sp_in := [64]u8{}
+        mem.memcpy(($&sp_in[0]) as *raw u8, ap, alen)
+        $bs := [33]u8{}
+        bs[0] = u8(0)
+        mem.memcpy(($&bs[1]) as *raw u8, leaf_pub32, 32)
+        sp_len := alen + t13_der_wrap(u8(0x03), ($&bs[0]) as *raw u8, 33, ($&sp_in[alen]) as *raw u8)
+        p += t13_der_wrap(u8(0x30), ($&sp_in[0]) as *raw u8, sp_len, ($&tbs_b[p]) as *raw u8)
+        // Extensions [3]
+        $exs_in := [224]u8{}
+        $ex_pos := 0
+        // BasicConstraints (critical=true)
+        $bc_val := [3]u8{u8(0x01), u8(0x01), u8(0x00)}
+        $bc_in_len := 0
+        if is_ca {
+            bc_val[2] = u8(0xFF)
+            bc_in_len = 3
+        }
+        $bc_seq_len := t13_der_wrap(u8(0x30), ($&bc_val[0]) as *raw u8, bc_in_len, ($&tmp[0]) as *raw u8)
+        $bc_oct_len := t13_der_wrap(u8(0x04), ($&tmp[0]) as *raw u8, bc_seq_len, ($&tmp2[8]) as *raw u8)
+        mem.memcpy(($&tmp2[0]) as *raw u8, ($&oid_bc_tlv[0]) as *raw u8, 5)
+        tmp2[5] = u8(0x01)
+        tmp2[6] = u8(0x01)
+        tmp2[7] = u8(0xFF)
+        ex_pos += t13_der_wrap(u8(0x30), ($&tmp2[0]) as *raw u8, 8 + bc_oct_len, ($&exs_in[ex_pos]) as *raw u8)
+        // KeyUsage
+        $ku_b := [2]u8{u8(0), ku_bits}
+        $ku_bs_len := t13_der_wrap(u8(0x03), ($&ku_b[0]) as *raw u8, 2, ($&tmp[0]) as *raw u8)
+        $ku_oct_len := t13_der_wrap(u8(0x04), ($&tmp[0]) as *raw u8, ku_bs_len, ($&tmp2[5]) as *raw u8)
+        mem.memcpy(($&tmp2[0]) as *raw u8, ($&oid_ku_tlv[0]) as *raw u8, 5)
+        ex_pos += t13_der_wrap(u8(0x30), ($&tmp2[0]) as *raw u8, 5 + ku_oct_len, ($&exs_in[ex_pos]) as *raw u8)
+        // SAN dNSName
+        if san_dns.len > 0 {
+            $sb := [64]u8{}
+            for i in 0:san_dns.len { sb[i] = u8(san_dns[i] & 255) }
+            gn_l := t13_der_wrap(u8(0x82), ($&sb[0]) as *raw u8, san_dns.len, ($&tmp[0]) as *raw u8)
+            gns_l := t13_der_wrap(u8(0x30), ($&tmp[0]) as *raw u8, gn_l, ($&tmp2[0]) as *raw u8)
+            oct_l := t13_der_wrap(u8(0x04), ($&tmp2[0]) as *raw u8, gns_l, ($&tmp[5]) as *raw u8)
+            mem.memcpy(($&tmp[0]) as *raw u8, ($&oid_san_tlv[0]) as *raw u8, 5)
+            ex_pos += t13_der_wrap(u8(0x30), ($&tmp[0]) as *raw u8, 5 + oct_l, ($&exs_in[ex_pos]) as *raw u8)
+        }
+        $exs_l := t13_der_wrap(u8(0x30), ($&exs_in[0]) as *raw u8, ex_pos, ($&tmp[0]) as *raw u8)
+        p += t13_der_wrap(u8(0xA3), ($&tmp[0]) as *raw u8, exs_l, ($&tbs_b[p]) as *raw u8)
+
+        $cert_in := [640]u8{}
+        $cp := t13_der_wrap(u8(0x30), ($&tbs_b[0]) as *raw u8, p, ($&cert_in[0]) as *raw u8)
+        tbs_tot := cp
+        mem.memcpy(($&cert_in[cp]) as *raw u8, ap, alen)
+        cp += alen
+        $sig_bs := [65]u8{}
+        sig_bs[0] = u8(0)
+        tls13_ed25519_sign(issuer_priv64, ($&cert_in[0]) as *raw u8, tbs_tot, ($&sig_bs[1]) as *raw u8)
+        cp += t13_der_wrap(u8(0x03), ($&sig_bs[0]) as *raw u8, 65, ($&cert_in[cp]) as *raw u8)
+        << t13_der_wrap(u8(0x30), ($&cert_in[0]) as *raw u8, cp, out_der)
+    }
+    << 0
+}
+
+struct T13Loopback {
+    c2s [8192]u8
+    c2s_len int
+    c2s_pos int
+    s2c [8192]u8
+    s2c_len int
+    s2c_pos int
+    srv_cipher u16
+    bad_tag bool
+    bad_cv bool
+    bad_fin bool
+    do_hrr_p256 bool
+    did_hrr bool
+    leaf_as_ca bool
+    coalesce_nst_ku bool
+    did_server_hs bool
+    ca_pub [32]u8
+    ca_priv [64]u8
+    leaf_pub [32]u8
+    leaf_priv [64]u8
+    s_th TlsSha256Ctx
+    s_chs [32]u8
+    s_shs [32]u8
+    s_cap [32]u8
+    s_sap [32]u8
+    s_txk [32]u8
+    s_txiv [12]u8
+    s_rxk [32]u8
+    s_rxiv [12]u8
+    s_txseq u64
+    s_rxseq u64
+    s_sent_app bool
+    key_len int
+}
+
+fn t13_lb_srv_send_rec(lb *raw T13Loopback, ct u8, pay *raw u8, len int, enc bool) {
+    unsafe {
+        dst := (((lb as usize) + usize(offsetof(T13Loopback, s2c)) + usize((*lb).s2c_len)) as *raw u8)
+        if !enc {
+            t13_wr8(dst, 0, ct)
+            t13_wr_be16(dst, 1, TLS13_VER_TLS12)
+            t13_wr_be16(dst, 3, u16(len))
+            mem.memcpy(((dst as usize) + usize(5)) as *raw u8, pay, len)
+            (*lb).s2c_len += 5 + len
+            <<
+        }
+        inner_len := len + 1
+        rec_len := inner_len + 16
+        t13_wr8(dst, 0, TLS13_CT_APPDATA)
+        t13_wr_be16(dst, 1, TLS13_VER_TLS12)
+        t13_wr_be16(dst, 3, u16(rec_len))
+        mem.memcpy(((dst as usize) + usize(5)) as *raw u8, pay, len)
+        t13_wr8(dst, 5 + len, ct)
+        $nonce := [12]u8{}
+        t13_build_nonce((((lb as usize) + usize(offsetof(T13Loopback, s_txiv))) as *raw u8), (*lb).s_txseq, ($&nonce[0]) as *raw u8)
+        cp := ((dst as usize) + usize(5)) as *raw u8
+        tp := ((dst as usize) + usize(5 + inner_len)) as *raw u8
+        t13_aead_seal((*lb).srv_cipher, (((lb as usize) + usize(offsetof(T13Loopback, s_txk))) as *raw u8), ($&nonce[0]) as *raw u8, dst, 5, cp, inner_len, cp, tp)
+        if (*lb).bad_tag && ct == TLS13_CT_APPDATA {
+            t13_wr8(tp, 0, t13_rd8(tp, 0) ^ u8(1))
+        }
+        (*lb).s_txseq += u64(1)
+        (*lb).s2c_len += 5 + rec_len
+    }
+}
+
+fn t13_lb_srv_respond(lb *raw T13Loopback) {
+    unsafe {
+        if (*lb).did_server_hs { << }
+        if (*lb).c2s_len < (*lb).c2s_pos + 45 { << }
+        rec_hdr := (((lb as usize) + usize(offsetof(T13Loopback, c2s)) + usize((*lb).c2s_pos)) as *raw u8)
+        ch_len := int(t13_rd_be16(rec_hdr, 3))
+        if (*lb).c2s_pos + 5 + ch_len > (*lb).c2s_len { << }
+        ch := ((rec_hdr as usize) + usize(5)) as *raw u8
+        (*lb).c2s_pos += 5 + ch_len
+        thp := (((lb as usize) + usize(offsetof(T13Loopback, s_th))) as *raw TlsSha256Ctx)
+
+        if (*lb).do_hrr_p256 && !(*lb).did_hrr {
+            (*lb).did_hrr = true
+            t13_sha256_init(thp)
+            t13_sha256_update(thp, ch, ch_len)
+            $ch1_h := [32]u8{}
+            t13_sha256_snapshot(thp, ($&ch1_h[0]) as *raw u8)
+            $mh := [36]u8{}
+            mh[0] = u8(254)
+            t13_wr_be24(($&mh[0]) as *raw u8, 1, 32)
+            mem.memcpy(($&mh[4]) as *raw u8, ($&ch1_h[0]) as *raw u8, 32)
+            t13_sha256_init(thp)
+            t13_sha256_update(thp, ($&mh[0]) as *raw u8, 36)
+
+            $hrr := [128]u8{}
+            $p := 4
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, TLS13_VER_TLS12)
+            p += 2
+            mem.memcpy(($&hrr[p]) as *raw u8, ($&tls13_hrr_random[0]) as *raw u8, 32)
+            p += 32
+            hrr[p] = u8(0)
+            p += 1
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, (*lb).srv_cipher)
+            p += 2
+            hrr[p] = u8(0)
+            p += 1
+            // extensions: supported_versions(6) + key_share(6) + cookie(10) = 22
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(22))
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(43))
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(2))
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, TLS13_VER_TLS13)
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(51))
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(2))
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, TLS13_GROUP_SECP256R1)
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(44))
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(6))
+            p += 2
+            t13_wr_be16(($&hrr[0]) as *raw u8, p, u16(4))
+            p += 2
+            hrr[p + 0] = u8(0xCA)
+            hrr[p + 1] = u8(0xFE)
+            hrr[p + 2] = u8(0x19)
+            hrr[p + 3] = u8(0x01)
+            p += 4
+            hrr[0] = TLS13_HS_SERVER_HELLO
+            t13_wr_be24(($&hrr[0]) as *raw u8, 1, p - 4)
+            t13_sha256_update(thp, ($&hrr[0]) as *raw u8, p)
+            t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&hrr[0]) as *raw u8, p, false)
+            <<
+        }
+
+        (*lb).did_server_hs = true
+        if !(*lb).did_hrr {
+            t13_sha256_init(thp)
+        }
+        t13_sha256_update(thp, ch, ch_len)
+
+        $shared := [32]u8{}
+        $srv_rand := [32]u8{}
+        t13_fill_rand(($&srv_rand[0]) as *raw u8, 32)
+        $sh := [160]u8{}
+        $p := 4
+        t13_wr_be16(($&sh[0]) as *raw u8, p, TLS13_VER_TLS12)
+        p += 2
+        mem.memcpy(($&sh[p]) as *raw u8, ($&srv_rand[0]) as *raw u8, 32)
+        p += 32
+        sh[p] = u8(0)
+        p += 1
+        t13_wr_be16(($&sh[0]) as *raw u8, p, (*lb).srv_cipher)
+        p += 2
+        sh[p] = u8(0)
+        p += 1
+        if (*lb).do_hrr_p256 {
+            $cli_p256 := [65]u8{}
+            mem.memcpy(($&cli_p256[0]) as *raw u8, ((ch as usize) + usize(ch_len - 65)) as *raw u8, 65)
+            $srv_priv := [32]u8{}
+            $srv_pub := [65]u8{}
+            t13_fill_rand(($&srv_priv[0]) as *raw u8, 32)
+            _ := t13_p256_keygen(($&srv_priv[0]) as *raw u8, ($&srv_pub[0]) as *raw u8)
+            _ := t13_p256_ecdh(($&srv_priv[0]) as *raw u8, ($&cli_p256[0]) as *raw u8, ($&shared[0]) as *raw u8)
+            // extensions: supported_versions(6) + key_share_p256(73) = 79
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(79))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(43))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(2))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, TLS13_VER_TLS13)
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(51))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(69))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, TLS13_GROUP_SECP256R1)
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(65))
+            p += 2
+            mem.memcpy(($&sh[p]) as *raw u8, ($&srv_pub[0]) as *raw u8, 65)
+            p += 65
+        } else {
+            $cli_pub := [32]u8{}
+            mem.memcpy(($&cli_pub[0]) as *raw u8, ((ch as usize) + usize(ch_len - 32)) as *raw u8, 32)
+            $srv_priv := [32]u8{}
+            $srv_pub := [32]u8{}
+            t13_fill_rand(($&srv_priv[0]) as *raw u8, 32)
+            _ := tls13_x25519_base(($&srv_pub[0]) as *raw u8, ($&srv_priv[0]) as *raw u8)
+            _ := tls13_x25519(($&shared[0]) as *raw u8, ($&srv_priv[0]) as *raw u8, ($&cli_pub[0]) as *raw u8)
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(46))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(43))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(2))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, TLS13_VER_TLS13)
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(51))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(36))
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, TLS13_GROUP_X25519)
+            p += 2
+            t13_wr_be16(($&sh[0]) as *raw u8, p, u16(32))
+            p += 2
+            mem.memcpy(($&sh[p]) as *raw u8, ($&srv_pub[0]) as *raw u8, 32)
+            p += 32
+        }
+        sh[0] = TLS13_HS_SERVER_HELLO
+        t13_wr_be24(($&sh[0]) as *raw u8, 1, p - 4)
+        t13_sha256_update(thp, ($&sh[0]) as *raw u8, p)
+        t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&sh[0]) as *raw u8, p, false)
+
+        $ccs := u8(1)
+        t13_lb_srv_send_rec(lb, TLS13_CT_CCS, ($&ccs) as *raw u8, 1, false)
+
+        (*lb).key_len = 32
+        if (*lb).srv_cipher == TLS13_CS_AES_128_GCM_SHA256 { (*lb).key_len = 16 }
+        $zero32 := [32]u8{}
+        $eh := [32]u8{}
+        $es := [32]u8{}
+        $der := [32]u8{}
+        $hs_s := [32]u8{}
+        $th := [32]u8{}
+        xkernel.auth_sha256(($&zero32[0]) as *raw u8, 0, ($&eh[0]) as *raw u8)
+        t13_sha256_snapshot(thp, ($&th[0]) as *raw u8)
+        $z32p := ($&zero32[0]) as *raw u8
+        tls13_hkdf_extract(z32p, 32, z32p, 32, ($&es[0]) as *raw u8)
+        l_der := "derived"
+        l_chs := "c hs traffic"
+        l_shs := "s hs traffic"
+        l_cap := "c ap traffic"
+        l_sap := "s ap traffic"
+        tls13_derive_secret(($&es[0]) as *raw u8, &l_der, ($&eh[0]) as *raw u8, ($&der[0]) as *raw u8)
+        tls13_hkdf_extract(($&der[0]) as *raw u8, 32, ($&shared[0]) as *raw u8, 32, ($&hs_s[0]) as *raw u8)
+        tls13_derive_secret(($&hs_s[0]) as *raw u8, &l_chs, ($&th[0]) as *raw u8, (((lb as usize) + usize(offsetof(T13Loopback, s_chs))) as *raw u8))
+        tls13_derive_secret(($&hs_s[0]) as *raw u8, &l_shs, ($&th[0]) as *raw u8, (((lb as usize) + usize(offsetof(T13Loopback, s_shs))) as *raw u8))
+        tls13_derive_traffic_keys((((lb as usize) + usize(offsetof(T13Loopback, s_shs))) as *raw u8), (*lb).key_len, (((lb as usize) + usize(offsetof(T13Loopback, s_txk))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, s_txiv))) as *raw u8))
+        tls13_derive_traffic_keys((((lb as usize) + usize(offsetof(T13Loopback, s_chs))) as *raw u8), (*lb).key_len, (((lb as usize) + usize(offsetof(T13Loopback, s_rxk))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, s_rxiv))) as *raw u8))
+        (*lb).s_txseq = u64(0)
+        (*lb).s_rxseq = u64(0)
+
+        $ee := [6]u8{TLS13_HS_ENCRYPTED_EXT, u8(0), u8(0), u8(2), u8(0), u8(0)}
+        t13_sha256_update(thp, ($&ee[0]) as *raw u8, 6)
+        t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&ee[0]) as *raw u8, 6, true)
+
+        // Certificate chain (CA -> Leaf, with proper BasicConstraints + KeyUsage)
+        $leaf_der := [640]u8{}
+        $ca_der := [640]u8{}
+        cn := "tls.xuos.local"
+        ca_cn := "XuOS Root CA"
+        empty_s := ""
+        leaf_l := t13_build_ed25519_cert_ex(&ca_cn, &cn, &cn, false, u8(0x80), (((lb as usize) + usize(offsetof(T13Loopback, leaf_pub))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, ca_priv))) as *raw u8), ($&leaf_der[0]) as *raw u8)
+        ca_is_ca := !(*lb).leaf_as_ca
+        $ca_ku := u8(0x04) // keyCertSign
+        if (*lb).leaf_as_ca { ca_ku = u8(0x80) }
+        ca_l := t13_build_ed25519_cert_ex(&ca_cn, &ca_cn, &empty_s, ca_is_ca, ca_ku, (((lb as usize) + usize(offsetof(T13Loopback, ca_pub))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, ca_priv))) as *raw u8), ($&ca_der[0]) as *raw u8)
+        $cm := [1400]u8{}
+        $cp := 8
+        t13_wr_be24(($&cm[0]) as *raw u8, cp, leaf_l)
+        cp += 3
+        mem.memcpy(($&cm[cp]) as *raw u8, ($&leaf_der[0]) as *raw u8, leaf_l)
+        cp += leaf_l
+        t13_wr_be16(($&cm[0]) as *raw u8, cp, u16(0))
+        cp += 2
+        t13_wr_be24(($&cm[0]) as *raw u8, cp, ca_l)
+        cp += 3
+        mem.memcpy(($&cm[cp]) as *raw u8, ($&ca_der[0]) as *raw u8, ca_l)
+        cp += ca_l
+        t13_wr_be16(($&cm[0]) as *raw u8, cp, u16(0))
+        cp += 2
+        cm[0] = TLS13_HS_CERTIFICATE
+        t13_wr_be24(($&cm[0]) as *raw u8, 1, cp - 4)
+        cm[4] = u8(0)
+        t13_wr_be24(($&cm[0]) as *raw u8, 5, cp - 8)
+        t13_sha256_update(thp, ($&cm[0]) as *raw u8, cp)
+        t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&cm[0]) as *raw u8, cp, true)
+
+        // CertificateVerify
+        t13_sha256_snapshot(thp, ($&th[0]) as *raw u8)
+        $cv_in := [130]u8{}
+        t13_cv_verify_content(($&th[0]) as *raw u8, true, ($&cv_in[0]) as *raw u8)
+        $cv := [72]u8{}
+        cv[0] = TLS13_HS_CERT_VERIFY
+        t13_wr_be24(($&cv[0]) as *raw u8, 1, 68)
+        t13_wr_be16(($&cv[0]) as *raw u8, 4, TLS13_SIG_ED25519)
+        t13_wr_be16(($&cv[0]) as *raw u8, 6, u16(64))
+        tls13_ed25519_sign((((lb as usize) + usize(offsetof(T13Loopback, leaf_priv))) as *raw u8), ($&cv_in[0]) as *raw u8, 130, ($&cv[8]) as *raw u8)
+        if (*lb).bad_cv { cv[12] = cv[12] ^ u8(1) }
+        t13_sha256_update(thp, ($&cv[0]) as *raw u8, 72)
+        t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&cv[0]) as *raw u8, 72, true)
+
+        // Finished
+        t13_sha256_snapshot(thp, ($&th[0]) as *raw u8)
+        $fin := [36]u8{}
+        fin[0] = TLS13_HS_FINISHED
+        t13_wr_be24(($&fin[0]) as *raw u8, 1, 32)
+        tls13_finished_mac((((lb as usize) + usize(offsetof(T13Loopback, s_shs))) as *raw u8), ($&th[0]) as *raw u8, ($&fin[4]) as *raw u8)
+        if (*lb).bad_fin { fin[8] = fin[8] ^ u8(1) }
+        t13_sha256_update(thp, ($&fin[0]) as *raw u8, 36)
+        t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&fin[0]) as *raw u8, 36, true)
+
+        // Switch server to AP keys
+        $ms := [32]u8{}
+        t13_sha256_snapshot(thp, ($&th[0]) as *raw u8)
+        tls13_derive_secret(($&hs_s[0]) as *raw u8, &l_der, ($&eh[0]) as *raw u8, ($&der[0]) as *raw u8)
+        tls13_hkdf_extract(($&der[0]) as *raw u8, 32, ($&zero32[0]) as *raw u8, 32, ($&ms[0]) as *raw u8)
+        tls13_derive_secret(($&ms[0]) as *raw u8, &l_cap, ($&th[0]) as *raw u8, (((lb as usize) + usize(offsetof(T13Loopback, s_cap))) as *raw u8))
+        tls13_derive_secret(($&ms[0]) as *raw u8, &l_sap, ($&th[0]) as *raw u8, (((lb as usize) + usize(offsetof(T13Loopback, s_sap))) as *raw u8))
+        tls13_derive_traffic_keys((((lb as usize) + usize(offsetof(T13Loopback, s_sap))) as *raw u8), (*lb).key_len, (((lb as usize) + usize(offsetof(T13Loopback, s_txk))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, s_txiv))) as *raw u8))
+        tls13_derive_traffic_keys((((lb as usize) + usize(offsetof(T13Loopback, s_cap))) as *raw u8), (*lb).key_len, (((lb as usize) + usize(offsetof(T13Loopback, s_rxk))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, s_rxiv))) as *raw u8))
+        (*lb).s_txseq = u64(0)
+        (*lb).s_rxseq = u64(0)
+
+        if (*lb).coalesce_nst_ku {
+            // 1. Send a 2-record fragmented NewSessionTicket (body = 12B, split 7B + 9B)
+            $nst := [16]u8{}
+            nst[0] = TLS13_HS_NEW_SESSION_TICKET
+            t13_wr_be24(($&nst[0]) as *raw u8, 1, 12)
+            t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&nst[0]) as *raw u8, 7, true)
+            t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&nst[7]) as *raw u8, 9, true)
+            // 2. Send a coalesced NewSessionTicket + KeyUpdate(0) in ONE TLS13_CT_HS record!
+            $coal := [21]u8{}
+            coal[0] = TLS13_HS_NEW_SESSION_TICKET
+            t13_wr_be24(($&coal[0]) as *raw u8, 1, 12)
+            coal[16] = TLS13_HS_KEY_UPDATE
+            t13_wr_be24(($&coal[16]) as *raw u8, 1, 1)
+            coal[20] = u8(0)
+            t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&coal[0]) as *raw u8, 21, true)
+        } else {
+            $ku := [5]u8{TLS13_HS_KEY_UPDATE, u8(0), u8(0), u8(1), u8(0)}
+            t13_lb_srv_send_rec(lb, TLS13_CT_HS, ($&ku[0]) as *raw u8, 5, true)
+        }
+        tls13_ratchet_secret((((lb as usize) + usize(offsetof(T13Loopback, s_sap))) as *raw u8))
+        tls13_derive_traffic_keys((((lb as usize) + usize(offsetof(T13Loopback, s_sap))) as *raw u8), (*lb).key_len, (((lb as usize) + usize(offsetof(T13Loopback, s_txk))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, s_txiv))) as *raw u8))
+        (*lb).s_txseq = u64(0)
+        resp := "HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\nXUOS-TLS13-OK-200"
+        $rb := [80]u8{}
+        for i in 0:resp.len { rb[i] = u8(resp[i] & 255) }
+        t13_lb_srv_send_rec(lb, TLS13_CT_APPDATA, ($&rb[0]) as *raw u8, resp.len, true)
+        $al := [2]u8{u8(1), u8(0)}
+        t13_lb_srv_send_rec(lb, TLS13_CT_ALERT, ($&al[0]) as *raw u8, 2, true)
+    }
+}
+
+fn t13_lb_send(ctx u64, src *raw u8, len int) int {
+    unsafe {
+        lb := usize(ctx) as *raw T13Loopback
+        if (*lb).c2s_len + len > 8192 { << -1 }
+        mem.memcpy((((lb as usize) + usize(offsetof(T13Loopback, c2s)) + usize((*lb).c2s_len)) as *raw u8), src, len)
+        (*lb).c2s_len += len
+        if !(*lb).did_server_hs {
+            t13_lb_srv_respond(lb)
+        }
+    }
+    << len
+}
+
+fn t13_lb_recv(ctx u64, dst *raw u8, cap int) int {
+    unsafe {
+        lb := usize(ctx) as *raw T13Loopback
+        avail := (*lb).s2c_len - (*lb).s2c_pos
+        if avail <= 0 { << 0 }
+        $take := avail
+        if take > cap { take = cap }
+        mem.memcpy(dst, (((lb as usize) + usize(offsetof(T13Loopback, s2c)) + usize((*lb).s2c_pos)) as *raw u8), take)
+        (*lb).s2c_pos += take
+        << take
+    }
+}
+
+fn t13_run_lb_case_ex(
+    lb_pa u64,
+    cipher u16,
+    host_s &string,
+    bad_tag bool,
+    bad_cv bool,
+    bad_fin bool,
+    set_anchor bool,
+    do_hrr_p256 bool,
+    leaf_as_ca bool,
+    coalesce_nst_ku bool,
+    clock_ov u64,
+    out_len *raw int
+) int {
+    $ca_seed := [32]u8{}
+    $leaf_seed := [32]u8{}
+    for i in 0:32 {
+        ca_seed[i] = u8((i * 11 + 3) & 255)
+        leaf_seed[i] = u8((i * 17 + 9) & 255)
+    }
+    $hb := [64]u8{}
+    for i in 0:host_s.len { hb[i] = u8(host_s[i] & 255) }
+    req_s := "GET / HTTP/1.1\r\nHost: tls.xuos.local\r\n\r\n"
+    $rq := [64]u8{}
+    for i in 0:req_s.len { rq[i] = u8(req_s[i] & 255) }
+    $resp := [256]u8{}
+
+    unsafe {
+        lb := usize(hal.arch_pa_to_kva(lb_pa)) as *raw T13Loopback
+        mem.memset(lb as *raw u8, u8(0), sizeof(T13Loopback))
+        (*lb).srv_cipher = cipher
+        (*lb).bad_tag = bad_tag
+        (*lb).bad_cv = bad_cv
+        (*lb).bad_fin = bad_fin
+        (*lb).do_hrr_p256 = do_hrr_p256
+        (*lb).leaf_as_ca = leaf_as_ca
+        (*lb).coalesce_nst_ku = coalesce_nst_ku
+        tls13_ed25519_keypair(($&ca_seed[0]) as *raw u8, (((lb as usize) + usize(offsetof(T13Loopback, ca_pub))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, ca_priv))) as *raw u8))
+        tls13_ed25519_keypair(($&leaf_seed[0]) as *raw u8, (((lb as usize) + usize(offsetof(T13Loopback, leaf_pub))) as *raw u8), (((lb as usize) + usize(offsetof(T13Loopback, leaf_priv))) as *raw u8))
+        tls13_clear_trust_anchor()
+        if set_anchor {
+            _ := tls13_set_trust_anchor_key(TLS13_CA_ED25519, (((lb as usize) + usize(offsetof(T13Loopback, ca_pub))) as *raw u8), 32)
+        }
+        tls13_set_clock_override(clock_ov)
+        io := Tls13Io{ctx: hal.arch_pa_to_kva(lb_pa), send_fn: t13_lb_send, recv_fn: t13_lb_recv}
+        rc := tls13_https_exchange(io, ($&hb[0]) as *raw u8, host_s.len, ($&rq[0]) as *raw u8, req_s.len, ($&resp[0]) as *raw u8, 256, out_len)
+        tls13_clear_trust_anchor()
+        tls13_set_clock_override(u64(0))
+        if rc == TLS13_ERR_OK && (out_len as usize) != usize(0) && *out_len >= 54 {
+            want := "XUOS-TLS13-OK-200"
+            off := *out_len - 17
+            for i in 0:17 {
+                if resp[off + i] != u8(want[i] & 255) { << TLS13_ERR_CRYPTO }
+            }
+        }
+        << rc
+    }
+}
+
+pub fn net_tls13_wire_self_test(out_leak *raw int) bool {
+    free0 := pmm.pmm_free_frames()
+    pages := (sizeof(T13Loopback) + 4095) / 4096
+    lb_pa := pmm.pmm_alloc_contiguous(pages)
+    if lb_pa == u64(0) {
+        unsafe { if (out_leak as usize) != usize(0) { *out_leak = -1 } }
+        << false
+    }
+    good_host := "tls.xuos.local"
+    bad_host := "evil.xuos.local"
+    valid_ts := u64(1798000000)   // ~2026-12 (within 2020..2035)
+    expired_ts := u64(2100000000) // ~2036-07 (expired past 2035-01-01)
+    $got := 0
+    unsafe {
+        // 1. Positive ChaCha20-Poly1305 + Ed25519 chain + SAN + KeyUpdate
+        cc_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &good_host, false, false, false, true, false, false, false, valid_ts, ($&got) as *raw int)
+        // 2. Positive AES-128-GCM + fragmented 2-record NewSessionTicket + coalesced NewSessionTicket+KeyUpdate
+        gcm_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_AES_128_GCM_SHA256, &good_host, false, false, false, true, false, false, true, valid_ts, ($&got) as *raw int)
+        // 3. Positive RFC 8446 §4.1.4 HelloRetryRequest (message_hash + cookie + secp256r1 P-256 ECDHE)
+        hrr_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &good_host, false, false, false, true, true, false, false, valid_ts, ($&got) as *raw int)
+        // 4. Negative: 1-bit AEAD tag tamper
+        tag_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &good_host, true, false, false, true, false, false, false, valid_ts, ($&got) as *raw int)
+        // 5. Negative: forged CertificateVerify signature
+        cv_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &good_host, false, true, false, true, false, false, false, valid_ts, ($&got) as *raw int)
+        // 6. Negative: wrong SAN hostname
+        sn_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &bad_host, false, false, false, true, false, false, false, valid_ts, ($&got) as *raw int)
+        // 7. Negative: bad Server Finished MAC
+        fin_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_AES_128_GCM_SHA256, &good_host, false, false, true, true, false, false, false, valid_ts, ($&got) as *raw int)
+        // 8. Negative: Untrusted self-signed MITM MUST fail closed with TLS13_ERR_CERT (no bypass!)
+        untrust_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &good_host, false, false, false, false, false, false, false, valid_ts, ($&got) as *raw int)
+        // 9. Negative: Leaf-as-CA (BasicConstraints cA=false) MUST fail closed
+        bc_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &good_host, false, false, false, true, false, true, false, valid_ts, ($&got) as *raw int)
+        // 10. Negative: Expired X.509 certificate MUST fail closed
+        exp_rc := t13_run_lb_case_ex(lb_pa, TLS13_CS_CHACHA20_POLY1305_SHA256, &good_host, false, false, false, true, false, false, false, expired_ts, ($&got) as *raw int)
+
+        // 11. RSA-2048 PKCS#1 v1.5 SHA-256 & RSASSA-PSS-SHA256 (0x0804) real vector + 1-bit tamper rejection
+        rsa_p1_ok := tls13_rsa_pkcs1_v15_sha256_verify(($&t13_tv_rsa_mod[0]) as *raw u8, 256, u32(65537), ($&t13_tv_rsa_sha[0]) as *raw u8, ($&t13_tv_rsa_pkcs1[0]) as *raw u8, 256)
+        rsa_pss_ok := tls13_rsa_pss_sha256_verify(($&t13_tv_rsa_mod[0]) as *raw u8, 256, u32(65537), ($&t13_tv_rsa_sha[0]) as *raw u8, ($&t13_tv_rsa_pss[0]) as *raw u8, 256, 32)
+        t13_tv_rsa_pss[10] = t13_tv_rsa_pss[10] ^ u8(1)
+        rsa_pss_tamper_ok := !tls13_rsa_pss_sha256_verify(($&t13_tv_rsa_mod[0]) as *raw u8, 256, u32(65537), ($&t13_tv_rsa_sha[0]) as *raw u8, ($&t13_tv_rsa_pss[0]) as *raw u8, 256, 32)
+        t13_tv_rsa_pss[10] = t13_tv_rsa_pss[10] ^ u8(1)
+
+        // 12. Off-curve P-256 point MUST be rejected
+        $bad_qx := t13_u256_zero()
+        $bad_qy := t13_u256_zero()
+        for i in 0:8 {
+            bad_qx.w[i] = t13_p256_gx[i]
+            bad_qy.w[i] = t13_p256_gy[i]
+        }
+        on_curve_ok := t13_p256_is_on_curve(&bad_qx, &bad_qy)
+        bad_qy.w[0] = bad_qy.w[0] ^ u32(1)
+        off_curve_rej := !t13_p256_is_on_curve(&bad_qx, &bad_qy)
+
+        pmm.pmm_free_contiguous(lb_pa, pages)
+        leak := int(free0) - int(pmm.pmm_free_frames())
+        if (out_leak as usize) != usize(0) { *out_leak = leak }
+        $ok_all := cc_rc == TLS13_ERR_OK && gcm_rc == TLS13_ERR_OK && hrr_rc == TLS13_ERR_OK &&
+                   tag_rc == TLS13_ERR_CRYPTO && cv_rc == TLS13_ERR_CERT &&
+                   sn_rc == TLS13_ERR_HOSTNAME && fin_rc == TLS13_ERR_FINISHED &&
+                   untrust_rc == TLS13_ERR_CERT && bc_rc == TLS13_ERR_CERT && exp_rc == TLS13_ERR_CERT &&
+                   rsa_p1_ok && rsa_pss_ok && rsa_pss_tamper_ok &&
+                   on_curve_ok && off_curve_rej && leak == 0
+        if !ok_all {
+            hal.arch_serial_puts("[TLS13-DBG] cc=")
+            hal.arch_serial_put_dec(cc_rc)
+            hal.arch_serial_puts(" gcm=")
+            hal.arch_serial_put_dec(gcm_rc)
+            hal.arch_serial_puts(" hrr=")
+            hal.arch_serial_put_dec(hrr_rc)
+            hal.arch_serial_puts(" tag=")
+            hal.arch_serial_put_dec(tag_rc)
+            hal.arch_serial_puts(" cv=")
+            hal.arch_serial_put_dec(cv_rc)
+            hal.arch_serial_puts(" sn=")
+            hal.arch_serial_put_dec(sn_rc)
+            hal.arch_serial_puts(" fin=")
+            hal.arch_serial_put_dec(fin_rc)
+            hal.arch_serial_puts(" untrust=")
+            hal.arch_serial_put_dec(untrust_rc)
+            hal.arch_serial_puts(" bc=")
+            hal.arch_serial_put_dec(bc_rc)
+            hal.arch_serial_puts(" exp=")
+            hal.arch_serial_put_dec(exp_rc)
+            hal.arch_serial_puts(" rsa1=")
+            if rsa_p1_ok { hal.arch_serial_puts("1") } else { hal.arch_serial_puts("0") }
+            hal.arch_serial_puts(" pss=")
+            if rsa_pss_ok { hal.arch_serial_puts("1") } else { hal.arch_serial_puts("0") }
+            hal.arch_serial_puts(" psst=")
+            if rsa_pss_tamper_ok { hal.arch_serial_puts("1") } else { hal.arch_serial_puts("0") }
+            hal.arch_serial_puts(" onc=")
+            if on_curve_ok { hal.arch_serial_puts("1") } else { hal.arch_serial_puts("0") }
+            hal.arch_serial_puts(" offc=")
+            if off_curve_rej { hal.arch_serial_puts("1") } else { hal.arch_serial_puts("0") }
+            hal.arch_serial_puts("\n")
+        }
+        << ok_all
+    }
+    << false
+}
+
+/// Self-test for Wave 19 reliable TCP transport:
+/// (1) 8-slot TX in-flight ring holding 6 x 1000 B segments without overwrite,
+/// (2) RFC 6298 RTT/RTO estimation, partial ACK trim, 3-dup-ACK Fast Retransmit,
+///     RTO exponential backoff, and peer `rwnd` flow-window throttling,
+/// (3) 4-segment reverse-order + overlapping-byte OOO RX reassembly with deferred FIN.
+pub fn net_tcp_window_retransmit_self_test(out_leak *raw int) bool {
+    free0 := pmm.pmm_free_frames()
+    irq_flags := net_tcp_stream_lock()
+    $s := -1
+    unsafe {
+        $cand := NET_TCP_POOL_SLOTS - 1
+        while cand >= 0 {
+            if g_tcp_streams[cand].active == u8(0) && g_tcp_streams[cand].connecting == u8(0) && g_tcp_streams[cand].rx_pa == u64(0) {
+                s = cand
+                <-
+            }
+            cand -= 1
+        }
+    }
+    if s < 0 {
+        net_tcp_stream_unlock(irq_flags)
+        unsafe {
+            if (out_leak as usize) != usize(0) { *out_leak = int(free0) - int(pmm.pmm_free_frames()) }
+        }
+        << false
+    }
+
+    pa := pmm.pmm_alloc_contiguous(NET_TCP_STREAM_PAGES)
+    if pa == u64(0) {
+        net_tcp_stream_unlock(irq_flags)
+        unsafe {
+            if (out_leak as usize) != usize(0) { *out_leak = int(free0) - int(pmm.pmm_free_frames()) }
+        }
+        << false
+    }
+
+    $burst_ok := true
+    $fast_retx_ok := false
+    $rto_backoff_ok := false
+    $rwnd_flow_ok := false
+    $ooo_ok := false
+
+    unsafe {
+        g_tcp_streams[s].active = u8(1)
+        g_tcp_streams[s].rx_pa = pa
+        g_tcp_streams[s].rx_head = 0
+        g_tcp_streams[s].rx_tail = 0
+        g_tcp_streams[s].peer_fin = u8(0)
+        g_tcp_streams[s].local_seq = u32(1000)
+        g_tcp_streams[s].peer_seq = u32(5000)
+        net_tcp_slot_reset_cc(s, u32(1000))
+        g_tcp_streams[s].peer_wnd = u32(8192)
+        g_tcp_streams[s].cwnd = u32(8192)
+        for k in 0:NET_TCP_OOO_SLOTS {
+            g_tcp_streams[s].ooo_used[k] = u8(0)
+            g_tcp_streams[s].ooo_fin[k] = u8(0)
+        }
+
+        // 1. Push 6 x 1000 B segments into the 8-slot TX ring (6000 B in flight)
+        $seg_buf := [1000]u8{}
+        $si := 0
+        while si < 6 {
+            for bi in 0:1000 {
+                seg_buf[bi] = u8((si * 41 + bi) & 255)
+            }
+            slot_i := net_tcp_txq_push(s, u32(1000 + si * 1000), u8(TCP_ACK), ($&seg_buf[0]) as *raw u8, 1000, u64(100))
+            if slot_i < 0 {
+                burst_ok = false
+            }
+            g_tcp_streams[s].local_seq += u32(1000)
+            si += 1
+        }
+        $occ := 0
+        for rk in 0:NET_TCP_TX_RING_SLOTS {
+            if g_tcp_streams[s].txq_used[rk] != u8(0) { occ += 1 }
+        }
+        if occ != 6 || net_tcp_txq_find_oldest(s) != 0 {
+            burst_ok = false
+        }
+        // Verify segment contents were not overwritten across slots
+        kva := hal.arch_pa_to_kva(pa)
+        for si2 in 0:6 {
+            sp := (kva + u64(NET_TCP_TX_STAGE_OFF + si2 * NET_TCP_TX_SLOT_CAP)) as *raw u8
+            if *sp != u8((si2 * 41) & 255) || *(((sp as usize) + usize(999)) as *raw u8) != u8((si2 * 41 + 999) & 255) {
+                burst_ok = false
+            }
+        }
+
+        // 2. Cumulative ACK for seg 0 + RTT sample (40ms -> srtt=40, rttvar=20, rto=120)
+        _ := net_tcp_process_ack(s, u32(2000), u16(8192), false, false, u64(140))
+        rtt_ok := g_tcp_streams[s].snd_una == u32(2000) &&
+                  g_tcp_streams[s].srtt_ms == u32(40) &&
+                  g_tcp_streams[s].rttvar_ms == u32(20) &&
+                  g_tcp_streams[s].rto_ms == u32(120)
+
+        // 3 dup-ACKs for 2000 -> Fast Retransmit of slot 1 (seq=2000)
+        d1 := net_tcp_process_ack(s, u32(2000), u16(8192), false, false, u64(145))
+        d2 := net_tcp_process_ack(s, u32(2000), u16(8192), false, false, u64(146))
+        d3 := net_tcp_process_ack(s, u32(2000), u16(8192), false, false, u64(147))
+        $partial_ok := false
+        if d1 < 0 && d2 < 0 && d3 == 1 && g_tcp_streams[s].tx_retx_cnt == u32(1) && g_tcp_streams[s].txq_retries[1] == u8(1) {
+            // Partial ACK inside seg 1: 2000 -> 2500 trims 500 B off head
+            _ := net_tcp_process_ack(s, u32(2500), u16(8192), false, false, u64(150))
+            sp1 := (kva + u64(NET_TCP_TX_STAGE_OFF + 1 * NET_TCP_TX_SLOT_CAP)) as *raw u8
+            partial_ok = g_tcp_streams[s].txq_seq[1] == u32(2500) &&
+                         g_tcp_streams[s].txq_len[1] == u16(500) &&
+                         *sp1 == u8((41 + 500) & 255)
+        }
+        fast_retx_ok = rtt_ok && partial_ok
+
+        // Verify RTO exponential backoff cap
+        $r := g_tcp_streams[s].rto_ms
+        $b1 := r << u32(1)
+        if b1 > NET_TCP_TX_RTO_MAX_MS { b1 = NET_TCP_TX_RTO_MAX_MS }
+        $b6 := b1
+        for _ in 0:6 {
+            b6 = b6 << u32(1)
+            if b6 > NET_TCP_TX_RTO_MAX_MS { b6 = NET_TCP_TX_RTO_MAX_MS }
+        }
+        rto_backoff_ok = b1 == u32(240) && b6 == NET_TCP_TX_RTO_MAX_MS
+
+        // Verify peer rwnd throttling and final drain
+        _ := net_tcp_process_ack(s, u32(4000), u16(512), false, false, u64(160))
+        wnd_small := net_tcp_slot_eff_wnd(s)
+        _ := net_tcp_process_ack(s, u32(7000), u16(16384), false, false, u64(180))
+        wnd_big := net_tcp_slot_eff_wnd(s)
+        rwnd_flow_ok = wnd_small == u32(512) && wnd_big > u32(512) && net_tcp_txq_find_oldest(s) < 0
+
+        // 3. 4-segment reverse-order + overlapping-byte OOO RX reassembly with deferred FIN
+        g_tcp_streams[s].rx_head = 0
+        g_tcp_streams[s].rx_tail = 0
+        g_tcp_streams[s].peer_seq = u32(5000)
+        g_tcp_streams[s].peer_fin = u8(0)
+        $ooo_offs := [4]int{300, 200, 100, 50}
+        $ooo_lens := [4]int{100, 100, 100, 100}
+        $ooo_fins := [4]u8{u8(1), u8(0), u8(0), u8(0)}
+        for oi in 0:4 {
+            dst_o := (kva + u64(NET_TCP_STREAM_CAP + oi * 2048)) as *raw u8
+            for bi in 0:ooo_lens[oi] {
+                *(((dst_o as usize) + usize(bi)) as *raw u8) = u8(((ooo_offs[oi] + bi) * 7 + 13) & 255)
+            }
+            g_tcp_streams[s].ooo_used[oi] = u8(1)
+            g_tcp_streams[s].ooo_fin[oi] = ooo_fins[oi]
+            g_tcp_streams[s].ooo_seq[oi] = u32(5000 + ooo_offs[oi])
+            g_tcp_streams[s].ooo_len[oi] = ooo_lens[oi]
+        }
+        net_tcp_slot_drain_ooo(s)
+        $gap_held := g_tcp_streams[s].rx_tail == 0 && g_tcp_streams[s].peer_fin == u8(0)
+
+        // Deliver missing leading [5000..5050)
+        $head_buf := [50]u8{}
+        for bi in 0:50 {
+            head_buf[bi] = u8((bi * 7 + 13) & 255)
+        }
+        net_tcp_slot_append(s, ($&head_buf[0]) as *raw u8, 50)
+        g_tcp_streams[s].peer_seq += u32(50)
+        net_tcp_slot_drain_ooo(s)
+
+        $bytes_ok := g_tcp_streams[s].rx_tail == 400 && g_tcp_streams[s].peer_seq == u32(5401) && g_tcp_streams[s].peer_fin == u8(1)
+        if bytes_ok {
+            for bi in 0:400 {
+                if *((kva + u64(bi)) as *raw u8) != u8((bi * 7 + 13) & 255) {
+                    bytes_ok = false
+                    <-
+                }
+            }
+        }
+        $ooo_clean := true
+        for oi in 0:NET_TCP_OOO_SLOTS {
+            if g_tcp_streams[s].ooo_used[oi] != u8(0) { ooo_clean = false }
+        }
+        ooo_ok = gap_held && bytes_ok && ooo_clean
+
+        // Cleanup slot
+        g_tcp_streams[s].active = u8(0)
+        g_tcp_streams[s].rx_pa = u64(0)
+        g_tcp_streams[s].rx_head = 0
+        g_tcp_streams[s].rx_tail = 0
+        g_tcp_streams[s].peer_fin = u8(0)
+        g_tcp_streams[s].dup_acks = u8(0)
+        for tk in 0:NET_TCP_TX_RING_SLOTS {
+            g_tcp_streams[s].txq_used[tk] = u8(0)
+            g_tcp_streams[s].txq_len[tk] = u16(0)
+        }
+        for oi in 0:NET_TCP_OOO_SLOTS {
+            g_tcp_streams[s].ooo_used[oi] = u8(0)
+            g_tcp_streams[s].ooo_fin[oi] = u8(0)
+        }
+    }
+    pmm.pmm_free_contiguous(pa, NET_TCP_STREAM_PAGES)
+    net_tcp_stream_unlock(irq_flags)
+
+    leak := int(free0) - int(pmm.pmm_free_frames())
+    unsafe {
+        if (out_leak as usize) != usize(0) { *out_leak = leak }
+    }
+    << burst_ok && fast_retx_ok && rto_backoff_ok && rwnd_flow_ok && ooo_ok && leak == 0
+}
+

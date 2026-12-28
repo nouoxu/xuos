@@ -150,6 +150,10 @@ fn rv64_sched_switch_to(cpu int, cur_slot int, next_slot int, from_preempt bool)
         }
         if next_slot >= 0 {
             next_ctx = ($&g_rv64_tasks[next_slot].ctx) as *raw task.TaskContext
+            if g_rv64_tasks[next_slot].cpu_affinity == xkernel.CORE_ANY {
+                // Pin on first dispatch so stack-cached trap sscratch frame never migrates across harts.
+                g_rv64_tasks[next_slot].cpu_affinity = u8(cpu)
+            }
             g_rv64_tasks[next_slot].state = u8(task.TASK_RUNNING)
             g_rv64_tasks[next_slot].on_cpu = u8(1)
             g_rv64_tasks[next_slot].slice_ticks = u64(0)

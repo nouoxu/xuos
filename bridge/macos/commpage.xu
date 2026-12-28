@@ -285,12 +285,18 @@ pub fn commpage_init() {
         x64.rtc_unix_clock(($&sec) as *raw u64, ($&sub) as *raw u64)
         *((base + u64(CP_OFF_BOOT_SEC)) as *raw u64) = sec
 
-        g_commpage_tsc_khz = cp_calibrate_tsc_khz()
-        g_commpage_boot_tsc = arch.rdtsc()
+        early_khz := x64.mono_tsc_khz()
+        if early_khz != u64(0) {
+            g_commpage_tsc_khz = early_khz
+            g_commpage_boot_tsc = x64.mono_boot_tsc()
+        } else {
+            g_commpage_tsc_khz = cp_calibrate_tsc_khz()
+            g_commpage_boot_tsc = arch.rdtsc()
+            x64.idt_register_tsc_timebase(g_commpage_boot_tsc, g_commpage_tsc_khz)
+        }
         *((base + u64(CP_OFF_NT_GEN)) as *raw u32) = u32(2)
         g_commpage_ready = 1
         commpage_refresh_timebase()
-        x64.idt_register_tsc_timebase(g_commpage_boot_tsc, g_commpage_tsc_khz)
     }
     x64.vmm_register_shared_user_page(commpage_map_user, commpage_phys_addr)
 }
@@ -404,7 +410,7 @@ pub fn commpage_print_vm_stat() {
         ps := pmm.pmm_state()
         vs := x64.vmm_state()
         total := (*ps).total_frames
-        free_f := (*ps).free_frames
+        free_f := int((*ps).free_frames)
         active := total - free_f
         x64.serial_puts("Mach Virtual Memory Statistics: (page size of 4096 bytes)\n")
         x64.serial_puts("Pages free:                               ")

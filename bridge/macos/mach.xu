@@ -114,6 +114,7 @@ struct MachPort {
     is_system u8
     has_receive u8
     owner_user u8
+    owner_pid u32
     send_refs u16
     send_once_refs u16
     q_head u16
@@ -191,6 +192,7 @@ pub fn mach_port_allocate_kernel(is_user bool) u32 {
                 (*mp).has_receive = u8(1)
                 if is_user {
                     (*mp).owner_user = u8(1)
+                    (*mp).owner_pid = kproc.proc_current_pid()
                 }
                 << u32(i + 1)
             }
@@ -246,12 +248,13 @@ pub fn mach_port_destroy_kernel(name u32) bool {
 
 pub fn mach_cleanup_user_ports() {
     mach_ensure_init()
+    cur_pid := kproc.proc_current_pid()
     unsafe {
         _g := g_mach_lock.acquire()
         $i := 3
         while i < MACH_MAX_PORTS {
             mp := mach_port_at(i)
-            if (*mp).active != u8(0) && (*mp).owner_user != u8(0) {
+            if (*mp).active != u8(0) && (*mp).owner_user != u8(0) && (cur_pid == u32(0) || (*mp).owner_pid == cur_pid) {
                 $qi := 0
                 while qi < MACH_QUEUE_CAP {
                     mach_free_queued_msg(mach_port_queue_at(i, qi))
@@ -484,7 +487,7 @@ fn mach_msg_trap_impl(msg_va u64, option u64, send_size u32, rcv_size u32, rcv_n
                     if dup_pa == u64(0) {
                         << KERN_NO_SPACE
                     }
-                    mem.memcpy(dup_pa as *raw u8, x64.vmm_phys_to_hhdm(src_pa) as *raw u8, 4096)
+                    mem.memcpy(x64.vmm_phys_to_hhdm(dup_pa) as *raw u8, x64.vmm_phys_to_hhdm(src_pa) as *raw u8, 4096)
                     ool_pa = dup_pa
                     ool_sz = u32(4096)
                     has_ool = true

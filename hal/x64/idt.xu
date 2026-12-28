@@ -485,6 +485,90 @@ pub fn idt_register_tsc_timebase(boot_tsc u64, tsc_khz u64) {
     }
 }
 
+pub fn mono_tsc_khz() u64 {
+    unsafe { << g_mono_tsc_khz }
+}
+
+pub fn mono_boot_tsc() u64 {
+    unsafe { << g_mono_boot_tsc }
+}
+
+pub fn mono_init_early() {
+    unsafe {
+        if g_mono_tsc_khz != u64(0) {
+            <<
+        }
+        $khz := u64(0)
+        rsdp := acpi.find_rsdp()
+        if rsdp != u64(0) {
+            hpet_addr := acpi.find_hpet(rsdp)
+            if hpet_addr != u64(0) {
+                $hpet := acpi.HpetInfo{
+                    base_addr: u64(0), min_tick: u16(0), comparator_count: u8(0),
+                    counter_64bit: false, vendor_id: u16(0)
+                }
+                if acpi.parse_hpet(hpet_addr, ($&hpet) as *raw acpi.HpetInfo) && hpet.base_addr != u64(0) {
+                    mmio_flags := u64(VMM_PAGE_WRITABLE | VMM_PAGE_PCD | VMM_PAGE_PWT) | vmm_nx_bit()
+                    if vmm_map_page(vmm_kernel_pml4(), hpet.base_addr, hpet.base_addr, mmio_flags) {
+                        period_fs := arch.hpet_period_fs(hpet.base_addr)
+                        if period_fs > u64(0) && period_fs <= u64(100000000) {
+                            arch.hpet_enable(hpet.base_addr)
+                            t0 := arch.rdtsc()
+                            c0 := arch.hpet_counter(hpet.base_addr)
+                            $dns := u64(0)
+                            $spins := 0
+                            while dns < u64(500000) && spins < 5000000 {
+                                arch.pause()
+                                c1 := arch.hpet_counter(hpet.base_addr)
+                                if c1 > c0 {
+                                    dns = arch.hpet_ticks_to_ns(c1 - c0, period_fs)
+                                }
+                                spins += 1
+                            }
+                            t1 := arch.rdtsc()
+                            if dns >= u64(250000) && t1 > t0 {
+                                us := dns / u64(1000)
+                                if us > u64(0) {
+                                    est := ((t1 - t0) * u64(1000)) / us
+                                    if est >= u64(100000) && est <= u64(10000000) {
+                                        khz = est
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if khz == u64(0) {
+            // PIT channel 2 fallback (1193182 Hz -> 11932 ticks ≈ 10 ms)
+            prev := arch.in8(u16(0x61))
+            arch.out8(u16(0x61), (prev & u8(0xFD)) | u8(0x01))
+            arch.out8(u16(0x43), u8(0xB0))
+            arch.out8(u16(0x42), u8(0x9C)) // 11932 = 0x2E9C
+            arch.out8(u16(0x42), u8(0x2E))
+            t0 := arch.rdtsc()
+            $spins := 0
+            while (arch.in8(u16(0x61)) & u8(0x20)) == u8(0) && spins < 20000000 {
+                arch.pause()
+                spins += 1
+            }
+            t1 := arch.rdtsc()
+            arch.out8(u16(0x61), prev)
+            if t1 > t0 && spins < 20000000 {
+                est := (t1 - t0) / u64(10)
+                if est >= u64(100000) && est <= u64(10000000) {
+                    khz = est
+                }
+            }
+        }
+        if khz == u64(0) {
+            khz = u64(2000000)
+        }
+        idt_register_tsc_timebase(arch.rdtsc(), khz)
+    }
+}
+
 pub fn mono_ticks_ms() u64 {
     unsafe {
         khz := g_mono_tsc_khz

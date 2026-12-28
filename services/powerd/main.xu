@@ -27,6 +27,11 @@ fn powerd_serve_loop() int {
     if ctl_h > 0 {
         _ := sysd.rt_waitset_bind(ws_h, ctl_h, sys.SIG_READABLE, u64(2))
     }
+    boot_h := sys.bootstrap_chan_handle()
+    $idle_ms := u64(25)
+    if boot_h > 0 && sysd.rt_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007)) == 0 {
+        idle_ms = u64(500)
+    }
 
     $own_pid := u32(0)
     $qinfo := sys.XuSvcInfo{
@@ -45,9 +50,12 @@ fn powerd_serve_loop() int {
         if bcmd == "STOP" { <- }
 
         $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
-        wrc := sysd.rt_waitset_wait(ws_h, $&ev, u64(5))
+        wrc := sysd.rt_waitset_wait(ws_h, $&ev, idle_ms)
         if wrc == sys.KERR_CANCELED {
             <-
+        }
+        if wrc > 0 && ev.key == u64(0xB007) {
+            ->
         }
         if wrc > 0 {
             $ep_acc := acc_h
@@ -67,9 +75,13 @@ fn powerd_serve_loop() int {
                         role: u8(0), trust_tier: u8(0), valid: u8(0), pad0: u8(0), seq: u64(0)
                     }
                     $cpid := u32(0)
+                    $ccaps := u32(0)
                     if sys.chan_last_cred($&cred) == 0 && cred.valid == u8(1) {
                         cpid = cred.pid
+                        ccaps = cred.cap_mask
                     }
+                    $is_priv := ev.key == u64(2) || cpid == u32(0) ||
+                                (ccaps & (sys.XAPP_CAP_POWER | sys.XAPP_CAP_SVC_ADMIN)) != u32(0)
                     $wslot := -1
                     for wi in 0:16 {
                         if pid_wl_ids[wi] == cpid && cpid != u32(0) {
@@ -88,24 +100,40 @@ fn powerd_serve_loop() int {
                         }
                     }
                     $ans := u64(0)
-                    if req.op == sysd.SYSD_OP_PWR_WL_ACQUIRE {
-                        mask := u32(req.arg0)
-                        if (mask & sysd.WL_DISPLAY) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_DISPLAY) }
-                        if (mask & sysd.WL_AUDIO) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_AUDIO) }
-                        if (mask & sysd.WL_SYNC) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_SYNC) }
-                        if (mask & sysd.WL_ALARM) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_ALARM) }
-                        if wslot >= 0 { pid_wl_masks[wslot] = pid_wl_masks[wslot] | mask }
+                    $need_priv := req.op == sysd.SYSD_OP_PWR_WL_ACQUIRE ||
+                                  req.op == sysd.SYSD_OP_PWR_WL_RELEASE ||
+                                  req.op == sysd.SYSD_OP_PWR_TRY_SUSPEND ||
+                                  req.op == sysd.SYSD_OP_PWR_THERMAL_OPP
+                    if need_priv && !is_priv {
+                        ans = u64(0)
+                    } else if req.op == sysd.SYSD_OP_PWR_WL_ACQUIRE {
+                        mask := u32(req.arg0) & (sysd.WL_DISPLAY | sysd.WL_AUDIO | sysd.WL_SYNC | sysd.WL_ALARM)
+                        $to_acq := mask
+                        if cpid != u32(0) && wslot >= 0 {
+                            to_acq = mask & (pid_wl_masks[wslot] ^ u32(0xFFFFFFFF))
+                            pid_wl_masks[wslot] = pid_wl_masks[wslot] | mask
+                        }
+                        if (to_acq & sysd.WL_DISPLAY) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_DISPLAY) }
+                        if (to_acq & sysd.WL_AUDIO) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_AUDIO) }
+                        if (to_acq & sysd.WL_SYNC) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_SYNC) }
+                        if (to_acq & sysd.WL_ALARM) != u32(0) { sysd.power_wl_acquire($&ps, sysd.WL_ALARM) }
                         ans = u64(ps.wl_total)
                     } else if req.op == sysd.SYSD_OP_PWR_WL_RELEASE {
-                        mask := u32(req.arg0)
-                        if (mask & sysd.WL_DISPLAY) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_DISPLAY) }
-                        if (mask & sysd.WL_AUDIO) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_AUDIO) }
-                        if (mask & sysd.WL_SYNC) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_SYNC) }
-                        if (mask & sysd.WL_ALARM) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_ALARM) }
-                        if wslot >= 0 {
-                            pid_wl_masks[wslot] = pid_wl_masks[wslot] & (mask ^ u32(0xFFFFFFFF))
-                            if pid_wl_masks[wslot] == u32(0) { pid_wl_ids[wslot] = u32(0) }
+                        mask := u32(req.arg0) & (sysd.WL_DISPLAY | sysd.WL_AUDIO | sysd.WL_SYNC | sysd.WL_ALARM)
+                        $to_rel := mask
+                        if cpid != u32(0) {
+                            if wslot >= 0 {
+                                to_rel = mask & pid_wl_masks[wslot]
+                                pid_wl_masks[wslot] = pid_wl_masks[wslot] & (mask ^ u32(0xFFFFFFFF))
+                                if pid_wl_masks[wslot] == u32(0) { pid_wl_ids[wslot] = u32(0) }
+                            } else {
+                                to_rel = u32(0)
+                            }
                         }
+                        if (to_rel & sysd.WL_DISPLAY) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_DISPLAY) }
+                        if (to_rel & sysd.WL_AUDIO) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_AUDIO) }
+                        if (to_rel & sysd.WL_SYNC) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_SYNC) }
+                        if (to_rel & sysd.WL_ALARM) != u32(0) { sysd.power_wl_release($&ps, sysd.WL_ALARM) }
                         ans = u64(ps.wl_total)
                     } else if req.op == sysd.SYSD_OP_PWR_TRY_SUSPEND {
                         if sysd.power_try_suspend($&ps) {

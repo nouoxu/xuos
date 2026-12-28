@@ -195,7 +195,7 @@ fn rv64_user_range_ok_root(root u64, addr u64, len u64, need_write bool) bool {
         if (pte & (mmu.RV64_PTE_V | mmu.RV64_PTE_U)) != (mmu.RV64_PTE_V | mmu.RV64_PTE_U) {
             << false
         }
-        if need_write && (pte & (mmu.RV64_PTE_W | rv64hal.PTE_RSW_COW)) == u64(0) {
+        if need_write && (pte & mmu.RV64_PTE_W) == u64(0) && (pte & rv64hal.PTE_RSW_MASK) != rv64hal.PTE_RSW_COW {
             << false
         }
         cur += u64(4096)
@@ -300,7 +300,7 @@ fn rv64_cow_fault_handler(stval u64) bool {
     if (pte & (mmu.RV64_PTE_V | mmu.RV64_PTE_U)) != (mmu.RV64_PTE_V | mmu.RV64_PTE_U) {
         << false
     }
-    if (pte & rv64hal.PTE_RSW_COW) == u64(0) {
+    if (pte & rv64hal.PTE_RSW_MASK) != rv64hal.PTE_RSW_COW {
         << false
     }
     old_pa := mmu.rv64_sv39_pte_phys(pte)
@@ -384,10 +384,20 @@ fn rv64_mmap_anon(bytes u64) u64 {
 fn rv64_munmap_anon(va u64, bytes u64) u64 {
     root := rv64_active_aspace()
     if root == u64(0) || bytes == u64(0) || (va & u64(0xFFF)) != u64(0) { << u64(0) }
+    if va < rv64hal.RV64_USER_PIE_BASE || va >= 0x0000004000000000u64 { << u64(0) }
+    if bytes > 0x0000004000000000u64 - va { << u64(0) }
     pages := int((bytes + u64(4095)) / u64(4096))
     for i in 0:pages {
-        pa := rv64hal.vmm_unmap_page(root, va + u64(i * 4096))
-        if pa != u64(0) { pmm.pmm_free_frame(pa) }
+        cur_va := va + u64(i * 4096)
+        pte := rv64hal.vmm_get_pte(root, cur_va)
+        if (pte & (mmu.RV64_PTE_V | mmu.RV64_PTE_U)) != (mmu.RV64_PTE_V | mmu.RV64_PTE_U) {
+            ->
+        }
+        if (pte & rv64hal.PTE_RSW_MASK) == rv64hal.PTE_RSW_DMA_PINNED {
+            ->
+        }
+        pa := rv64hal.vmm_unmap_page(root, cur_va)
+        if pa != u64(0) && rv64hal.rv64_is_ram_frame(pa) { pmm.pmm_free_frame(pa) }
     }
     << u64(0)
 }

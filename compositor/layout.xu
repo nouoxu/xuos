@@ -333,6 +333,30 @@ pub fn scene_add(sc $&CompositorScene, id int, role u32, bounds Rect, z int, acc
     << idx
 }
 
+pub fn scene_remove(sc $&CompositorScene, surface_id int) bool {
+    $i := 0
+    while i < sc.count {
+        if sc.nodes[i].id == surface_id {
+            last := sc.count - 1
+            if i < last {
+                sc.nodes[i] = sc.nodes[last]
+            }
+            sc.nodes[last] = SurfaceNode{
+                id: 0,
+                role: u32(0),
+                bounds: Rect{x: 0, y: 0, w: 0, h: 0},
+                z: 0,
+                visible: false,
+                accent_rgb: u32(0)
+            }
+            sc.count = last
+            << true
+        }
+        i += 1
+    }
+    << false
+}
+
 pub fn scene_hit_test(sc &CompositorScene, mx int, my int) int {
     $best_id := -1
     $best_z := -2147483647
@@ -400,14 +424,22 @@ pub fn fb_fill_rect(fb_va u64, stride int, screen_w int, screen_h int, r Rect, a
     if x1 <= x0 || y1 <= y0 {
         <<
     }
+    pair := u64(argb) | (u64(argb) << u64(32))
     unsafe {
         $y := y0
         while y < y1 {
             row := fb_va + u64(y * stride * 4)
             $x := x0
-            while x < x1 {
+            if x < x1 && ((row + u64(x * 4)) & u64(7)) != u64(0) {
                 *((row + u64(x * 4)) as *raw u32) = argb
                 x += 1
+            }
+            while x + 2 <= x1 {
+                *((row + u64(x * 4)) as *raw u64) = pair
+                x += 2
+            }
+            if x < x1 {
+                *((row + u64(x * 4)) as *raw u32) = argb
             }
             y += 1
         }
@@ -481,6 +513,12 @@ pub fn fb_blit_vmo_rect(dst_fb_va u64, dst_stride_px int, dst_w int, dst_h int, 
             src_row := src_va + u64(((sy0 + row) * src_w + sx0) * 4)
             dst_row := dst_fb_va + u64(((dy0 + row) * dst_stride_px + dx0) * 4)
             $col := 0
+            if ((src_row | dst_row) & u64(7)) == u64(0) {
+                while col + 2 <= copy_w {
+                    *((dst_row + u64(col * 4)) as *raw u64) = *((src_row + u64(col * 4)) as *raw u64)
+                    col += 2
+                }
+            }
             while col < copy_w {
                 *((dst_row + u64(col * 4)) as *raw u32) = *((src_row + u64(col * 4)) as *raw u32)
                 col += 1
@@ -495,7 +533,17 @@ pub fn fb_read_pixel(fb_va u64, stride_px int, x int, y int) u32 {
         << u32(0)
     }
     unsafe {
-        << *((fb_va + u64((y * stride_px + x) * 4)) as *raw u32)
+        << *((fb_va + (u64(y) * u64(stride_px) + u64(x)) * u64(4)) as *raw u32)
+    }
+}
+
+pub fn fb_read_pixel_bounded(fb_va u64, stride_px int, fb_w int, fb_h int, x int, y int) u32 {
+    if fb_va == u64(0) || stride_px <= 0 || fb_w <= 0 || fb_h <= 0 || stride_px < fb_w ||
+       x < 0 || y < 0 || x >= fb_w || y >= fb_h {
+        << u32(0)
+    }
+    unsafe {
+        << *((fb_va + (u64(y) * u64(stride_px) + u64(x)) * u64(4)) as *raw u32)
     }
 }
 
@@ -523,6 +571,12 @@ pub fn fb_blit_vmo_clipped(dst_fb_va u64, dst_stride_px int, dst_w int, dst_h in
             src_row := src_va + u64(((sy0 + row) * src_w + sx0) * 4)
             dst_row := dst_fb_va + u64(((vis.y + row) * dst_stride_px + vis.x) * 4)
             $col := 0
+            if ((src_row | dst_row) & u64(7)) == u64(0) {
+                while col + 2 <= vis.w {
+                    *((dst_row + u64(col * 4)) as *raw u64) = *((src_row + u64(col * 4)) as *raw u64)
+                    col += 2
+                }
+            }
             while col < vis.w {
                 *((dst_row + u64(col * 4)) as *raw u32) = *((src_row + u64(col * 4)) as *raw u32)
                 col += 1
@@ -575,9 +629,14 @@ pub fn fb_draw_cursor_clipped(dst_fb_va u64, dst_stride_px int, dst_w int, dst_h
     }
 }
 
+fn div255_round(x u32) u32 {
+    v := x + u32(127)
+    << (v + u32(1) + (v >> u32(8))) >> u32(8)
+}
+
 pub fn fb_blend_argb32_over(dst u32, src u32, surf_alpha u8) u32 {
     sa := (src >> u32(24)) & u32(0xFF)
-    ea := (sa * u32(surf_alpha) + u32(127)) / u32(255)
+    ea := div255_round(sa * u32(surf_alpha))
     if ea == u32(0) {
         << dst
     }
@@ -591,9 +650,9 @@ pub fn fb_blend_argb32_over(dst u32, src u32, surf_alpha u8) u32 {
     dr := (dst >> u32(16)) & u32(0xFF)
     dg := (dst >> u32(8)) & u32(0xFF)
     db := dst & u32(0xFF)
-    or_c := (sr * ea + dr * inv + u32(127)) / u32(255)
-    og_c := (sg * ea + dg * inv + u32(127)) / u32(255)
-    ob_c := (sb * ea + db * inv + u32(127)) / u32(255)
+    or_c := div255_round(sr * ea + dr * inv)
+    og_c := div255_round(sg * ea + dg * inv)
+    ob_c := div255_round(sb * ea + db * inv)
     << u32(0xFF000000) | (or_c << u32(16)) | (og_c << u32(8)) | ob_c
 }
 
@@ -626,8 +685,15 @@ pub fn fb_blit_vmo_clipped_alpha(dst_fb_va u64, dst_stride_px int, dst_w int, ds
             $col := 0
             while col < vis.w {
                 sp := *((src_row + u64(col * 4)) as *raw u32)
-                dp := *((dst_row + u64(col * 4)) as *raw u32)
-                *((dst_row + u64(col * 4)) as *raw u32) = fb_blend_argb32_over(dp, sp, surf_alpha)
+                sa := (sp >> u32(24)) & u32(0xFF)
+                if sa != u32(0) {
+                    if sa == u32(255) && surf_alpha == u8(255) {
+                        *((dst_row + u64(col * 4)) as *raw u32) = u32(0xFF000000) | (sp & u32(0x00FFFFFF))
+                    } else {
+                        dp := *((dst_row + u64(col * 4)) as *raw u32)
+                        *((dst_row + u64(col * 4)) as *raw u32) = fb_blend_argb32_over(dp, sp, surf_alpha)
+                    }
+                }
                 col += 1
             }
             row += 1

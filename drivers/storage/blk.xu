@@ -158,19 +158,13 @@ pub fn blk_init() bool {
         }
         $inited := false
         if virtio.pci_probe_virtio_blk_modern(($&caps) as *raw virtio.VirtioPciModernCaps) {
-            mmio_flags := u64(x64.VMM_PAGE_WRITABLE | x64.VMM_PAGE_PCD | x64.VMM_PAGE_PWT) | x64.vmm_nx_bit()
-            pml4 := x64.vmm_kernel_pml4()
-            $map_ok := true
-            $off := u64(0)
-            while off < caps.bar_span {
-                pa := caps.bar_phys + off
-                if !x64.vmm_map_page(pml4, pa, pa, mmio_flags) {
-                    map_ok = false
-                    <-
-                }
-                off += u64(4096)
-            }
-            if map_ok {
+            bar_kva := x64.vmm_map_mmio_region(caps.bar_phys, caps.bar_span, false)
+            if bar_kva != u64(0) {
+                delta := bar_kva - caps.bar_phys
+                caps.common_cfg += delta
+                caps.notify_base += delta
+                caps.isr_cfg += delta
+                caps.device_cfg += delta
                 volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_DEV_FEAT_SEL)) as *raw u32, u32(1))
                 dev_feat_hi := volatile_read(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_DEV_FEAT)) as *raw u32)
                 if (dev_feat_hi & u32(2)) != u32(0) {
@@ -200,24 +194,15 @@ pub fn blk_is_modern() bool {
 }
 
 fn storage_enter_kernel_mmio_cr3(saved_out *raw u64) bool {
-    unsafe {
-        kpml4 := x64.vmm_kernel_pml4()
-        cur := arch.read_cr3()
-        *saved_out = cur
-        if kpml4 != u64(0) && (cur & u64(x64.VMM_ADDR_MASK)) != kpml4 {
-            arch.write_cr3(kpml4)
-            << true
-        }
-    }
+    // PCIe storage BARs are mapped into shared high-half KMMIO (PML4[510]),
+    // so zero CR3 switches / TLB flushes are required during Ring-3 syscalls.
+    unsafe { *saved_out = u64(0) }
     << false
 }
 
 fn storage_leave_kernel_mmio_cr3(switched bool, saved u64) {
-    if switched {
-        unsafe {
-            arch.write_cr3(saved)
-        }
-    }
+    _ := switched
+    _ := saved
 }
 
 pub fn blk_quiesce_for_user_host() bool {
@@ -309,7 +294,7 @@ pub fn blk_read_sector(sector u64, buf *raw u8) bool {
             if bpa != u64(0) {
                 ok = blk_state.drv.read_sector(sector, bpa as *raw u8)
                 if ok {
-                    mem.memcpy(buf, bpa as *raw u8, 512)
+                    mem.memcpy(buf, x64.vmm_phys_to_hhdm(bpa) as *raw u8, 512)
                 }
             }
         } else {
@@ -346,7 +331,7 @@ pub fn blk_read_sectors(sector u64, count int, buf *raw u8) bool {
                     ok = blk_state.drv.read_sectors(sector + u64(done), chunk, bpa as *raw u8)
                     if ok {
                         dst := ((buf as usize) + usize(done * 512)) as *raw u8
-                        mem.memcpy(dst, bpa as *raw u8, chunk * 512)
+                        mem.memcpy(dst, x64.vmm_phys_to_hhdm(bpa) as *raw u8, chunk * 512)
                     }
                     done += chunk
                 }
@@ -370,7 +355,7 @@ pub fn blk_write_sector(sector u64, buf *raw u8) bool {
         if blk_buf_needs_bounce(buf) {
             bpa := blk_ensure_bounce_locked()
             if bpa != u64(0) {
-                mem.memcpy(bpa as *raw u8, buf, 512)
+                mem.memcpy(x64.vmm_phys_to_hhdm(bpa) as *raw u8, buf, 512)
                 ok = blk_state.drv.write_sector(sector, bpa as *raw u8)
             }
         } else {
@@ -405,7 +390,7 @@ pub fn blk_write_sectors(sector u64, count int, buf *raw u8) bool {
                     $chunk := count - done
                     if chunk > BLK_BOUNCE_SECTORS { chunk = BLK_BOUNCE_SECTORS }
                     src := ((buf as usize) + usize(done * 512)) as *raw u8
-                    mem.memcpy(bpa as *raw u8, src, chunk * 512)
+                    mem.memcpy(x64.vmm_phys_to_hhdm(bpa) as *raw u8, src, chunk * 512)
                     ok = blk_state.drv.write_sectors(sector + u64(done), chunk, bpa as *raw u8)
                     done += chunk
                 }

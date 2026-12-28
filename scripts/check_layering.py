@@ -185,6 +185,8 @@ RELEASE_EXCLUDED_DIAG_FILES = {
     "drivers/z_sim_hooks_on.xu",
     "xkernel/selftest.xu",
     "xkernel/z_selftest_subsys.xu",
+    "fs/xufs_selftest.xu",
+    "net/net_selftest.xu",
     "shell/diag_cmds.xu",
     "shell/user_selftest.xu",
     "shell/sim_fixture.xu",

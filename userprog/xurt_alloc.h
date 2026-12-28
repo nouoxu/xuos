@@ -62,7 +62,7 @@ static inline XurtBlk *xurt_next_phys(XurtBlk *b) {
 
 static inline void *xurt_malloc(XurtHeap *h, size_t sz) {
     if (sz == 0) sz = 16;
-    if (sz > (size_t)-1 - 64) return NULL;
+    if (sz > (size_t)-1 - 4160) return NULL;
     size_t body = (sz + 15ULL) & ~15ULL;
     size_t total = body + sizeof(XurtBlk);
 
@@ -184,7 +184,9 @@ static inline void *xurt_realloc(XurtHeap *h, void *ptr, size_t sz) {
         return NULL;
     }
     XurtBlk *b = (XurtBlk *)((uint8_t *)ptr - sizeof(XurtBlk));
+    xurt_lock(h);
     size_t old_cap = (b->size_flags & XURT_SIZE_MASK) - sizeof(XurtBlk);
+    xurt_unlock(h);
     if (old_cap >= sz) return ptr;
     void *np = xurt_malloc(h, sz);
     if (!np) return NULL;

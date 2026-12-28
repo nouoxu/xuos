@@ -67,19 +67,20 @@ pub fn (d $&AqDesktop) handle_screen_resize() {
     total_px := aq_w() * aq_h()
     $sc_cache := []u32{}
     $dg_cache := []u32{}
-    $tb_cache := []u32{}
+    sc_cache.reserve(total_px)
+    dg_cache.reserve(total_px)
     for i in 0:total_px {
         sc_cache.push(u32(0xFF0A090D))
         dg_cache.push(u32(0xFF0A090D))
-        tb_cache.push(u32(0xFF0A090D))
     }
     $mb_cache := []u32{}
+    mb_cache.reserve(aq_w() * AQ_MENUBAR_H)
     for mi in 0:(aq_w() * AQ_MENUBAR_H) {
         mb_cache.push(u32(0xFF0A090D))
     }
     d.win_scene_cache = sc_cache
     d.drag_bg_cache = dg_cache
-    d.top_bg_cache = tb_cache
+    d.top_bg_cache = []u32{}
     d.top_bg_wid = -1
     for gi in 0:d.win_glass_valid.len {
         d.win_glass_valid[gi] = false
@@ -2117,13 +2118,14 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
     total_px := aq_w() * aq_h()
     $sc_cache := []u32{}
     $dg_cache := []u32{}
-    $tb_cache := []u32{}
+    sc_cache.reserve(total_px)
+    dg_cache.reserve(total_px)
     for i in 0:total_px {
         sc_cache.push(u32(0xFF0A090D))
         dg_cache.push(u32(0xFF0A090D))
-        tb_cache.push(u32(0xFF0A090D))
     }
     $mb_cache := []u32{}
+    mb_cache.reserve(aq_w() * AQ_MENUBAR_H)
     for mi in 0:(aq_w() * AQ_MENUBAR_H) {
         mb_cache.push(u32(0xFF0A090D))
     }
@@ -2341,7 +2343,7 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
         wp_pixels: wp,
         win_scene_cache: sc_cache,
         drag_bg_cache: dg_cache,
-        top_bg_cache: tb_cache,
+        top_bg_cache: []u32{},
         top_bg_wid: -1,
         win_glass_0: []u32{},
         win_glass_1: []u32{},
