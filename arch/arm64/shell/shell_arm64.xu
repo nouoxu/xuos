@@ -613,7 +613,7 @@ fn a64_sh_print_help(kw *raw u8, kw_len int) {
     $cnt := 0
     cnt += a64_sh_help_entry("help", "Show available commands", kw, kw_len)
     cnt += a64_sh_help_entry("clear", "Clear framebuffer console screen", kw, kw_len)
-    cnt += a64_sh_help_entry("xu [--version]", "Show XU 0.21.2 AArch64 toolchain info", kw, kw_len)
+    cnt += a64_sh_help_entry("xu [--version]", "Show XU 0.21.3 AArch64 toolchain info", kw, kw_len)
     cnt += a64_sh_help_entry("uname", "Print AArch64 kernel & SMP info", kw, kw_len)
     cnt += a64_sh_help_entry("free", "Show physical frame allocator status", kw, kw_len)
     cnt += a64_sh_help_entry("drvinfo", "Show registered ARM64 VirtIO/MMIO drivers", kw, kw_len)
