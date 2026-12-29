@@ -393,10 +393,22 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Generate SHA256SUMS
+      - name: Generate SHA256SUMS and OTA manifests
         run: |
+          TAG="${{ github.event_name == 'push' && github.ref_name || inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            VER="$(python3 -c 'import re; txt=open("xu.xun", encoding="utf-8").read(); print(re.search(r"^version:\s*!ver\s+(\S+)", txt, re.M).group(1))')"
+            TAG="v${VER}"
+          fi
           cd dist
           sha256sum xuos-*.iso xuos-*.tar.gz > SHA256SUMS
+          for spec in "x86_64:xuos-${TAG}-x86_64.iso" "arm64:xuos-${TAG}-arm64.iso" "embedded:xuos-${TAG}-embedded-qemu.tar.gz"; do
+            ARCH="${spec%%:*}"
+            IMG="${spec#*:}"
+            if [ -f "$IMG" ]; then
+              python3 ../scripts/gen_ota_manifest.py --version "$TAG" --arch "$ARCH" --image "$IMG" --sums SHA256SUMS --out "OTA_MANIFEST-${ARCH}.xun"
+            fi
+          done
           ls -lh
           cat SHA256SUMS
 
@@ -416,9 +428,9 @@ jobs:
             TAG="v${VER}"
           fi
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/xuos-*.iso dist/xuos-*.tar.gz dist/SHA256SUMS --repo "${{ github.repository }}" --clobber
+            gh release upload "$TAG" dist/xuos-*.iso dist/xuos-*.tar.gz dist/SHA256SUMS dist/OTA_MANIFEST-*.xun --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" dist/xuos-*.iso dist/xuos-*.tar.gz dist/SHA256SUMS \
+            gh release create "$TAG" dist/xuos-*.iso dist/xuos-*.tar.gz dist/SHA256SUMS dist/OTA_MANIFEST-*.xun \
               --repo "${{ github.repository }}" \
               --title "XUOS ${TAG}" \
               --generate-notes

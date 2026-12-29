@@ -480,8 +480,8 @@ endif
 	$(XU) check --target=xuos-x64 services/portald
 	$(XU) check --lib xunp/protocol.xu xunp/frontend.xu xunp/transport.xu $(SYS_PKG_SRCS)
 	$(XU) check --lib --target=xuos-x64 xunp/protocol.xu xunp/frontend.xu xunp/transport.xu $(SYS_PKG_SRCS)
-	$(XU) check --lib pkg/crypto.xu pkg/protocol.xu pkg/runtime.xu $(SYS_PKG_SRCS)
-	$(XU) check --lib --target=xuos-x64 pkg/crypto.xu pkg/protocol.xu pkg/runtime.xu $(SYS_PKG_SRCS)
+	$(XU) check --lib pkg/crypto.xu pkg/protocol.xu pkg/runtime.xu pkg/ota.xu $(SYS_PKG_SRCS)
+	$(XU) check --lib --target=xuos-x64 pkg/crypto.xu pkg/protocol.xu pkg/runtime.xu pkg/ota.xu $(SYS_PKG_SRCS)
 	$(XU) check --lib netstack/protocol.xu netstack/wire.xu netstack/crypto_tunnel.xu netstack/tls13.xu netstack/runtime.xu $(SYS_PKG_SRCS)
 	$(XU) check --lib --target=xuos-x64 netstack/protocol.xu netstack/wire.xu netstack/crypto_tunnel.xu netstack/tls13.xu netstack/runtime.xu $(SYS_PKG_SRCS)
 	$(XU) check --lib audio/protocol.xu audio/mixer.xu audio/runtime.xu $(SYS_PKG_SRCS)
@@ -927,7 +927,7 @@ endif
 	$(XU) check --target=xuos-arm64 services/powerd
 	$(XU) check --target=xuos-arm64 services/portald
 	$(XU) check --lib --target=xuos-arm64 xunp/protocol.xu xunp/frontend.xu xunp/transport.xu $(SYS_PKG_SRCS)
-	$(XU) check --lib --target=xuos-arm64 pkg/crypto.xu pkg/protocol.xu pkg/runtime.xu $(SYS_PKG_SRCS)
+	$(XU) check --lib --target=xuos-arm64 pkg/crypto.xu pkg/protocol.xu pkg/runtime.xu pkg/ota.xu $(SYS_PKG_SRCS)
 	$(XU) check --lib --target=xuos-arm64 netstack/protocol.xu netstack/wire.xu netstack/crypto_tunnel.xu netstack/tls13.xu netstack/runtime.xu $(SYS_PKG_SRCS)
 	$(XU) check --lib --target=xuos-arm64 audio/protocol.xu audio/mixer.xu audio/runtime.xu $(SYS_PKG_SRCS)
 	$(XU) check --target=xuos-arm64 services/xunpd

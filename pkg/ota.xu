@@ -1,0 +1,323 @@
+@xuos/pkg
+
+// A/B OTA Manifest Verification, Anti-Rollback & Slot State Machine (`#xuos/pkg`).
+// Pure-Xu freestanding library: reuses `pkg/crypto.xu` and `pkg/protocol.xu` helpers.
+
+#strings
+#crypto/ed25519
+
+pub const OTA_SLOT_A            = 0
+pub const OTA_SLOT_B            = 1
+pub const OTA_STATE_VERIFIED    = 0
+pub const OTA_STATE_PENDING     = 1
+pub const OTA_STATE_ROLLED_BACK = 2
+pub const OTA_MANIFEST_DOMAIN   = "XUOS-OTA-V1"
+
+pub struct OtaManifest {
+    pub version string
+    pub arch string
+    pub image_name string
+    pub image_sha256 string
+    pub image_size int
+    pub min_prev_version string
+    pub key_id string
+    pub sig_ed25519 string
+}
+
+pub struct OtaSlotState {
+    pub active_slot int
+    pub pending_slot int
+    pub state int
+    pub active_version string
+    pub pending_version string
+    pub boot_attempts int
+    pub max_attempts int
+}
+
+pub fn ota_empty_manifest() OtaManifest {
+    << OtaManifest{
+        version: "",
+        arch: "",
+        image_name: "",
+        image_sha256: "",
+        image_size: 0,
+        min_prev_version: "",
+        key_id: "",
+        sig_ed25519: ""
+    }
+}
+
+pub fn ota_default_slot_state(ver &string) OtaSlotState {
+    << OtaSlotState{
+        active_slot: OTA_SLOT_A,
+        pending_slot: OTA_SLOT_A,
+        state: OTA_STATE_VERIFIED,
+        active_version: *ver + "",
+        pending_version: "",
+        boot_attempts: 0,
+        max_attempts: 3
+    }
+}
+
+fn ota_parse_int(s &string) int {
+    if s.len <= 0 { << -1 }
+    $val := 0
+    $i := 0
+    while i < s.len {
+        ch := s[i] & 255
+        if ch < 48 || ch > 57 { << -1 }
+        val = val * 10 + (ch - 48)
+        i += 1
+    }
+    << val
+}
+
+fn ota_is_hex64(s &string) bool {
+    if s.len != 64 { << false }
+    $i := 0
+    while i < 64 {
+        if pkg_hex_val(s[i] & 255) < 0 { << false }
+        i += 1
+    }
+    << true
+}
+
+fn ota_has_traversal(s &string) bool {
+    $i := 0
+    while i < s.len {
+        if s[i] == 47 || s[i] == 92 { << true }
+        if i + 1 < s.len && s[i] == 46 && s[i + 1] == 46 { << true }
+        i += 1
+    }
+    << false
+}
+
+fn ota_slot_name(slot int) string {
+    if slot == OTA_SLOT_B { << "SLOT_B" }
+    << "SLOT_A"
+}
+
+fn ota_parse_slot(s &string) int {
+    if *s == "SLOT_B" || *s == "1" { << OTA_SLOT_B }
+    if *s == "SLOT_A" || *s == "0" { << OTA_SLOT_A }
+    << -1
+}
+
+fn ota_state_name(state int) string {
+    if state == OTA_STATE_PENDING { << "pending" }
+    if state == OTA_STATE_ROLLED_BACK { << "rolled_back" }
+    << "verified"
+}
+
+fn ota_parse_state(s &string) int {
+    if *s == "pending" || *s == "1" { << OTA_STATE_PENDING }
+    if *s == "rolled_back" || *s == "2" { << OTA_STATE_ROLLED_BACK }
+    if *s == "verified" || *s == "0" { << OTA_STATE_VERIFIED }
+    << -1
+}
+
+pub fn ota_parse_manifest(doc &string, out $&OtaManifest) bool {
+    out.version = ""
+    out.arch = ""
+    out.image_name = ""
+    out.image_sha256 = ""
+    out.image_size = 0
+    out.min_prev_version = ""
+    out.key_id = ""
+    out.sig_ed25519 = ""
+    if doc.len <= 0 { << false }
+    k_ver := "version"
+    k_arch := "arch"
+    k_img := "image_name"
+    k_sha := "image_sha256"
+    k_sz := "image_size"
+    k_min := "min_prev_version"
+    k_kid := "key_id"
+    k_sig := "sig_ed25519"
+    ver := pkg_find_kv(doc, &k_ver)
+    arch := pkg_find_kv(doc, &k_arch)
+    img := pkg_find_kv(doc, &k_img)
+    sha := pkg_find_kv(doc, &k_sha)
+    sz_s := pkg_find_kv(doc, &k_sz)
+    min_p := pkg_find_kv(doc, &k_min)
+    $kid := pkg_find_kv(doc, &k_kid)
+    sig := pkg_find_kv(doc, &k_sig)
+    if kid.len == 0 { kid = PKG_ROOT_KEY_V3 }
+    sz := ota_parse_int(&sz_s)
+    if ver.len <= 0 || arch.len <= 0 || img.len <= 0 || !ota_is_hex64(&sha) || sz <= 0 {
+        << false
+    }
+    if ota_has_traversal(&img) || ota_has_traversal(&arch) {
+        << false
+    }
+    out.version = ver
+    out.arch = arch
+    out.image_name = img
+    out.image_sha256 = sha
+    out.image_size = sz
+    out.min_prev_version = min_p
+    out.key_id = kid
+    out.sig_ed25519 = sig
+    << true
+}
+
+pub fn ota_canonical_msg(m &OtaManifest) string {
+    << OTA_MANIFEST_DOMAIN + ":key=" + m.key_id + ":" + m.version + ":" + m.arch + ":" + m.image_name + ":" + m.image_sha256 + ":" + str(m.image_size)
+}
+
+pub fn ota_verify_manifest_sig(m &OtaManifest) bool {
+    if m.sig_ed25519.len != 128 { << false }
+    $pub_bytes := ""
+    if !pkg_ed25519_pubkey_for_key(&m.key_id, $&pub_bytes) { << false }
+    $sig_raw := ""
+    if !pkg_hex_to_bytes(&m.sig_ed25519, $&sig_raw) || sig_raw.len != ed25519.SIGNATURE_SIZE {
+        << false
+    }
+    msg := ota_canonical_msg(m)
+    << ed25519.verify_strict(&pub_bytes, &msg, &sig_raw)
+}
+
+pub fn ota_check_anti_rollback(cur_ver &string, m &OtaManifest) bool {
+    if cur_ver.len <= 0 || m.version.len <= 0 { << false }
+    if pkg_semver_cmp(&m.version, cur_ver) <= 0 { << false }
+    if m.min_prev_version.len > 0 && pkg_semver_cmp(cur_ver, &m.min_prev_version) < 0 {
+        << false
+    }
+    << true
+}
+
+pub fn ota_slot_format(st &OtaSlotState) string {
+    << "active_slot=" + ota_slot_name(st.active_slot) + "\n" +
+       "pending_slot=" + ota_slot_name(st.pending_slot) + "\n" +
+       "state=" + ota_state_name(st.state) + "\n" +
+       "active_version=" + st.active_version + "\n" +
+       "pending_version=" + st.pending_version + "\n" +
+       "boot_attempts=" + str(st.boot_attempts) + "\n" +
+       "max_attempts=" + str(st.max_attempts) + "\n"
+}
+
+pub fn ota_slot_parse(doc &string, out $&OtaSlotState) bool {
+    out.active_slot = OTA_SLOT_A
+    out.pending_slot = OTA_SLOT_A
+    out.state = OTA_STATE_VERIFIED
+    out.active_version = "0.0.0"
+    out.pending_version = ""
+    out.boot_attempts = 0
+    out.max_attempts = 3
+    if doc.len <= 0 { << false }
+    k_as := "active_slot"
+    k_ps := "pending_slot"
+    k_st := "state"
+    k_av := "active_version"
+    k_pv := "pending_version"
+    k_ba := "boot_attempts"
+    k_ma := "max_attempts"
+    as_s := pkg_find_kv(doc, &k_as)
+    ps_s := pkg_find_kv(doc, &k_ps)
+    st_s := pkg_find_kv(doc, &k_st)
+    av := pkg_find_kv(doc, &k_av)
+    pv := pkg_find_kv(doc, &k_pv)
+    ba_s := pkg_find_kv(doc, &k_ba)
+    ma_s := pkg_find_kv(doc, &k_ma)
+    a_slot := ota_parse_slot(&as_s)
+    p_slot := ota_parse_slot(&ps_s)
+    st_v := ota_parse_state(&st_s)
+    ba := ota_parse_int(&ba_s)
+    ma := ota_parse_int(&ma_s)
+    if a_slot < 0 || p_slot < 0 || st_v < 0 || av.len <= 0 || ba < 0 || ma <= 0 {
+        << false
+    }
+    out.active_slot = a_slot
+    out.pending_slot = p_slot
+    out.state = st_v
+    out.active_version = av
+    out.pending_version = pv
+    out.boot_attempts = ba
+    out.max_attempts = ma
+    << true
+}
+
+pub fn ota_slot_stage(st $&OtaSlotState, new_ver &string) bool {
+    if new_ver.len <= 0 { << false }
+    if pkg_semver_cmp(new_ver, &st.active_version) <= 0 { << false }
+    $next_slot := OTA_SLOT_B
+    if st.active_slot == OTA_SLOT_B { next_slot = OTA_SLOT_A }
+    st.pending_slot = next_slot
+    st.pending_version = *new_ver + ""
+    st.state = OTA_STATE_PENDING
+    st.boot_attempts = 0
+    << true
+}
+
+pub fn ota_slot_commit(st $&OtaSlotState) bool {
+    if st.state != OTA_STATE_PENDING || st.pending_version.len <= 0 { << false }
+    st.active_slot = st.pending_slot
+    st.active_version = st.pending_version + ""
+    st.pending_version = ""
+    st.state = OTA_STATE_VERIFIED
+    st.boot_attempts = 0
+    << true
+}
+
+pub fn ota_slot_rollback(st $&OtaSlotState) bool {
+    if st.state != OTA_STATE_PENDING { << false }
+    st.pending_slot = st.active_slot
+    st.pending_version = ""
+    st.state = OTA_STATE_ROLLED_BACK
+    st.boot_attempts = 0
+    << true
+}
+
+pub fn ota_self_test() bool {
+    sha_sample := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    bad_sig := "0000000000000000000000000000000000000000000000000000000000000000" +
+               "0000000000000000000000000000000000000000000000000000000000000000"
+    doc := "version=0.82.0\n" +
+           "arch=x86_64\n" +
+           "image_name=xuos-v0.82.0-x86_64.iso\n" +
+           "image_sha256=" + sha_sample + "\n" +
+           "image_size=4096\n" +
+           "min_prev_version=0.81.0\n" +
+           "key_id=root-v3\n" +
+           "sig_ed25519=" + bad_sig + "\n"
+    $m := ota_empty_manifest()
+    if !ota_parse_manifest(&doc, $&m) { << false }
+    canon := ota_canonical_msg(&m)
+    canon_sha := pkg_sha256_str_hex(&canon)
+    if canon_sha.len != 64 { << false }
+
+    // Reject invalid Ed25519 signature
+    if ota_verify_manifest_sig(&m) { << false }
+
+    // Anti-rollback checks
+    v_ok := "0.81.2"
+    v_too_old := "0.80.0"
+    v_same := "0.82.0"
+    v_newer := "0.83.0"
+    if !ota_check_anti_rollback(&v_ok, &m) { << false }
+    if ota_check_anti_rollback(&v_too_old, &m) { << false }
+    if ota_check_anti_rollback(&v_same, &m) { << false }
+    if ota_check_anti_rollback(&v_newer, &m) { << false }
+
+    // A/B slot state machine: stage -> commit -> stage -> rollback
+    $st := ota_default_slot_state(&v_ok)
+    if !ota_slot_stage($&st, &v_same) { << false }
+    if st.pending_slot != OTA_SLOT_B || st.state != OTA_STATE_PENDING { << false }
+    if !ota_slot_commit($&st) { << false }
+    if st.active_slot != OTA_SLOT_B || st.active_version != v_same || st.state != OTA_STATE_VERIFIED { << false }
+    // Downgrade stage must fail
+    if ota_slot_stage($&st, &v_ok) { << false }
+    // Roundtrip format/parse
+    if !ota_slot_stage($&st, &v_newer) { << false }
+    txt := ota_slot_format(&st)
+    $st2 := ota_default_slot_state(&v_ok)
+    if !ota_slot_parse(&txt, $&st2) { << false }
+    if st2.active_slot != OTA_SLOT_B || st2.pending_slot != OTA_SLOT_A || st2.pending_version != v_newer || st2.state != OTA_STATE_PENDING {
+        << false
+    }
+    if !ota_slot_rollback($&st2) { << false }
+    if st2.active_slot != OTA_SLOT_B || st2.active_version != v_same || st2.state != OTA_STATE_ROLLED_BACK {
+        << false
+    }
+    << true
+}

@@ -7,6 +7,7 @@
 
 const PKGD_CRL_PATH = "/data/apps/org.xulang.pkgd/crl.txt"
 const PKGD_VER_LEDGER_PATH = "/data/apps/org.xulang.pkgd/versions.txt"
+const PKGD_OTA_SLOT_PATH = "/data/apps/org.xulang.pkgd/ota_slot.txt"
 
 static $g_pkg_bin_buf [262144]u8
 static $g_pkg_pq_buf [4096]u8
@@ -574,6 +575,80 @@ fn pkgd_handle_remove(desc_name &string, installed_cnt $&int) u8 {
     << pkg.PKG_STATUS_OK
 }
 
+// ===== A/B OTA Staging, Commit & Rollback =====
+
+fn pkgd_ota_load() pkg.OtaSlotState {
+    def_v := "0.82.0"
+    $st := pkg.ota_default_slot_state(&def_v)
+    p := PKGD_OTA_SLOT_PATH
+    doc := pkg.rt_vnode_read_text(&p)
+    if doc.len > 0 {
+        if !pkg.ota_slot_parse(&doc, $&st) {
+            st.active_slot = pkg.OTA_SLOT_A
+            st.pending_slot = pkg.OTA_SLOT_A
+            st.state = pkg.OTA_STATE_VERIFIED
+            st.active_version = def_v + ""
+            st.pending_version = ""
+            st.boot_attempts = 0
+            st.max_attempts = 3
+        }
+    }
+    << st
+}
+
+fn pkgd_ota_save(st &pkg.OtaSlotState) bool {
+    p := PKGD_OTA_SLOT_PATH
+    body := pkg.ota_slot_format(st)
+    if !pkg.rt_vnode_write_text(&p, &body) { << false }
+    _ := pkg.rt_vfs_sync()
+    << true
+}
+
+fn pkgd_handle_ota_stage(desc_name &string, out_slot $&u64, out_state $&u64) u8 {
+    *out_slot = u64(0)
+    *out_state = u64(0)
+    if desc_name.len <= 0 || pkg_has_dotdot(desc_name) { << pkg.PKG_STATUS_ERR }
+    mpath := "/tmp/" + *desc_name
+    doc := pkg.rt_vnode_read_text(&mpath)
+    if doc.len <= 0 { << pkg.PKG_STATUS_ERR }
+    $m := pkg.ota_empty_manifest()
+    if !pkg.ota_parse_manifest(&doc, $&m) { << pkg.PKG_STATUS_ERR }
+    if !pkg.ota_verify_manifest_sig(&m) { << pkg.PKG_STATUS_BAD_SIG }
+    $st := pkgd_ota_load()
+    if !pkg.ota_check_anti_rollback(&st.active_version, &m) { << pkg.PKG_STATUS_ROLLBACK }
+    if !pkg.ota_slot_stage($&st, &m.version) { << pkg.PKG_STATUS_ERR }
+    if !pkgd_ota_save(&st) { << pkg.PKG_STATUS_DENIED }
+    *out_slot = u64(st.pending_slot)
+    *out_state = u64(st.state)
+    << pkg.PKG_STATUS_OK
+}
+
+fn pkgd_handle_ota_commit(out_slot $&u64, out_state $&u64) u8 {
+    $st := pkgd_ota_load()
+    if !pkg.ota_slot_commit($&st) { << pkg.PKG_STATUS_ERR }
+    if !pkgd_ota_save(&st) { << pkg.PKG_STATUS_DENIED }
+    *out_slot = u64(st.active_slot)
+    *out_state = u64(st.state)
+    << pkg.PKG_STATUS_OK
+}
+
+fn pkgd_handle_ota_rollback(out_slot $&u64, out_state $&u64) u8 {
+    $st := pkgd_ota_load()
+    if !pkg.ota_slot_rollback($&st) { << pkg.PKG_STATUS_ERR }
+    if !pkgd_ota_save(&st) { << pkg.PKG_STATUS_DENIED }
+    *out_slot = u64(st.active_slot)
+    *out_state = u64(st.state)
+    << pkg.PKG_STATUS_OK
+}
+
+fn pkgd_handle_ota_status(out_arg0 $&u64, out_arg1 $&u64, out_ver $&string) u8 {
+    st := pkgd_ota_load()
+    *out_arg0 = (u64(st.active_slot) & u64(0xFF)) | ((u64(st.pending_slot) & u64(0xFF)) << u64(8)) | ((u64(st.state) & u64(0xFF)) << u64(16))
+    *out_arg1 = (u64(st.boot_attempts) & u64(0xFFFF)) | ((u64(st.max_attempts) & u64(0xFFFF)) << u64(16))
+    *out_ver = st.active_version + ""
+    << pkg.PKG_STATUS_OK
+}
+
 fn pkgd_serve_loop() int {
     svc_name := pkg.PKG_SVC_NAME
     $dh := sysd.daemon_empty()
@@ -665,6 +740,33 @@ fn pkgd_serve_loop() int {
                                 rep.status = pkg.PKG_STATUS_OK
                                 rep.arg0 = u64(pkg.PKG_ACTIVE_ROOTS)
                                 rep.arg1 = u64(pkgd_crl_count())
+                            } else if req.op == pkg.PKG_OP_OTA_STAGE {
+                                dname := pkg.pkg_msg_get_name(&req)
+                                $oslot := u64(0)
+                                $ostate := u64(0)
+                                rep.status = pkgd_handle_ota_stage(&dname, $&oslot, $&ostate)
+                                rep.arg0 = oslot
+                                rep.arg1 = ostate
+                            } else if req.op == pkg.PKG_OP_OTA_COMMIT {
+                                $oslot := u64(0)
+                                $ostate := u64(0)
+                                rep.status = pkgd_handle_ota_commit($&oslot, $&ostate)
+                                rep.arg0 = oslot
+                                rep.arg1 = ostate
+                            } else if req.op == pkg.PKG_OP_OTA_ROLLBACK {
+                                $oslot := u64(0)
+                                $ostate := u64(0)
+                                rep.status = pkgd_handle_ota_rollback($&oslot, $&ostate)
+                                rep.arg0 = oslot
+                                rep.arg1 = ostate
+                            } else if req.op == pkg.PKG_OP_OTA_STATUS {
+                                $oa0 := u64(0)
+                                $oa1 := u64(0)
+                                $over := ""
+                                rep.status = pkgd_handle_ota_status($&oa0, $&oa1, $&over)
+                                rep.arg0 = oa0
+                                rep.arg1 = oa1
+                                pkg.pkg_msg_set_name($&rep, &over)
                             } else if req.op == pkg.PKG_OP_SHUTDOWN {
                                 rep.status = pkg.PKG_STATUS_OK
                                 running = false
@@ -774,6 +876,9 @@ fn pkgd_smoke_check() int {
     // 4. Crash telemetry syscall readable with xuos.sys.crash cap
     crash_ok := pkg.rt_crash_count() >= i64(0)
 
+    // 5. A/B OTA manifest validation, anti-rollback & slot state machine
+    ota_ok := pkg.ota_self_test()
+
     $s_sha := "fail"
     if sha_ok { s_sha = "ok" }
     $s_sig := "fail"
@@ -792,9 +897,11 @@ fn pkgd_smoke_check() int {
     if crash_ok { s_cr = "ok" }
     $s_arb := "fail"
     if anti_rb_ok { s_arb = "ok" }
-    println("[PKGD] id=org.xulang.pkgd sha256=" + s_sha + " sig=" + s_sig + " ed25519=" + s_ed + " mldsa65=" + s_pq + " key_rot=" + s_kr + " app_aead=" + s_ae + " vfs_cap=" + s_vfs + " crash_cap=" + s_cr + " anti_rollback=" + s_arb)
+    $s_ota := "fail"
+    if ota_ok { s_ota = "ok" }
+    println("[PKGD] id=org.xulang.pkgd sha256=" + s_sha + " sig=" + s_sig + " ed25519=" + s_ed + " mldsa65=" + s_pq + " key_rot=" + s_kr + " app_aead=" + s_ae + " vfs_cap=" + s_vfs + " crash_cap=" + s_cr + " anti_rollback=" + s_arb + " ota=" + s_ota)
 
-    if !sha_ok || !sig_ok || !key_rot_ok || !aead_ok || !vfs_cap_ok || !crash_ok || !anti_rb_ok {
+    if !sha_ok || !sig_ok || !key_rot_ok || !aead_ok || !vfs_cap_ok || !crash_ok || !anti_rb_ok || !ota_ok {
         << 1
     }
     << 0
