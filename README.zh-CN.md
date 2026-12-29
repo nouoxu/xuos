@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xulang-org/xuos/releases"><img src="https://img.shields.io/github/v/release/xulang-org/xuos?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/xu-language/xuos/releases"><img src="https://img.shields.io/github/v/release/xu-language/xuos?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://os.xulang.org"><img src="https://img.shields.io/badge/Homepage-os.xulang.org-rose" alt="Homepage"></a>
-  <a href="https://github.com/xulang-org/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.3%2B-amber" alt="Xu v0.21.3+"></a>
+  <a href="https://github.com/xu-language/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.3%2B-amber" alt="Xu v0.21.3+"></a>
   <a href="#支持架构与运行形态"><img src="https://img.shields.io/badge/Targets-x86__64%20%C2%B7%20AArch64%20%C2%B7%20RV64%20%C2%B7%20ESP32--P4%20%C2%B7%20RV32%20%C2%B7%20Cortex--M4-6366f1" alt="Targets"></a>
 </p>
 
@@ -111,7 +111,7 @@ make qemu                    # 无头 UART 命令行 Shell
 
 ### 预构建可启动 ISO 与 QEMU 镜像
 
-每次标签发布均由 GitHub Actions CI 自动构建并验证可启动光盘镜像（`xuos-<tag>-x86_64.iso` 支持 BIOS + UEFI，`xuos-<tag>-arm64.iso` 支持 AArch64 UEFI — 可直接挂载到 UTM Apple Silicon、VMware Fusion ARM、Parallels、Proxmox ARM64 或 QEMU 启动）以及各架构 QEMU 镜像包（`xuos-<tag>-{x86_64,arm64,embedded}-qemu.tar.gz` 与 `SHA256SUMS`），可直接在 [GitHub Releases](https://github.com/xulang-org/xuos/releases) 下载运行：
+每次标签发布均由 GitHub Actions CI 自动构建并验证可启动光盘镜像（`xuos-<tag>-x86_64.iso` 支持 BIOS + UEFI，`xuos-<tag>-arm64.iso` 支持 AArch64 UEFI — 可直接挂载到 UTM Apple Silicon、VMware Fusion ARM、Parallels、Proxmox ARM64 或 QEMU 启动）以及各架构 QEMU 镜像包（`xuos-<tag>-{x86_64,arm64,embedded}-qemu.tar.gz` 与 `SHA256SUMS`），可直接在 [GitHub Releases](https://github.com/xu-language/xuos/releases) 下载运行：
 
 ```bash
 # x86_64 通用可启动光盘镜像（支持 BIOS 与 UEFI，GRUB 提供图形桌面与串口控制台入口）

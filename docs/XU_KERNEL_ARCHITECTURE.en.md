@@ -149,7 +149,7 @@ xuos/
 
 ### Phase 5: `xu` Compiler & Runtime Support for `--target=xuos-x64`
 - **Goal**: Make XUOS a first-class native target of the Xu language.
-- **Deliverables** (coordinated with `xulang-org/xu`):
+- **Deliverables** (coordinated with `xu-language/xu`):
   1. Add `--target=xuos-x64` in compiler `driver` / `codegen` (emitting static PIE executables tagged with the XUOS native ABI);
   2. Add `os_xuos.xu` in `xu/src/runtime/core/`, wiring Xu runtime memory allocation, file/net I/O, clocks, and `xu`/`chan` scheduling directly to `xkernel/syscall.xu`;
   3. Switch `userprog/desktop` (XUOS Studio) and `userprog/browser` (XuBrowser) to native `--target=xuos-x64` builds, leaving Linux / macOS / Windows strictly as compatibility bridges for foreign binaries.

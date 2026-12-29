@@ -239,9 +239,9 @@ A `magic == XEX_MAGIC` branch in `user.xu`'s `prepare_user_binary_argv` dispatch
 
 ## 5. Xu Compiler Integration (`--target=xuos-x64` / `--target=xuos-arm64`)
 
-To emit native `.xex` executables directly from `xu build --target=xuos-x64` and `xu build --target=xuos-arm64`, the `xulang-org/xu` repository integrates at 5 hook points:
+To emit native `.xex` executables directly from `xu build --target=xuos-x64` and `xu build --target=xuos-arm64`, the `xu-language/xu` repository integrates at 5 hook points:
 
-| Layer | `xulang-org/xu` Target File | Concrete Changes |
+| Layer | `xu-language/xu` Target File | Concrete Changes |
 | :--- | :--- | :--- |
 | **1. Target Definition** | `src/xu/target/target.xu` | Add `pub const OS_XUOS = 6`; extend `TARGET_OS_NAMES` (`"xuos"`) and `TARGET_NAMES` (`60 = "xuos-arm64"`, `61 = "xuos-x64"`); parse `xuos-x64` / `xuos-amd64` / `xuos` -> `61` and `xuos-arm64` / `xuos-aarch64` -> `60` in `parse_target`; default page size `4096`, x64 chip `CHIP_X86_64_GENERIC` (or `V3`), ARM64 chip `CHIP_ARM_A76`. |
 | **2. `.xex` Binary Emitter** | `src/xu/obj/xex.xu` (new) | Analogous to `elf.xu` / `macho.xu` / `pe.xu`, implement `xex_write_executable(code, data, reloc_rvas, caps, xex_arch, entry_off, flags)` to emit `XexHeader (128 B)`, `XexSegment[]` (`.text` RX, `.rodata` R, `.data` RW), `XexCapRequest[]`, `XexReloc[]`, and 4 KiB per-page SHA-256 hashes with strictly 4 KiB page-aligned payloads. |

@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xulang-org/xuos/releases"><img src="https://img.shields.io/github/v/release/xulang-org/xuos?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/xu-language/xuos/releases"><img src="https://img.shields.io/github/v/release/xu-language/xuos?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://os.xulang.org"><img src="https://img.shields.io/badge/Homepage-os.xulang.org-rose" alt="Homepage"></a>
-  <a href="https://github.com/xulang-org/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.3%2B-amber" alt="Xu v0.21.3+"></a>
+  <a href="https://github.com/xu-language/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.3%2B-amber" alt="Xu v0.21.3+"></a>
   <a href="#supported-targets--profiles"><img src="https://img.shields.io/badge/Targets-x86__64%20%C2%B7%20AArch64%20%C2%B7%20RV64%20%C2%B7%20ESP32--P4%20%C2%B7%20RV32%20%C2%B7%20Cortex--M4-6366f1" alt="Targets"></a>
 </p>
 
@@ -111,7 +111,7 @@ make qemu                    # Headless UART shell
 
 ### Prebuilt Bootable ISOs & QEMU Images
 
-Every tagged release publishes verified bootable live ISOs (`xuos-<tag>-x86_64.iso` for BIOS + UEFI x86_64 VMs, and `xuos-<tag>-arm64.iso` for UEFI AArch64 VMs — UTM on Apple Silicon, VMware Fusion ARM, Parallels, Proxmox ARM64, and QEMU) along with QEMU image bundles (`xuos-<tag>-{x86_64,arm64,embedded}-qemu.tar.gz` + `SHA256SUMS`) on [GitHub Releases](https://github.com/xulang-org/xuos/releases):
+Every tagged release publishes verified bootable live ISOs (`xuos-<tag>-x86_64.iso` for BIOS + UEFI x86_64 VMs, and `xuos-<tag>-arm64.iso` for UEFI AArch64 VMs — UTM on Apple Silicon, VMware Fusion ARM, Parallels, Proxmox ARM64, and QEMU) along with QEMU image bundles (`xuos-<tag>-{x86_64,arm64,embedded}-qemu.tar.gz` + `SHA256SUMS`) on [GitHub Releases](https://github.com/xu-language/xuos/releases):
 
 ```bash
 # x86_64 Bootable Live ISO (BIOS + UEFI, Desktop GUI & Serial Console GRUB menu)

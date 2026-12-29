@@ -11,7 +11,7 @@ on:
         required: false
         type: string
       xu_version:
-        description: "Xu toolchain release version to download from xulang-org/xu"
+        description: "Xu toolchain release version to download from xu-language/xu"
         required: false
         default: "0.21.3"
         type: string
@@ -68,7 +68,7 @@ jobs:
         run: |
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
-          BASE_URL="https://github.com/xulang-org/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           mkdir -p "$DL_DIR" "$SDK_DIR"
@@ -176,7 +176,7 @@ jobs:
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
           ARM64_ARCHIVE="xu-v${XU_VER}-linux-arm64.tar.gz"
-          BASE_URL="https://github.com/xulang-org/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           SDK_ARM64_DIR="${RUNNER_TEMP}/xu-sdk-arm64"
@@ -284,7 +284,7 @@ jobs:
         run: |
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
-          BASE_URL="https://github.com/xulang-org/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           mkdir -p "$DL_DIR" "$SDK_DIR"
@@ -339,7 +339,7 @@ jobs:
         run: |
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
-          BASE_URL="https://github.com/xulang-org/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           mkdir -p "$DL_DIR" "$SDK_DIR"
