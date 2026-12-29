@@ -1,0 +1,2374 @@
+@xuos/xkernel
+$freestanding
+
+#core/mem
+
+// Generic Hierarchical FAT32 Filesystem Engine (split from xkernel/block_fs.xu).
+
+// ===== Generic Hierarchical FAT32 Filesystem Engine =====
+
+fn fat32_is_pow2_spc(v u8) bool {
+    << v == u8(1) || v == u8(2) || v == u8(4) || v == u8(8) ||
+       v == u8(16) || v == u8(32) || v == u8(64) || v == u8(128)
+}
+
+fn fat32_spc_shift(spc u8) u64 {
+    $sh := u64(0)
+    $v := int(spc)
+    while v > 1 {
+        sh += u64(1)
+        v = v >> 1
+    }
+    << sh
+}
+
+fn fat32_scan_free_clusters(vol *raw Fat32Volume) {
+    unsafe {
+        if (*vol).mounted == u8(0) || (*vol).total_clusters == u32(0) {
+            <<
+        }
+        max_clus := u32(2) + (*vol).total_clusters
+        slot := int((*vol).ops_slot)
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        if (*vol).fat_size_secs > u32(512) && (*vol).fsinfo_sec > u16(0) && (*vol).fsinfo_sec < (*vol).reserved_secs {
+            if bfs_read_sec(slot, (*vol).part_start_lba + u64((*vol).fsinfo_sec), sp) &&
+               bfs_u32_le(sp, 0) == u32(0x41615252) && bfs_u32_le(sp, 484) == u32(0x61417272) {
+                fc := bfs_u32_le(sp, 488)
+                nh := bfs_u32_le(sp, 492)
+                if fc <= (*vol).total_clusters {
+                    (*vol).free_clusters = fc
+                    if nh >= u32(2) && nh < max_clus {
+                        (*vol).alloc_hint = nh
+                    }
+                    <<
+                }
+            }
+        }
+        $scan_secs := (*vol).fat_size_secs
+        if scan_secs > u32(512) { scan_secs = u32(512) }
+        $free_cnt := u32(0)
+        $first_free := u32(0)
+        $s := u32(0)
+        while s < scan_secs {
+            base_c := s * u32(128)
+            if base_c >= max_clus { <- }
+            if !bfs_read_sec(slot, (*vol).fat_start_lba + u64(s), sp) { <- }
+            $i := u32(0)
+            while i < u32(128) {
+                cid := base_c + i
+                if cid >= max_clus { <- }
+                if cid >= u32(2) {
+                    ent := bfs_u32_le(sp, int(i) * 4) & u32(0x0FFFFFFF)
+                    if ent == u32(0) {
+                        free_cnt += u32(1)
+                        if first_free == u32(0) { first_free = cid }
+                    }
+                }
+                i += u32(1)
+            }
+            s += u32(1)
+        }
+        (*vol).free_clusters = free_cnt
+        if first_free >= u32(2) {
+            (*vol).alloc_hint = first_free
+        } else {
+            (*vol).alloc_hint = u32(2)
+        }
+    }
+}
+
+pub fn fat32_mount_partition_slot(slot int, ops BlkDevOps, part_start u64, part_last u64, has_gpt u8, out_vol *raw Fat32Volume) bool {
+    if (out_vol as usize) == usize(0) {
+        << false
+    }
+    if slot == BLKFS_SLOT_FAT32 || slot == BLKFS_SLOT_EXT2 || slot == BLKFS_SLOT_TEST_F32 {
+        _ := blkfs_bcache_ensure_init()
+    }
+    blkfs_register_dev(slot, ops)
+    tot_secs := bfs_slot_total_sectors(slot)
+    if bfs_slot_sector_bytes(slot) != u32(512) || tot_secs < u64(32) ||
+       part_start >= tot_secs || part_last < part_start || part_last >= tot_secs {
+        << false
+    }
+    unsafe {
+        (*out_vol).mounted = u8(0)
+        $bpb := [512]u8{}
+        bp := ($&bpb[0]) as *raw u8
+        if !bfs_read_sec(slot, part_start, bp) {
+            << false
+        }
+        bps := bfs_u16_le(bp, 11)
+        spc := bfs_u8(bp, 13)
+        rsvd := bfs_u16_le(bp, 14)
+        nfats := bfs_u8(bp, 16)
+        root_ent_16 := bfs_u16_le(bp, 17)
+        tot_sec16 := bfs_u16_le(bp, 19)
+        fatsz16 := bfs_u16_le(bp, 22)
+        tot_sec32 := bfs_u32_le(bp, 32)
+        fatsz32 := bfs_u32_le(bp, 36)
+        root_clus := bfs_u32_le(bp, 44)
+        fsinfo := bfs_u16_le(bp, 48)
+        if bfs_u16_le(bp, 510) != BLKFS_MBR_SIG ||
+           bps != u16(512) || !fat32_is_pow2_spc(spc) ||
+           rsvd == u16(0) || nfats == u8(0) ||
+           root_ent_16 != u16(0) || fatsz16 != u16(0) ||
+           fatsz32 == u32(0) || root_clus < u32(2) {
+            << false
+        }
+        if u64(fatsz32) > u64(0x1000000) {
+            << false
+        }
+        fat_start := part_start + u64(rsvd)
+        meta_secs := u64(rsvd) + u64(nfats) * u64(fatsz32)
+        if part_start > part_last || meta_secs > (part_last - part_start) {
+            << false
+        }
+        data_start := part_start + meta_secs
+        $part_secs := part_last - part_start + u64(1)
+        $bpb_secs := u64(tot_sec32)
+        if tot_sec16 != u16(0) { bpb_secs = u64(tot_sec16) }
+        if bpb_secs > meta_secs && bpb_secs < part_secs {
+            part_secs = bpb_secs
+        }
+        data_secs := part_secs - meta_secs
+        spc_sh := fat32_spc_shift(spc)
+        $tot_clus := u32(data_secs >> spc_sh)
+        max_fat_clus_u64 := u64(fatsz32) * u64(128)
+        if max_fat_clus_u64 <= u64(2) {
+            << false
+        }
+        $max_fat_clus := u32(0x0FFFFFF6)
+        if max_fat_clus_u64 - u64(2) < u64(max_fat_clus) {
+            max_fat_clus = u32(max_fat_clus_u64 - u64(2))
+        }
+        if tot_clus > max_fat_clus {
+            tot_clus = max_fat_clus
+        }
+        if tot_clus == u32(0) {
+            << false
+        }
+        *out_vol = Fat32Volume{
+            mounted: u8(1),
+            has_gpt: has_gpt,
+            num_fats: nfats,
+            sec_per_clus: spc,
+            bytes_per_sec: bps,
+            reserved_secs: rsvd,
+            fsinfo_sec: fsinfo,
+            pad0: u16(0),
+            ops_slot: u32(slot & 3),
+            fat_size_secs: fatsz32,
+            root_cluster: root_clus,
+            total_clusters: tot_clus,
+            free_clusters: u32(0),
+            alloc_hint: u32(2),
+            part_start_lba: part_start,
+            part_last_lba: part_last,
+            fat_start_lba: fat_start,
+            data_start_lba: data_start
+        }
+        fat32_scan_free_clusters(out_vol)
+        << true
+    }
+}
+
+pub fn fat32_mount_slot(slot int, ops BlkDevOps, out_vol *raw Fat32Volume) bool {
+    if (out_vol as usize) == usize(0) {
+        << false
+    }
+    blkfs_register_dev(slot, ops)
+    tot_secs := bfs_slot_total_sectors(slot)
+    if bfs_slot_sector_bytes(slot) != u32(512) || tot_secs < u64(32) {
+        << false
+    }
+    $gpt := GptPartInfo{
+        valid: u8(0), basic_data_guid: u8(0), pad0: u16(0), entry_count: u32(0),
+        first_lba: u64(0), last_lba: u64(0), hdr_crc32: u32(0), entries_crc32: u32(0)
+    }
+    $part_start := u64(0)
+    $part_last := tot_secs - u64(1)
+    $has_gpt := u8(0)
+    unsafe {
+        if gpt_parse_slot_first_partition(slot, ($&gpt) as *raw GptPartInfo) {
+            part_start = gpt.first_lba
+            part_last = gpt.last_lba
+            has_gpt = u8(1)
+        }
+    }
+    << fat32_mount_partition_slot(slot, ops, part_start, part_last, has_gpt, out_vol)
+}
+
+pub fn fat32_format_partition(slot int, ops BlkDevOps, part_start_lba u64, part_sectors u64, label *raw u8, label_len int) bool {
+    if ops.sector_bytes != u32(512) || part_sectors < u64(66600) || part_sectors > u64(0xFFFFFFFF) ||
+       part_start_lba + part_sectors > ops.total_sectors {
+        << false
+    }
+    blkfs_register_dev(slot, ops)
+    s := slot & 3
+    $spc := u8(1)
+    if part_sectors >= u64(532480) {
+        spc = u8(8)
+    }
+    rsvd := u64(32)
+    nfats := u64(2)
+    spc_u := u64(spc)
+    if spc_u == u64(0) {
+        << false
+    }
+    fat_secs := (((part_sectors - rsvd) / spc_u + u64(2)) + u64(127)) / u64(128)
+    meta_secs := rsvd + nfats * fat_secs
+    if meta_secs >= part_sectors {
+        << false
+    }
+    data_clus := (part_sectors - meta_secs) / spc_u
+    if data_clus < u64(65525) || fat_secs * u64(128) < data_clus + u64(2) {
+        << false
+    }
+
+    unsafe {
+        // Zero reserved area + both FATs + root directory cluster 2 in 4 KiB chunks
+        $zbuf := [4096]u8{}
+        zp := ($&zbuf[0]) as *raw u8
+        mem.memset(zp, u8(0), 4096)
+        zero_total := meta_secs + spc_u
+        $done := u64(0)
+        while done < zero_total {
+            $batch := int(zero_total - done)
+            if batch > 8 { batch = 8 }
+            if !bfs_raw_write_secs(s, part_start_lba + done, batch, zp) {
+                << false
+            }
+            done += u64(batch)
+        }
+
+        // Build 11-byte FAT volume label
+        $lbl11 := [11]u8{}
+        $li := 0
+        while li < 11 {
+            $ch := u8(32)
+            if (label as usize) != usize(0) && li < label_len {
+                raw_c := *(((label as usize) + usize(li)) as *raw u8)
+                if raw_c >= u8(97) && raw_c <= u8(122) {
+                    ch = raw_c - u8(32)
+                } else if raw_c >= u8(32) && raw_c < u8(127) {
+                    ch = raw_c
+                }
+            } else if (label as usize) == usize(0) && li < 8 {
+                if li == 0 { ch = u8(88) }
+                else if li == 1 || li == 3 { ch = u8(85) }
+                else if li == 2 { ch = u8(79) }
+                else if li == 4 { ch = u8(95) }
+                else if li == 5 { ch = u8(69) }
+                else if li == 6 { ch = u8(70) }
+                else { ch = u8(73) }
+            }
+            lbl11[li] = ch
+            li += 1
+        }
+
+        // Build VBR (sector 0 & backup sector 6)
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        mem.memset(sp, u8(0), 512)
+        *(((sp as usize) + usize(0)) as *raw u8) = u8(0xEB)
+        *(((sp as usize) + usize(1)) as *raw u8) = u8(0x58)
+        *(((sp as usize) + usize(2)) as *raw u8) = u8(0x90)
+        oem := "MSDOS5.0"
+        bfs_write_lit(sp, 3, &oem)
+        bfs_put_u16_le(sp, 11, u16(512))
+        *(((sp as usize) + usize(13)) as *raw u8) = spc
+        bfs_put_u16_le(sp, 14, u16(32))
+        *(((sp as usize) + usize(16)) as *raw u8) = u8(2)
+        *(((sp as usize) + usize(21)) as *raw u8) = u8(0xF8)
+        bfs_put_u16_le(sp, 24, u16(32))
+        bfs_put_u16_le(sp, 26, u16(64))
+        bfs_put_u32_le(sp, 28, u32(part_start_lba & u64(0xFFFFFFFF)))
+        bfs_put_u32_le(sp, 32, u32(part_sectors & u64(0xFFFFFFFF)))
+        bfs_put_u32_le(sp, 36, u32(fat_secs & u64(0xFFFFFFFF)))
+        bfs_put_u32_le(sp, 44, u32(2))
+        bfs_put_u16_le(sp, 48, u16(1))
+        bfs_put_u16_le(sp, 50, u16(6))
+        *(((sp as usize) + usize(64)) as *raw u8) = u8(0x80)
+        *(((sp as usize) + usize(66)) as *raw u8) = u8(0x29)
+        bfs_put_u32_le(sp, 67, u32(0x58554553))
+        mem.memcpy(((sp as usize) + usize(71)) as *raw u8, ($&lbl11[0]) as *raw u8, 11)
+        fstype := "FAT32   "
+        bfs_write_lit(sp, 82, &fstype)
+        bfs_put_u16_le(sp, 510, BLKFS_MBR_SIG)
+        if !bfs_raw_write_secs(s, part_start_lba, 1, sp) { << false }
+        if !bfs_raw_write_secs(s, part_start_lba + u64(6), 1, sp) { << false }
+
+        // Build FSInfo (sector 1 & backup sector 7)
+        mem.memset(sp, u8(0), 512)
+        bfs_put_u32_le(sp, 0, u32(0x41615252))
+        bfs_put_u32_le(sp, 484, u32(0x61417272))
+        bfs_put_u32_le(sp, 488, u32(data_clus - u64(1)))
+        bfs_put_u32_le(sp, 492, u32(3))
+        bfs_put_u16_le(sp, 510, BLKFS_MBR_SIG)
+        if !bfs_raw_write_secs(s, part_start_lba + u64(1), 1, sp) { << false }
+        if !bfs_raw_write_secs(s, part_start_lba + u64(7), 1, sp) { << false }
+
+        // Write FAT1 & FAT2 initial clusters [0]=0x0FFFFFF8, [1]=0x0FFFFFFF, [2]=0x0FFFFFFF
+        mem.memset(sp, u8(0), 512)
+        bfs_put_u32_le(sp, 0, u32(0x0FFFFFF8))
+        bfs_put_u32_le(sp, 4, u32(0x0FFFFFFF))
+        bfs_put_u32_le(sp, 8, u32(0x0FFFFFFF))
+        if !bfs_raw_write_secs(s, part_start_lba + rsvd, 1, sp) { << false }
+        if !bfs_raw_write_secs(s, part_start_lba + rsvd + fat_secs, 1, sp) { << false }
+
+        // Write Root Directory Volume Label entry at cluster 2
+        mem.memset(sp, u8(0), 512)
+        mem.memcpy(sp, ($&lbl11[0]) as *raw u8, 11)
+        *(((sp as usize) + usize(11)) as *raw u8) = u8(0x08)
+        if !bfs_raw_write_secs(s, part_start_lba + meta_secs, 1, sp) { << false }
+
+        blkfs_cache_invalidate_slot(s)
+        << true
+    }
+}
+
+fn fat32_cluster_to_lba(vol &Fat32Volume, cluster u32) u64 {
+    << vol.data_start_lba + u64(cluster - u32(2)) * u64(vol.sec_per_clus)
+}
+
+pub fn fat32_next_cluster(vol &Fat32Volume, cluster u32) u32 {
+    if vol.mounted == u8(0) || cluster < u32(2) {
+        << BLKFS_FAT32_EOC
+    }
+    fat_byte_off := u64(cluster) * u64(4)
+    fat_sec_off := fat_byte_off >> u64(9)
+    if fat_sec_off >= u64(vol.fat_size_secs) {
+        << BLKFS_FAT32_EOC
+    }
+    in_sec := int(fat_byte_off & u64(511))
+    $sec := [512]u8{}
+    unsafe {
+        sp := ($&sec[0]) as *raw u8
+        if !bfs_read_sec(int(vol.ops_slot), vol.fat_start_lba + fat_sec_off, sp) {
+            << BLKFS_FAT32_EOC
+        }
+        << bfs_u32_le(sp, in_sec) & u32(0x0FFFFFFF)
+    }
+}
+
+pub fn fat32_count_chain_clusters(vol &Fat32Volume, first_cluster u32, max_walk int) int {
+    if vol.mounted == u8(0) || first_cluster < u32(2) {
+        << 0
+    }
+    $cur := first_cluster
+    $cnt := 0
+    while cur >= u32(2) && cur < BLKFS_FAT32_EOC && cnt < max_walk {
+        cnt += 1
+        cur = fat32_next_cluster(vol, cur)
+    }
+    << cnt
+}
+
+fn bfs_to_lower_ascii(ch u8) u8 {
+    if ch >= u8(65) && ch <= u8(90) {
+        << ch + u8(32)
+    }
+    << ch
+}
+
+fn fat32_format_83_name(de *raw u8, out_name *raw u8) int {
+    $pos := 0
+    unsafe {
+        nt_res := bfs_u8(de, 12)
+        low_base := (nt_res & u8(0x08)) != u8(0)
+        low_ext := (nt_res & u8(0x10)) != u8(0)
+        $base_end := 8
+        while base_end > 0 && bfs_u8(de, base_end - 1) == u8(32) {
+            base_end -= 1
+        }
+        $i := 0
+        while i < base_end {
+            $ch := bfs_u8(de, i)
+            if low_base { ch = bfs_to_lower_ascii(ch) }
+            *(((out_name as usize) + usize(pos)) as *raw u8) = ch
+            pos += 1
+            i += 1
+        }
+        $ext_end := 3
+        while ext_end > 0 && bfs_u8(de, 8 + ext_end - 1) == u8(32) {
+            ext_end -= 1
+        }
+        if ext_end > 0 {
+            *(((out_name as usize) + usize(pos)) as *raw u8) = u8(46)
+            pos += 1
+            $j := 0
+            while j < ext_end {
+                $ech := bfs_u8(de, 8 + j)
+                if low_ext { ech = bfs_to_lower_ascii(ech) }
+                *(((out_name as usize) + usize(pos)) as *raw u8) = ech
+                pos += 1
+                j += 1
+            }
+        }
+        *(((out_name as usize) + usize(pos)) as *raw u8) = u8(0)
+    }
+    << pos
+}
+
+fn fat32_lfn_checksum(short11 *raw u8) u8 {
+    $sum := u8(0)
+    $i := 0
+    while i < 11 {
+        c := bfs_u8(short11, i)
+        rot := u8(((int(sum) & 1) << 7) | (int(sum) >> 1))
+        sum = u8((int(rot) + int(c)) & 255)
+        i += 1
+    }
+    << sum
+}
+
+fn fat32_lfn_char_off(idx int) int {
+    if idx < 5 { << 1 + idx * 2 }
+    if idx < 11 { << 14 + (idx - 5) * 2 }
+    << 28 + (idx - 11) * 2
+}
+
+@repr("C")
+struct Fat32LfnAcc {
+    valid u8
+    chk u8
+    expect u8
+    cnt u8
+    len u8
+    pad0 u8
+    pad1 u16
+    lbas [6]u64
+    offs [6]u16
+    pad2 u32
+    buf [64]u8
+}
+
+fn fat32_lfn_reset(acc *raw Fat32LfnAcc) {
+    unsafe {
+        (*acc).valid = u8(0)
+        (*acc).chk = u8(0)
+        (*acc).expect = u8(0)
+        (*acc).cnt = u8(0)
+        (*acc).len = u8(0)
+    }
+}
+
+fn fat32_lfn_feed(acc *raw Fat32LfnAcc, sp *raw u8, off int, slba u64) {
+    unsafe {
+        ord := bfs_u8(sp, off)
+        if ord == u8(0) || ord == u8(0xE5) || bfs_u8(sp, off + 12) != u8(0) || bfs_u16_le(sp, off + 26) != u16(0) {
+            fat32_lfn_reset(acc)
+            <<
+        }
+        seq := int(ord & u8(0x1F))
+        is_last := (ord & u8(0x40)) != u8(0)
+        echk := bfs_u8(sp, off + 13)
+        if seq < 1 || seq > 5 {
+            fat32_lfn_reset(acc)
+            <<
+        }
+        $next := *acc
+        if is_last {
+            next.buf = [64]u8{}
+            next.lbas = [6]u64{}
+            next.offs = [6]u16{}
+            next.valid = u8(1)
+            next.chk = echk
+            next.expect = u8(seq - 1)
+            next.cnt = u8(1)
+            next.len = u8(0)
+            next.lbas[0] = slba
+            next.offs[0] = u16(off)
+        } else {
+            if next.valid == u8(0) || int(next.expect) != seq || next.chk != echk || int(next.cnt) >= 6 {
+                fat32_lfn_reset(acc)
+                <<
+            }
+            ci := int(next.cnt)
+            next.lbas[ci] = slba
+            next.offs[ci] = u16(off)
+            next.cnt = u8(ci + 1)
+            next.expect = u8(seq - 1)
+        }
+        base_pos := (seq - 1) * 13
+        $k := 0
+        while k < 13 {
+            cp := bfs_u16_le(sp, off + fat32_lfn_char_off(k))
+            if cp == u16(0) || cp == u16(0xFFFF) {
+                <-
+            }
+            dst_pos := base_pos + k
+            if dst_pos < 63 {
+                $b := u8(95)
+                if cp < u16(128) { b = u8(cp & u16(0x7F)) }
+                next.buf[dst_pos] = b
+                if dst_pos + 1 > int(next.len) {
+                    next.len = u8(dst_pos + 1)
+                }
+            }
+            k += 1
+        }
+        *acc = next
+    }
+}
+
+fn fat32_entry_extract_name(acc &Fat32LfnAcc, de *raw u8, out_name *raw u8) int {
+    unsafe {
+        if acc.valid != u8(0) && acc.expect == u8(0) && acc.len > u8(0) && acc.chk == fat32_lfn_checksum(de) {
+            n := int(acc.len)
+            $i := 0
+            while i < n {
+                *(((out_name as usize) + usize(i)) as *raw u8) = acc.buf[i]
+                i += 1
+            }
+            *(((out_name as usize) + usize(n)) as *raw u8) = u8(0)
+            << n
+        }
+    }
+    << fat32_format_83_name(de, out_name)
+}
+
+fn fat32_name_matches_83(de *raw u8, comp *raw u8, comp_len int) bool {
+    if comp_len <= 0 || comp_len > 12 {
+        << false
+    }
+    $fmt_buf := [16]u8{}
+    unsafe {
+        fp := ($&fmt_buf[0]) as *raw u8
+        flen := fat32_format_83_name(de, fp)
+        if flen != comp_len {
+            << false
+        }
+        $i := 0
+        while i < flen {
+            c1 := bfs_to_upper_ascii(fmt_buf[i])
+            c2 := bfs_to_upper_ascii(*(((comp as usize) + usize(i)) as *raw u8))
+            if c1 != c2 {
+                << false
+            }
+            i += 1
+        }
+    }
+    << true
+}
+
+fn fat32_entry_matches(acc &Fat32LfnAcc, de *raw u8, comp *raw u8, comp_len int) bool {
+    if comp_len <= 0 || comp_len > 63 {
+        << false
+    }
+    unsafe {
+        if acc.valid != u8(0) && acc.expect == u8(0) && int(acc.len) == comp_len && acc.chk == fat32_lfn_checksum(de) {
+            $ok := true
+            $i := 0
+            while i < comp_len {
+                c1 := bfs_to_upper_ascii(acc.buf[i])
+                c2 := bfs_to_upper_ascii(*(((comp as usize) + usize(i)) as *raw u8))
+                if c1 != c2 {
+                    ok = false
+                    <-
+                }
+                i += 1
+            }
+            if ok { << true }
+        }
+    }
+    << fat32_name_matches_83(de, comp, comp_len)
+}
+
+fn fat32_find_in_dir(vol &Fat32Volume, dir_clus u32, comp *raw u8, comp_len int,
+                     out_clus *raw u32, out_size *raw u32, out_is_dir *raw u8) bool {
+    $cur := dir_clus
+    $steps := 0
+    spc := int(vol.sec_per_clus)
+    $sec := [512]u8{}
+    $lfn := Fat32LfnAcc{
+        valid: u8(0), chk: u8(0), expect: u8(0), cnt: u8(0), len: u8(0),
+        pad0: u8(0), pad1: u16(0), lbas: [6]u64{}, offs: [6]u16{}, pad2: u32(0), buf: [64]u8{}
+    }
+    unsafe {
+        sp := ($&sec[0]) as *raw u8
+        lp := ($&lfn) as *raw Fat32LfnAcc
+        while cur >= u32(2) && cur < BLKFS_FAT32_EOC && steps < 64 {
+            base_lba := fat32_cluster_to_lba(vol, cur)
+            $s := 0
+            while s < spc {
+                slba := base_lba + u64(s)
+                if !bfs_read_sec(int(vol.ops_slot), slba, sp) {
+                    << false
+                }
+                $idx := 0
+                while idx < 16 {
+                    off := idx * 32
+                    first_ch := bfs_u8(sp, off)
+                    if first_ch == u8(0) {
+                        << false
+                    }
+                    attr := bfs_u8(sp, off + 11)
+                    if first_ch == u8(0xE5) {
+                        fat32_lfn_reset(lp)
+                    } else if attr == u8(0x0F) {
+                        fat32_lfn_feed(lp, sp, off, slba)
+                    } else if (attr & u8(0x08)) == u8(0) {
+                        de := ((sp as usize) + usize(off)) as *raw u8
+                        if fat32_entry_matches(&lfn, de, comp, comp_len) {
+                            hi := u32(bfs_u16_le(sp, off + 20))
+                            lo := u32(bfs_u16_le(sp, off + 26))
+                            *out_clus = (hi << u32(16)) | lo
+                            *out_size = bfs_u32_le(sp, off + 28)
+                            if (attr & u8(0x10)) != u8(0) {
+                                *out_is_dir = u8(1)
+                            } else {
+                                *out_is_dir = u8(0)
+                            }
+                            << true
+                        }
+                        fat32_lfn_reset(lp)
+                    } else {
+                        fat32_lfn_reset(lp)
+                    }
+                    idx += 1
+                }
+                s += 1
+            }
+            cur = fat32_next_cluster(vol, cur)
+            steps += 1
+        }
+    }
+    << false
+}
+
+pub fn fat32_resolve_rel(vol &Fat32Volume, rel *raw u8, rel_len int,
+                         out_clus *raw u32, out_size *raw u32, out_is_dir *raw u8) bool {
+    if vol.mounted == u8(0) {
+        << false
+    }
+    unsafe {
+        $cur_clus := vol.root_cluster
+        $cur_size := u32(0)
+        $cur_dir := u8(1)
+        $pos := 0
+        while pos < rel_len {
+            while pos < rel_len && *(((rel as usize) + usize(pos)) as *raw u8) == u8(47) {
+                pos += 1
+            }
+            if pos >= rel_len { <- }
+            if cur_dir == u8(0) {
+                << false
+            }
+            start := pos
+            while pos < rel_len && *(((rel as usize) + usize(pos)) as *raw u8) != u8(47) {
+                pos += 1
+            }
+            clen := pos - start
+            cptr := ((rel as usize) + usize(start)) as *raw u8
+            if clen == 1 && *cptr == u8(46) {
+                ->
+            }
+            $nclus := u32(0)
+            $nsize := u32(0)
+            $ndir := u8(0)
+            if !fat32_find_in_dir(vol, cur_clus, cptr, clen, ($&nclus) as *raw u32, ($&nsize) as *raw u32, ($&ndir) as *raw u8) {
+                << false
+            }
+            cur_clus = nclus
+            cur_size = nsize
+            cur_dir = ndir
+        }
+        if (out_clus as usize) != usize(0) { *out_clus = cur_clus }
+        if (out_size as usize) != usize(0) { *out_size = cur_size }
+        if (out_is_dir as usize) != usize(0) { *out_is_dir = cur_dir }
+        << true
+    }
+}
+
+pub fn fat32_stat_path(vol &Fat32Volume, rel *raw u8, rel_len int,
+                       out_size *raw u64, out_mode *raw u32, out_ino *raw u64) bool {
+    $clus := u32(0)
+    $sz := u32(0)
+    $is_d := u8(0)
+    unsafe {
+        if !fat32_resolve_rel(vol, rel, rel_len, ($&clus) as *raw u32, ($&sz) as *raw u32, ($&is_d) as *raw u8) {
+            << false
+        }
+        if (out_size as usize) != usize(0) {
+            if is_d != u8(0) { *out_size = u64(4096) } else { *out_size = u64(sz) }
+        }
+        if (out_mode as usize) != usize(0) {
+            if is_d != u8(0) { *out_mode = BLKFS_S_IFDIR | u32(0x1ED) } else { *out_mode = BLKFS_S_IFREG | u32(0x1A4) }
+        }
+        if (out_ino as usize) != usize(0) {
+            *out_ino = u64(1000) + u64(clus)
+        }
+    }
+    << true
+}
+
+struct Fat32Cursor {
+    first_clus u32
+    ord u32
+    clus u32
+    valid u32
+}
+
+static $g_fat32_cursors [4]Fat32Cursor
+
+pub fn fat32_read_at(vol &Fat32Volume, rel *raw u8, rel_len int, file_off u64, dst *raw u8, max_len int) int {
+    if max_len < 0 || (max_len > 0 && (dst as usize) == usize(0)) {
+        << -1
+    }
+    $clus := u32(0)
+    $fsize := u32(0)
+    $is_d := u8(0)
+    unsafe {
+        if !fat32_resolve_rel(vol, rel, rel_len, ($&clus) as *raw u32, ($&fsize) as *raw u32, ($&is_d) as *raw u8) || is_d != u8(0) {
+            << -1
+        }
+        if max_len == 0 || file_off >= u64(fsize) {
+            << 0
+        }
+        $to_read := int(u64(fsize) - file_off)
+        if to_read > max_len {
+            to_read = max_len
+        }
+        spc := int(vol.sec_per_clus)
+        if !fat32_is_pow2_spc(vol.sec_per_clus) { << -1 }
+        $clus_shift := u64(9)
+        $tmp_spc := spc
+        while tmp_spc > 1 {
+            clus_shift += u64(1)
+            tmp_spc = tmp_spc >> 1
+        }
+        clus_mask := (u64(1) << clus_shift) - u64(1)
+
+        target_ord := u32(file_off >> clus_shift)
+        $cur_clus := clus
+        $cur_ord := u32(0)
+        $ci_slot := int(clus & u32(3))
+        if g_fat32_cursors[ci_slot].valid != u32(0) &&
+           g_fat32_cursors[ci_slot].first_clus == clus &&
+           g_fat32_cursors[ci_slot].ord <= target_ord {
+            cur_ord = g_fat32_cursors[ci_slot].ord
+            cur_clus = g_fat32_cursors[ci_slot].clus
+        }
+        $skip_clusters := target_ord - cur_ord
+        $in_clus_off := int(file_off & clus_mask)
+        $walk := 0
+        while skip_clusters > u32(0) && cur_clus >= u32(2) && cur_clus < BLKFS_FAT32_EOC && walk < 1048576 {
+            cur_clus = fat32_next_cluster(vol, cur_clus)
+            cur_ord += u32(1)
+            skip_clusters -= u32(1)
+            walk += 1
+        }
+        if skip_clusters != u32(0) {
+            << 0
+        }
+        if cur_clus >= u32(2) && cur_clus < BLKFS_FAT32_EOC {
+            g_fat32_cursors[ci_slot] = Fat32Cursor{ first_clus: clus, ord: cur_ord, clus: cur_clus, valid: u32(1) }
+        }
+
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        $copied := 0
+        $cwalk := 0
+        while copied < to_read && cur_clus >= u32(2) && cur_clus < BLKFS_FAT32_EOC && cwalk < 1048576 {
+            base_lba := fat32_cluster_to_lba(vol, cur_clus)
+            $sec_idx := in_clus_off >> 9
+            $in_sec := in_clus_off & 511
+            while sec_idx < spc && copied < to_read {
+                if !bfs_read_sec(int(vol.ops_slot), base_lba + u64(sec_idx), sp) {
+                    << -1
+                }
+                $take := 512 - in_sec
+                rem := to_read - copied
+                if take > rem { take = rem }
+                mem.memcpy(((dst as usize) + usize(copied)) as *raw u8, ((sp as usize) + usize(in_sec)) as *raw u8, take)
+                copied += take
+                in_sec = 0
+                sec_idx += 1
+            }
+            in_clus_off = 0
+            if copied < to_read {
+                cur_clus = fat32_next_cluster(vol, cur_clus)
+                cur_ord += u32(1)
+                if cur_clus >= u32(2) && cur_clus < BLKFS_FAT32_EOC {
+                    g_fat32_cursors[ci_slot] = Fat32Cursor{ first_clus: clus, ord: cur_ord, clus: cur_clus, valid: u32(1) }
+                }
+            }
+            cwalk += 1
+        }
+        << copied
+    }
+}
+
+
+pub fn fat32_listdir_buf(vol &Fat32Volume, rel *raw u8, rel_len int, dst *raw u8, max_len int) int {
+    if (dst as usize) == usize(0) || max_len <= 0 {
+        << -1
+    }
+    $clus := u32(0)
+    $sz := u32(0)
+    $is_d := u8(0)
+    unsafe {
+        if !fat32_resolve_rel(vol, rel, rel_len, ($&clus) as *raw u32, ($&sz) as *raw u32, ($&is_d) as *raw u8) || is_d == u8(0) {
+            << -1
+        }
+        $cur := clus
+        $steps := 0
+        $out_len := 0
+        spc := int(vol.sec_per_clus)
+        $sec := [512]u8{}
+        $nm := [64]u8{}
+        $lfn := Fat32LfnAcc{
+            valid: u8(0), chk: u8(0), expect: u8(0), cnt: u8(0), len: u8(0),
+            pad0: u8(0), pad1: u16(0), lbas: [6]u64{}, offs: [6]u16{}, pad2: u32(0), buf: [64]u8{}
+        }
+        sp := ($&sec[0]) as *raw u8
+        np := ($&nm[0]) as *raw u8
+        lp := ($&lfn) as *raw Fat32LfnAcc
+        while cur >= u32(2) && cur < BLKFS_FAT32_EOC && steps < 64 {
+            base_lba := fat32_cluster_to_lba(vol, cur)
+            $s := 0
+            while s < spc {
+                slba := base_lba + u64(s)
+                if !bfs_read_sec(int(vol.ops_slot), slba, sp) {
+                    << -1
+                }
+                $idx := 0
+                while idx < 16 {
+                    off := idx * 32
+                    first_ch := bfs_u8(sp, off)
+                    if first_ch == u8(0) {
+                        << out_len
+                    }
+                    attr := bfs_u8(sp, off + 11)
+                    if first_ch == u8(0xE5) {
+                        fat32_lfn_reset(lp)
+                    } else if attr == u8(0x0F) {
+                        fat32_lfn_feed(lp, sp, off, slba)
+                    } else if (attr & u8(0x08)) == u8(0) {
+                        de := ((sp as usize) + usize(off)) as *raw u8
+                        nlen := fat32_entry_extract_name(&lfn, de, np)
+                        out_len = blkfs_emit_line(dst, max_len, out_len, np, nlen)
+                        fat32_lfn_reset(lp)
+                    } else {
+                        fat32_lfn_reset(lp)
+                    }
+                    idx += 1
+                }
+                s += 1
+            }
+            cur = fat32_next_cluster(vol, cur)
+            steps += 1
+        }
+        << out_len
+    }
+}
+
+pub fn fat32_total_sectors(vol &Fat32Volume) u64 {
+    if vol.mounted == u8(0) {
+        << u64(0)
+    }
+    dev_secs := bfs_slot_total_sectors(int(vol.ops_slot))
+    if dev_secs > u64(0) {
+        << dev_secs
+    }
+    if vol.part_last_lba >= vol.part_start_lba && vol.part_last_lba > u64(0) {
+        << vol.part_last_lba - vol.part_start_lba + u64(1)
+    }
+    << u64(0)
+}
+
+pub fn fat32_free_sectors(vol &Fat32Volume) u64 {
+    if vol.mounted == u8(0) {
+        << u64(0)
+    }
+    << u64(vol.free_clusters) * u64(vol.sec_per_clus)
+}
+
+pub fn fat32_data_sectors(vol &Fat32Volume) u64 {
+    if vol.mounted == u8(0) {
+        << u64(0)
+    }
+    << u64(vol.total_clusters) * u64(vol.sec_per_clus)
+}
+
+fn fat32_sync_fsinfo(vol *raw Fat32Volume) {
+    unsafe {
+        if (*vol).mounted == u8(0) || (*vol).fsinfo_sec == u16(0) || (*vol).fsinfo_sec >= (*vol).reserved_secs {
+            <<
+        }
+        slot := int((*vol).ops_slot)
+        lba := (*vol).part_start_lba + u64((*vol).fsinfo_sec)
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        if !bfs_read_sec(slot, lba, sp) {
+            <<
+        }
+        if bfs_u32_le(sp, 0) == u32(0x41615252) && bfs_u32_le(sp, 484) == u32(0x61417272) {
+            bfs_put_u32_le(sp, 488, (*vol).free_clusters)
+            bfs_put_u32_le(sp, 492, (*vol).alloc_hint)
+            _ := bfs_write_sec(slot, lba, sp)
+        }
+    }
+}
+
+fn fat32_set_cluster(vol *raw Fat32Volume, cluster u32, val u32) bool {
+    unsafe {
+        if (*vol).mounted == u8(0) || cluster < u32(2) || cluster >= u32(2) + (*vol).total_clusters {
+            << false
+        }
+        fat_byte_off := u64(cluster) * u64(4)
+        fat_sec_off := fat_byte_off >> u64(9)
+        if fat_sec_off >= u64((*vol).fat_size_secs) {
+            << false
+        }
+        in_sec := int(fat_byte_off & u64(511))
+        slot := int((*vol).ops_slot)
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        if !bfs_read_sec(slot, (*vol).fat_start_lba + fat_sec_off, sp) {
+            << false
+        }
+        old_raw := bfs_u32_le(sp, in_sec)
+        old_low := old_raw & u32(0x0FFFFFFF)
+        new_low := val & u32(0x0FFFFFFF)
+        bfs_put_u32_le(sp, in_sec, (old_raw & u32(0xF0000000)) | new_low)
+        $fi := 0
+        nf := int((*vol).num_fats)
+        while fi < nf {
+            flba := (*vol).fat_start_lba + u64(fi) * u64((*vol).fat_size_secs) + fat_sec_off
+            if !bfs_write_sec(slot, flba, sp) {
+                << false
+            }
+            fi += 1
+        }
+        if old_low == u32(0) && new_low != u32(0) {
+            if (*vol).free_clusters > u32(0) { (*vol).free_clusters -= u32(1) }
+        } else if old_low != u32(0) && new_low == u32(0) {
+            if (*vol).free_clusters < (*vol).total_clusters { (*vol).free_clusters += u32(1) }
+        }
+        << true
+    }
+}
+
+fn fat32_zero_cluster(vol *raw Fat32Volume, cluster u32) bool {
+    unsafe {
+        vsnap := *vol
+        spc := int(vsnap.sec_per_clus)
+        base_lba := fat32_cluster_to_lba(&vsnap, cluster)
+        slot := int((*vol).ops_slot)
+        $zsec := [512]u8{}
+        zp := ($&zsec[0]) as *raw u8
+        $s := 0
+        while s < spc {
+            if !bfs_write_sec(slot, base_lba + u64(s), zp) {
+                << false
+            }
+            s += 1
+        }
+        << true
+    }
+}
+
+fn fat32_alloc_cluster(vol *raw Fat32Volume, prev_clus u32) u32 {
+    unsafe {
+        if (*vol).mounted == u8(0) || (*vol).total_clusters == u32(0) || (*vol).free_clusters == u32(0) {
+            << u32(0)
+        }
+        max_clus := u32(2) + (*vol).total_clusters
+        slot := int((*vol).ops_slot)
+        $start_c := (*vol).alloc_hint
+        if start_c < u32(2) || start_c >= max_clus {
+            start_c = u32(2)
+        }
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        $cur_sec := u64(0xFFFFFFFF)
+        $checked := u32(0)
+        $cand := start_c
+        while checked < (*vol).total_clusters {
+            fsec := (u64(cand) * u64(4)) >> u64(9)
+            if fsec != cur_sec {
+                if !bfs_read_sec(slot, (*vol).fat_start_lba + fsec, sp) {
+                    << u32(0)
+                }
+                cur_sec = fsec
+            }
+            in_sec := int((u64(cand) * u64(4)) & u64(511))
+            if (bfs_u32_le(sp, in_sec) & u32(0x0FFFFFFF)) == u32(0) {
+                if !fat32_set_cluster(vol, cand, u32(0x0FFFFFFF)) {
+                    << u32(0)
+                }
+                if !fat32_zero_cluster(vol, cand) {
+                    _ := fat32_set_cluster(vol, cand, u32(0))
+                    << u32(0)
+                }
+                if prev_clus >= u32(2) {
+                    if !fat32_set_cluster(vol, prev_clus, cand) {
+                        _ := fat32_set_cluster(vol, cand, u32(0))
+                        << u32(0)
+                    }
+                }
+                $nxt_hint := cand + u32(1)
+                if nxt_hint >= max_clus { nxt_hint = u32(2) }
+                (*vol).alloc_hint = nxt_hint
+                fat32_sync_fsinfo(vol)
+                << cand
+            }
+            cand += u32(1)
+            if cand >= max_clus { cand = u32(2) }
+            checked += u32(1)
+        }
+        << u32(0)
+    }
+}
+
+fn fat32_free_chain(vol *raw Fat32Volume, first_clus u32) {
+    unsafe {
+        if (*vol).mounted == u8(0) || first_clus < u32(2) {
+            <<
+        }
+        vsnap := *vol
+        max_clus := u32(2) + vsnap.total_clusters
+        $cur := first_clus
+        $steps := 0
+        while cur >= u32(2) && cur < BLKFS_FAT32_EOC && cur < max_clus && steps < 8192 {
+            nxt := fat32_next_cluster(&vsnap, cur)
+            _ := fat32_set_cluster(vol, cur, u32(0))
+            if cur < (*vol).alloc_hint { (*vol).alloc_hint = cur }
+            cur = nxt
+            steps += 1
+        }
+        fat32_sync_fsinfo(vol)
+    }
+}
+
+fn fat32_is_valid_83_char(ch u8) bool {
+    if ch <= u8(32) || ch >= u8(127) { << false }
+    if ch == u8(34) || ch == u8(42) || ch == u8(43) || ch == u8(44) ||
+       ch == u8(46) || ch == u8(47) || ch == u8(58) || ch == u8(59) ||
+       ch == u8(60) || ch == u8(61) || ch == u8(62) || ch == u8(63) ||
+       ch == u8(91) || ch == u8(92) || ch == u8(93) || ch == u8(124) {
+        << false
+    }
+    << true
+}
+
+fn fat32_encode_83_name(comp *raw u8, comp_len int, out_11 *raw u8) bool {
+    if (comp as usize) == usize(0) || (out_11 as usize) == usize(0) || comp_len <= 0 || comp_len > 12 {
+        << false
+    }
+    if blkfs_is_dot_or_dotdot(comp, comp_len) {
+        << false
+    }
+    unsafe {
+        $i := 0
+        while i < 11 {
+            *(((out_11 as usize) + usize(i)) as *raw u8) = u8(32)
+            i += 1
+        }
+        $dot_idx := -1
+        $k := 0
+        while k < comp_len {
+            ch := *(((comp as usize) + usize(k)) as *raw u8)
+            if ch == u8(46) {
+                if dot_idx >= 0 || k == 0 || k == comp_len - 1 {
+                    << false
+                }
+                dot_idx = k
+            } else if !fat32_is_valid_83_char(ch) {
+                << false
+            }
+            k += 1
+        }
+        $base_len := comp_len
+        $ext_len := 0
+        if dot_idx >= 0 {
+            base_len = dot_idx
+            ext_len = comp_len - dot_idx - 1
+        }
+        if base_len < 1 || base_len > 8 || ext_len > 3 {
+            << false
+        }
+        $bi := 0
+        while bi < base_len {
+            ch := bfs_to_upper_ascii(*(((comp as usize) + usize(bi)) as *raw u8))
+            *(((out_11 as usize) + usize(bi)) as *raw u8) = ch
+            bi += 1
+        }
+        $ei := 0
+        while ei < ext_len {
+            ch := bfs_to_upper_ascii(*(((comp as usize) + usize(dot_idx + 1 + ei)) as *raw u8))
+            *(((out_11 as usize) + usize(8 + ei)) as *raw u8) = ch
+            ei += 1
+        }
+    }
+    << true
+}
+
+fn fat32_split_parent_child(vol &Fat32Volume, rel *raw u8, rel_len int,
+                            out_dir_clus *raw u32, out_child_off *raw int, out_child_len *raw int) bool {
+    if vol.mounted == u8(0) || (rel as usize) == usize(0) || rel_len <= 0 {
+        << false
+    }
+    unsafe {
+        $s := 0
+        while s < rel_len && *(((rel as usize) + usize(s)) as *raw u8) == u8(47) {
+            s += 1
+        }
+        $e := rel_len
+        while e > s && *(((rel as usize) + usize(e - 1)) as *raw u8) == u8(47) {
+            e -= 1
+        }
+        if e <= s {
+            << false
+        }
+        $last_slash := -1
+        $i := s
+        while i < e {
+            if *(((rel as usize) + usize(i)) as *raw u8) == u8(47) {
+                last_slash = i
+            }
+            i += 1
+        }
+        if last_slash < 0 {
+            *out_dir_clus = vol.root_cluster
+            *out_child_off = s
+            *out_child_len = e - s
+            << true
+        }
+        $pclus := u32(0)
+        $psz := u32(0)
+        $pdir := u8(0)
+        if !fat32_resolve_rel(vol, ((rel as usize) + usize(s)) as *raw u8, last_slash - s,
+                              ($&pclus) as *raw u32, ($&psz) as *raw u32, ($&pdir) as *raw u8) ||
+           pdir == u8(0) || pclus < u32(2) {
+            << false
+        }
+        $cs := last_slash + 1
+        while cs < e && *(((rel as usize) + usize(cs)) as *raw u8) == u8(47) {
+            cs += 1
+        }
+        if cs >= e {
+            << false
+        }
+        *out_dir_clus = pclus
+        *out_child_off = cs
+        *out_child_len = e - cs
+        << true
+    }
+}
+
+fn fat32_is_valid_lfn_name(comp *raw u8, comp_len int) bool {
+    if (comp as usize) == usize(0) || comp_len <= 0 || comp_len > 63 || blkfs_is_dot_or_dotdot(comp, comp_len) {
+        << false
+    }
+    unsafe {
+        last_ch := *(((comp as usize) + usize(comp_len - 1)) as *raw u8)
+        if last_ch == u8(32) || last_ch == u8(46) {
+            << false
+        }
+        $i := 0
+        while i < comp_len {
+            ch := *(((comp as usize) + usize(i)) as *raw u8)
+            if ch < u8(32) || ch >= u8(127) ||
+               ch == u8(34) || ch == u8(42) || ch == u8(47) || ch == u8(58) ||
+               ch == u8(60) || ch == u8(62) || ch == u8(63) || ch == u8(92) || ch == u8(124) {
+                << false
+            }
+            i += 1
+        }
+    }
+    << true
+}
+
+fn fat32_needs_lfn(comp *raw u8, comp_len int, out_11 *raw u8) bool {
+    if !fat32_encode_83_name(comp, comp_len, out_11) {
+        << true
+    }
+    unsafe {
+        $i := 0
+        while i < comp_len {
+            ch := *(((comp as usize) + usize(i)) as *raw u8)
+            if ch >= u8(97) && ch <= u8(122) {
+                << true
+            }
+            i += 1
+        }
+    }
+    << false
+}
+
+fn fat32_short11_exists_in_dir(vol &Fat32Volume, dir_clus u32, short11 *raw u8) bool {
+    $cur := dir_clus
+    $steps := 0
+    spc := int(vol.sec_per_clus)
+    slot := int(vol.ops_slot)
+    $sec := [512]u8{}
+    unsafe {
+        sp := ($&sec[0]) as *raw u8
+        while cur >= u32(2) && cur < BLKFS_FAT32_EOC && steps < 64 {
+            base_lba := fat32_cluster_to_lba(vol, cur)
+            $s := 0
+            while s < spc {
+                if !bfs_read_sec(slot, base_lba + u64(s), sp) { << false }
+                $idx := 0
+                while idx < 16 {
+                    off := idx * 32
+                    first_ch := bfs_u8(sp, off)
+                    if first_ch == u8(0) { << false }
+                    attr := bfs_u8(sp, off + 11)
+                    if first_ch != u8(0xE5) && attr != u8(0x0F) && (attr & u8(0x08)) == u8(0) {
+                        if mem.memcmp(((sp as usize) + usize(off)) as *raw u8, short11, 11) == 0 {
+                            << true
+                        }
+                    }
+                    idx += 1
+                }
+                s += 1
+            }
+            cur = fat32_next_cluster(vol, cur)
+            steps += 1
+        }
+    }
+    << false
+}
+
+fn fat32_sanitize_83_char(ch u8) u8 {
+    up := bfs_to_upper_ascii(ch)
+    if fat32_is_valid_83_char(up) { << up }
+    << u8(95)
+}
+
+fn fat32_generate_basis_83(vol &Fat32Volume, dir_clus u32, comp *raw u8, comp_len int, out_11 *raw u8) bool {
+    unsafe {
+        $i := 0
+        while i < 11 {
+            *(((out_11 as usize) + usize(i)) as *raw u8) = u8(32)
+            i += 1
+        }
+        $s := 0
+        while s < comp_len {
+            ch := *(((comp as usize) + usize(s)) as *raw u8)
+            if ch != u8(32) && ch != u8(46) { <- }
+            s += 1
+        }
+        $last_dot := -1
+        $k := s
+        while k < comp_len {
+            if *(((comp as usize) + usize(k)) as *raw u8) == u8(46) {
+                last_dot = k
+            }
+            k += 1
+        }
+        $base_end := comp_len
+        if last_dot > s {
+            base_end = last_dot
+            $ei := 0
+            $ep := last_dot + 1
+            while ep < comp_len && ei < 3 {
+                ech := *(((comp as usize) + usize(ep)) as *raw u8)
+                if ech != u8(32) && ech != u8(46) {
+                    *(((out_11 as usize) + usize(8 + ei)) as *raw u8) = fat32_sanitize_83_char(ech)
+                    ei += 1
+                }
+                ep += 1
+            }
+        }
+        $base_buf := [6]u8{}
+        $blen := 0
+        $bp := s
+        while bp < base_end && blen < 6 {
+            bch := *(((comp as usize) + usize(bp)) as *raw u8)
+            if bch != u8(32) && bch != u8(46) {
+                base_buf[blen] = fat32_sanitize_83_char(bch)
+                blen += 1
+            }
+            bp += 1
+        }
+        if blen == 0 {
+            base_buf[0] = u8(76)
+            base_buf[1] = u8(70)
+            base_buf[2] = u8(78)
+            blen = 3
+        }
+        $t := 1
+        while t <= 35 {
+            $bi := 0
+            while bi < 8 {
+                *(((out_11 as usize) + usize(bi)) as *raw u8) = u8(32)
+                bi += 1
+            }
+            $ci := 0
+            while ci < blen {
+                *(((out_11 as usize) + usize(ci)) as *raw u8) = base_buf[ci]
+                ci += 1
+            }
+            *(((out_11 as usize) + usize(blen)) as *raw u8) = u8(126)
+            $tch := u8(48 + t)
+            if t >= 10 { tch = u8(65 + (t - 10)) }
+            *(((out_11 as usize) + usize(blen + 1)) as *raw u8) = tch
+            if !fat32_short11_exists_in_dir(vol, dir_clus, out_11) {
+                << true
+            }
+            t += 1
+        }
+    }
+    << false
+}
+
+@repr("C")
+struct Fat32DirRun {
+    found u8
+    cnt u8
+    lfn_cnt u8
+    pad0 u8
+    de_off int
+    de_lba u64
+    lbas [7]u64
+    offs [7]u16
+    pad1 u16
+    lfn_lbas [6]u64
+    lfn_offs [6]u16
+    pad2 u32
+}
+
+fn fat32_dir_find_or_alloc_run(vol *raw Fat32Volume, dir_clus u32, comp *raw u8, comp_len int,
+                               need_slots int, alloc_if_missing bool, out_run *raw Fat32DirRun) bool {
+    if (vol as usize) == usize(0) || (out_run as usize) == usize(0) || need_slots < 1 || need_slots > 6 {
+        << false
+    }
+    unsafe {
+        $res := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        *out_run = res
+        $cur := dir_clus
+        $last_clus := dir_clus
+        $steps := 0
+        spc := int((*vol).sec_per_clus)
+        slot := int((*vol).ops_slot)
+        $has_run := false
+        $cur_run := 0
+        $run_lbas := [7]u64{}
+        $run_offs := [7]u16{}
+        $end_s := 0
+        $end_idx := 0
+        $hit_end := false
+        $sec := [512]u8{}
+        $lfn := Fat32LfnAcc{
+            valid: u8(0), chk: u8(0), expect: u8(0), cnt: u8(0), len: u8(0),
+            pad0: u8(0), pad1: u16(0), lbas: [6]u64{}, offs: [6]u16{}, pad2: u32(0), buf: [64]u8{}
+        }
+        vsnap := *vol
+        sp := ($&sec[0]) as *raw u8
+        lp := ($&lfn) as *raw Fat32LfnAcc
+        while cur >= u32(2) && cur < BLKFS_FAT32_EOC && steps < 64 && !hit_end {
+            last_clus = cur
+            base_lba := fat32_cluster_to_lba(&vsnap, cur)
+            $s := 0
+            while s < spc && !hit_end {
+                slba := base_lba + u64(s)
+                if !bfs_read_sec(slot, slba, sp) {
+                    << false
+                }
+                $idx := 0
+                while idx < 16 {
+                    off := idx * 32
+                    first_ch := bfs_u8(sp, off)
+                    if first_ch == u8(0) {
+                        end_s = s
+                        end_idx = idx
+                        hit_end = true
+                        <-
+                    }
+                    attr := bfs_u8(sp, off + 11)
+                    if first_ch == u8(0xE5) {
+                        fat32_lfn_reset(lp)
+                        if !has_run {
+                            if cur_run < need_slots {
+                                run_lbas[cur_run] = slba
+                                run_offs[cur_run] = u16(off)
+                                cur_run += 1
+                            }
+                            if cur_run >= need_slots {
+                                has_run = true
+                            }
+                        }
+                    } else {
+                        if !has_run { cur_run = 0 }
+                        if attr == u8(0x0F) {
+                            fat32_lfn_feed(lp, sp, off, slba)
+                        } else if (attr & u8(0x08)) == u8(0) {
+                            de := ((sp as usize) + usize(off)) as *raw u8
+                            if fat32_entry_matches(&lfn, de, comp, comp_len) {
+                                res.found = u8(1)
+                                res.de_lba = slba
+                                res.de_off = off
+                                if lfn.valid != u8(0) && lfn.expect == u8(0) && lfn.chk == fat32_lfn_checksum(de) {
+                                    lc := int(lfn.cnt)
+                                    res.lfn_cnt = u8(lc)
+                                    $li := 0
+                                    while li < lc && li < 6 {
+                                        res.lfn_lbas[li] = lfn.lbas[li]
+                                        res.lfn_offs[li] = lfn.offs[li]
+                                        li += 1
+                                    }
+                                }
+                                *out_run = res
+                                << true
+                            }
+                            fat32_lfn_reset(lp)
+                        } else {
+                            fat32_lfn_reset(lp)
+                        }
+                    }
+                    idx += 1
+                }
+                s += 1
+            }
+            if !hit_end {
+                cur = fat32_next_cluster(&vsnap, cur)
+                steps += 1
+            }
+        }
+        if !alloc_if_missing {
+            << false
+        }
+        if !has_run && hit_end {
+            base_lba := fat32_cluster_to_lba(&vsnap, last_clus)
+            $ts := end_s
+            $ti := end_idx
+            while ts < spc && cur_run < need_slots {
+                while ti < 16 && cur_run < need_slots {
+                    run_lbas[cur_run] = base_lba + u64(ts)
+                    run_offs[cur_run] = u16(ti * 32)
+                    cur_run += 1
+                    ti += 1
+                }
+                ti = 0
+                ts += 1
+            }
+            if cur_run >= need_slots {
+                has_run = true
+            }
+        }
+        if !has_run {
+            new_c := fat32_alloc_cluster(vol, last_clus)
+            if new_c < u32(2) {
+                << false
+            }
+            new_base := fat32_cluster_to_lba(&vsnap, new_c)
+            $ts := 0
+            $ti := 0
+            while ts < spc && cur_run < need_slots {
+                while ti < 16 && cur_run < need_slots {
+                    run_lbas[cur_run] = new_base + u64(ts)
+                    run_offs[cur_run] = u16(ti * 32)
+                    cur_run += 1
+                    ti += 1
+                }
+                ti = 0
+                ts += 1
+            }
+            if cur_run >= need_slots {
+                has_run = true
+            }
+        }
+        if !has_run {
+            << false
+        }
+        res.cnt = u8(need_slots)
+        $ri := 0
+        while ri < need_slots {
+            res.lbas[ri] = run_lbas[ri]
+            res.offs[ri] = run_offs[ri]
+            ri += 1
+        }
+        res.de_lba = run_lbas[need_slots - 1]
+        res.de_off = int(run_offs[need_slots - 1])
+        *out_run = res
+        << true
+    }
+}
+
+fn fat32_write_lfn_slots(slot int, run &Fat32DirRun, short11 *raw u8, comp *raw u8, comp_len int) bool {
+    lfn_n := int(run.cnt) - 1
+    if lfn_n <= 0 {
+        << true
+    }
+    chk := fat32_lfn_checksum(short11)
+    $sec := [512]u8{}
+    unsafe {
+        sp := ($&sec[0]) as *raw u8
+        $i := 0
+        while i < lfn_n {
+            slba := run.lbas[i]
+            off := int(run.offs[i])
+            if !bfs_read_sec(slot, slba, sp) {
+                << false
+            }
+            seq := lfn_n - i
+            $ord := u8(seq)
+            if i == 0 { ord = ord | u8(0x40) }
+            mem.memset(((sp as usize) + usize(off)) as *raw u8, u8(0), 32)
+            *(((sp as usize) + usize(off)) as *raw u8) = ord
+            *(((sp as usize) + usize(off + 11)) as *raw u8) = u8(0x0F)
+            *(((sp as usize) + usize(off + 12)) as *raw u8) = u8(0)
+            *(((sp as usize) + usize(off + 13)) as *raw u8) = chk
+            bfs_put_u16_le(sp, off + 26, u16(0))
+            base_pos := (seq - 1) * 13
+            $k := 0
+            while k < 13 {
+                cpos := base_pos + k
+                $cp := u16(0xFFFF)
+                if cpos < comp_len {
+                    cp = u16(*(((comp as usize) + usize(cpos)) as *raw u8))
+                } else if cpos == comp_len {
+                    cp = u16(0)
+                }
+                bfs_put_u16_le(sp, off + fat32_lfn_char_off(k), cp)
+                k += 1
+            }
+            if !bfs_write_sec(slot, slba, sp) {
+                << false
+            }
+            i += 1
+        }
+    }
+    << true
+}
+
+pub fn fat32_write_at(vol *raw Fat32Volume, rel *raw u8, rel_len int,
+                      file_off u64, src *raw u8, data_len int, trunc bool) int {
+    if (vol as usize) == usize(0) || data_len < 0 || (data_len > 0 && (src as usize) == usize(0)) ||
+       file_off + u64(data_len) > u64(67108864) {
+        << -1
+    }
+    unsafe {
+        if (*vol).mounted == u8(0) || !fat32_is_pow2_spc((*vol).sec_per_clus) {
+            << -1
+        }
+        vsnap := *vol
+        $dir_clus := u32(0)
+        $child_off := 0
+        $child_len := 0
+        if !fat32_split_parent_child(&vsnap, rel, rel_len, ($&dir_clus) as *raw u32, ($&child_off) as *raw int, ($&child_len) as *raw int) {
+            << -1
+        }
+        child_ptr := ((rel as usize) + usize(child_off)) as *raw u8
+        if !fat32_is_valid_lfn_name(child_ptr, child_len) {
+            << -1
+        }
+        $name11 := [12]u8{}
+        n11p := ($&name11[0]) as *raw u8
+        use_lfn := fat32_needs_lfn(child_ptr, child_len, n11p)
+        $need_slots := 1
+        if use_lfn {
+            need_slots = ((child_len + 12) / 13) + 1
+            if need_slots > 6 { << -1 }
+        }
+        $run := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        if !fat32_dir_find_or_alloc_run(vol, dir_clus, child_ptr, child_len, need_slots, true, ($&run) as *raw Fat32DirRun) {
+            << -1
+        }
+        found := run.found != u8(0)
+        if !found && use_lfn {
+            vsnap_cur := *vol
+            if !fat32_generate_basis_83(&vsnap_cur, dir_clus, child_ptr, child_len, n11p) {
+                << -1
+            }
+        }
+        de_lba := run.de_lba
+        de_off := run.de_off
+        slot := int((*vol).ops_slot)
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        if !bfs_read_sec(slot, de_lba, sp) {
+            << -1
+        }
+        $first_clus := u32(0)
+        $cur_size := u32(0)
+        if found {
+            attr := bfs_u8(sp, de_off + 11)
+            if (attr & u8(0x10)) != u8(0) {
+                << -1
+            }
+            hi := u32(bfs_u16_le(sp, de_off + 20))
+            lo := u32(bfs_u16_le(sp, de_off + 26))
+            old_clus := (hi << u32(16)) | lo
+            old_size := bfs_u32_le(sp, de_off + 28)
+            if trunc && file_off == u64(0) {
+                if old_clus >= u32(2) {
+                    fat32_free_chain(vol, old_clus)
+                }
+                first_clus = u32(0)
+                cur_size = u32(0)
+            } else {
+                first_clus = old_clus
+                cur_size = old_size
+            }
+        }
+
+        end_off := u32(file_off + u64(data_len))
+        $new_size := cur_size
+        if trunc && file_off == u64(0) {
+            new_size = end_off
+        } else if end_off > new_size {
+            new_size = end_off
+        }
+
+        spc := int((*vol).sec_per_clus)
+        clus_shift := u64(9) + fat32_spc_shift((*vol).sec_per_clus)
+        clus_bytes := u64(1) << clus_shift
+        clus_mask := clus_bytes - u64(1)
+        $write_clus := u32(0)
+        start_clus_idx := int(file_off >> clus_shift)
+
+        if end_off > u32(0) {
+            need_clus := int((u64(end_off) + clus_mask) >> clus_shift)
+            if first_clus < u32(2) {
+                first_clus = fat32_alloc_cluster(vol, u32(0))
+                if first_clus < u32(2) { << -1 }
+            }
+            $walk_c := first_clus
+            $ci := 0
+            while ci < need_clus {
+                if ci == start_clus_idx {
+                    write_clus = walk_c
+                }
+                if ci + 1 < need_clus {
+                    $nxt := fat32_next_cluster(&vsnap, walk_c)
+                    if nxt < u32(2) || nxt >= BLKFS_FAT32_EOC {
+                        nxt = fat32_alloc_cluster(vol, walk_c)
+                        if nxt < u32(2) { << -1 }
+                    }
+                    walk_c = nxt
+                }
+                ci += 1
+            }
+        }
+
+        if data_len > 0 {
+            if write_clus < u32(2) { << -1 }
+            $cur_c := write_clus
+            $in_clus := int(file_off & clus_mask)
+            $written := 0
+            $wsteps := 0
+            while written < data_len && cur_c >= u32(2) && cur_c < BLKFS_FAT32_EOC && wsteps < 131072 {
+                base_lba := fat32_cluster_to_lba(&vsnap, cur_c)
+                $sec_idx := in_clus >> 9
+                $in_sec := in_clus & 511
+                while sec_idx < spc && written < data_len {
+                    slba := base_lba + u64(sec_idx)
+                    $take := 512 - in_sec
+                    rem := data_len - written
+                    if take > rem { take = rem }
+                    if in_sec != 0 || take < 512 {
+                        if !bfs_read_sec(slot, slba, sp) { << -1 }
+                    }
+                    mem.memcpy(((sp as usize) + usize(in_sec)) as *raw u8, ((src as usize) + usize(written)) as *raw u8, take)
+                    if !bfs_write_sec(slot, slba, sp) { << -1 }
+                    written += take
+                    in_sec = 0
+                    sec_idx += 1
+                }
+                in_clus = 0
+                if written < data_len {
+                    cur_c = fat32_next_cluster(&vsnap, cur_c)
+                }
+                wsteps += 1
+            }
+            if written != data_len {
+                << -1
+            }
+        }
+
+        if !found && use_lfn {
+            if !fat32_write_lfn_slots(slot, &run, n11p, child_ptr, child_len) {
+                << -1
+            }
+        }
+        if !bfs_read_sec(slot, de_lba, sp) {
+            << -1
+        }
+        if !found {
+            mem.memset(((sp as usize) + usize(de_off)) as *raw u8, u8(0), 32)
+            mem.memcpy(((sp as usize) + usize(de_off)) as *raw u8, n11p, 11)
+            *(((sp as usize) + usize(de_off + 11)) as *raw u8) = u8(0x20)
+            bfs_put_u16_le(sp, de_off + 14, u16(0x7800))
+            bfs_put_u16_le(sp, de_off + 16, u16(0x598B))
+        }
+        bfs_put_u16_le(sp, de_off + 22, u16(0x7800))
+        bfs_put_u16_le(sp, de_off + 24, u16(0x598B))
+        bfs_put_u16_le(sp, de_off + 20, u32_to_u16(first_clus >> u32(16)))
+        bfs_put_u16_le(sp, de_off + 26, u32_to_u16(first_clus))
+        bfs_put_u32_le(sp, de_off + 28, new_size)
+        if !bfs_write_sec(slot, de_lba, sp) {
+            << -1
+        }
+        << data_len
+    }
+}
+
+// Fast contiguous FAT32 bulk writer for multi-megabyte installer payloads (kernels, BOOT*.EFI).
+// Falls back to fat32_write_at for 0-byte writes or non-contiguous cluster layouts.
+pub fn fat32_write_file_bulk(vol *raw Fat32Volume, rel *raw u8, rel_len int, src *raw u8, data_len int) bool {
+    if (vol as usize) == usize(0) || data_len < 0 || (data_len > 0 && (src as usize) == usize(0)) {
+        << false
+    }
+    if data_len == 0 {
+        << fat32_write_at(vol, rel, rel_len, u64(0), src, 0, true) == 0
+    }
+    unsafe {
+        if (*vol).mounted == u8(0) || !fat32_is_pow2_spc((*vol).sec_per_clus) {
+            << false
+        }
+        vsnap := *vol
+        $dir_clus := u32(0)
+        $child_off := 0
+        $child_len := 0
+        if !fat32_split_parent_child(&vsnap, rel, rel_len, ($&dir_clus) as *raw u32, ($&child_off) as *raw int, ($&child_len) as *raw int) {
+            << false
+        }
+        child_ptr := ((rel as usize) + usize(child_off)) as *raw u8
+        if !fat32_is_valid_lfn_name(child_ptr, child_len) {
+            << false
+        }
+        $name11 := [12]u8{}
+        n11p := ($&name11[0]) as *raw u8
+        use_lfn := fat32_needs_lfn(child_ptr, child_len, n11p)
+        if use_lfn {
+            << fat32_write_at(vol, rel, rel_len, u64(0), src, data_len, true) == data_len
+        }
+
+        spc := int((*vol).sec_per_clus)
+        clus_bytes := u64(spc) * u64(512)
+        if clus_bytes == u64(0) {
+            << false
+        }
+        need_clus := u32((u64(data_len) + clus_bytes - u64(1)) / clus_bytes)
+        if need_clus == u32(0) || need_clus > (*vol).free_clusters {
+            << false
+        }
+
+        slot := int((*vol).ops_slot)
+        s := slot & 3
+        _ := blkfs_cache_sync_slot(s)
+
+        // Find contiguous free cluster run of length `need_clus`
+        max_clus := u32(2) + (*vol).total_clusters
+        $start_c := (*vol).alloc_hint
+        if start_c < u32(2) || start_c >= max_clus {
+            start_c = u32(2)
+        }
+        $run_start := u32(0)
+        $run_len := u32(0)
+        $found_run := false
+        $cand := start_c
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        $cur_fsec := u64(0xFFFFFFFF)
+        while cand < max_clus {
+            fsec := (u64(cand) * u64(4)) >> u64(9)
+            if fsec != cur_fsec {
+                if !bfs_read_sec(slot, (*vol).fat_start_lba + fsec, sp) {
+                    << false
+                }
+                cur_fsec = fsec
+            }
+            in_sec := int((u64(cand) * u64(4)) & u64(511))
+            if (bfs_u32_le(sp, in_sec) & u32(0x0FFFFFFF)) == u32(0) {
+                if run_len == u32(0) { run_start = cand }
+                run_len += u32(1)
+                if run_len == need_clus {
+                    found_run = true
+                    <-
+                }
+            } else {
+                run_len = u32(0)
+            }
+            cand += u32(1)
+        }
+        if !found_run {
+            << fat32_write_at(vol, rel, rel_len, u64(0), src, data_len, true) == data_len
+        }
+
+        // Allocate/find directory entry
+        $run := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        if !fat32_dir_find_or_alloc_run(vol, dir_clus, child_ptr, child_len, 1, true, ($&run) as *raw Fat32DirRun) {
+            << false
+        }
+        if run.found != u8(0) {
+            if !bfs_read_sec(slot, run.de_lba, sp) { << false }
+            attr := bfs_u8(sp, run.de_off + 11)
+            if (attr & u8(0x10)) != u8(0) { << false }
+            hi := u32(bfs_u16_le(sp, run.de_off + 20))
+            lo := u32(bfs_u16_le(sp, run.de_off + 26))
+            old_clus := (hi << u32(16)) | lo
+            if old_clus >= u32(2) {
+                fat32_free_chain(vol, old_clus)
+            }
+        }
+
+        // Flush cache lines for this slot before direct raw FAT & data writes
+        _ := blkfs_cache_sync_slot(s)
+        blkfs_cache_invalidate_slot(s)
+
+        // Write contiguous FAT chain sector-by-sector to all FAT copies
+        $ci := u32(0)
+        while ci < need_clus {
+            c := run_start + ci
+            fsec := (u64(c) * u64(4)) >> u64(9)
+            if !bfs_raw_read_secs(s, (*vol).fat_start_lba + fsec, 1, sp) {
+                << false
+            }
+            while ci < need_clus && ((u64(run_start + ci) * u64(4)) >> u64(9)) == fsec {
+                cur_c := run_start + ci
+                in_sec := int((u64(cur_c) * u64(4)) & u64(511))
+                $next_v := cur_c + u32(1)
+                if ci + u32(1) == need_clus {
+                    next_v = u32(0x0FFFFFFF)
+                }
+                old_raw := bfs_u32_le(sp, in_sec)
+                bfs_put_u32_le(sp, in_sec, (old_raw & u32(0xF0000000)) | (next_v & u32(0x0FFFFFFF)))
+                ci += u32(1)
+            }
+            $fi := 0
+            nf := int((*vol).num_fats)
+            while fi < nf {
+                flba := (*vol).fat_start_lba + u64(fi) * u64((*vol).fat_size_secs) + fsec
+                if !bfs_raw_write_secs(s, flba, 1, sp) {
+                    << false
+                }
+                fi += 1
+            }
+        }
+
+        // Write file data in multi-sector chunks using raw I/O
+        vsnap_d := *vol
+        data_lba := fat32_cluster_to_lba(&vsnap_d, run_start)
+        full_secs := data_len / 512
+        tail_bytes := data_len - full_secs * 512
+        $done_secs := 0
+        while done_secs < full_secs {
+            $batch := full_secs - done_secs
+            if batch > 64 { batch = 64 }
+            p := ((src as usize) + usize(done_secs * 512)) as *raw u8
+            if !bfs_raw_write_secs(s, data_lba + u64(done_secs), batch, p) {
+                << false
+            }
+            done_secs += batch
+        }
+        if tail_bytes > 0 {
+            mem.memset(sp, u8(0), 512)
+            mem.memcpy(sp, ((src as usize) + usize(full_secs * 512)) as *raw u8, tail_bytes)
+            if !bfs_raw_write_secs(s, data_lba + u64(full_secs), 1, sp) {
+                << false
+            }
+        }
+
+        // Update directory entry & FAT volume tracking
+        if !bfs_read_sec(slot, run.de_lba, sp) {
+            << false
+        }
+        if run.found == u8(0) {
+            mem.memset(((sp as usize) + usize(run.de_off)) as *raw u8, u8(0), 32)
+            mem.memcpy(((sp as usize) + usize(run.de_off)) as *raw u8, n11p, 11)
+            *(((sp as usize) + usize(run.de_off + 11)) as *raw u8) = u8(0x20)
+            bfs_put_u16_le(sp, run.de_off + 14, u16(0x7800))
+            bfs_put_u16_le(sp, run.de_off + 16, u16(0x598B))
+        }
+        bfs_put_u16_le(sp, run.de_off + 22, u16(0x7800))
+        bfs_put_u16_le(sp, run.de_off + 24, u16(0x598B))
+        bfs_put_u16_le(sp, run.de_off + 20, u32_to_u16(run_start >> u32(16)))
+        bfs_put_u16_le(sp, run.de_off + 26, u32_to_u16(run_start))
+        bfs_put_u32_le(sp, run.de_off + 28, u32(data_len))
+        if !bfs_write_sec(slot, run.de_lba, sp) {
+            << false
+        }
+
+        if (*vol).free_clusters >= need_clus {
+            (*vol).free_clusters -= need_clus
+        } else {
+            (*vol).free_clusters = u32(0)
+        }
+        $nh := run_start + need_clus
+        if nh >= max_clus { nh = u32(2) }
+        (*vol).alloc_hint = nh
+        fat32_sync_fsinfo(vol)
+        _ := blkfs_cache_sync_slot(s)
+        blkfs_cache_invalidate_slot(s)
+        << true
+    }
+}
+
+fn fat32_dir_is_empty(vol &Fat32Volume, dir_clus u32) bool {
+    if dir_clus < u32(2) {
+        << true
+    }
+    $cur := dir_clus
+    $steps := 0
+    spc := int(vol.sec_per_clus)
+    slot := int(vol.ops_slot)
+    $sec := [512]u8{}
+    $nm := [16]u8{}
+    unsafe {
+        sp := ($&sec[0]) as *raw u8
+        np := ($&nm[0]) as *raw u8
+        while cur >= u32(2) && cur < BLKFS_FAT32_EOC && steps < 64 {
+            base_lba := fat32_cluster_to_lba(vol, cur)
+            $s := 0
+            while s < spc {
+                if !bfs_read_sec(slot, base_lba + u64(s), sp) { << false }
+                $idx := 0
+                while idx < 16 {
+                    off := idx * 32
+                    first_ch := bfs_u8(sp, off)
+                    if first_ch == u8(0) {
+                        << true
+                    }
+                    attr := bfs_u8(sp, off + 11)
+                    if first_ch != u8(0xE5) && attr != u8(0x0F) && (attr & u8(0x08)) == u8(0) {
+                        nlen := fat32_format_83_name(((sp as usize) + usize(off)) as *raw u8, np)
+                        if !blkfs_is_dot_or_dotdot(np, nlen) {
+                            << false
+                        }
+                    }
+                    idx += 1
+                }
+                s += 1
+            }
+            cur = fat32_next_cluster(vol, cur)
+            steps += 1
+        }
+    }
+    << true
+}
+
+pub fn fat32_mkdir_path(vol *raw Fat32Volume, rel *raw u8, rel_len int) bool {
+    if (vol as usize) == usize(0) {
+        << false
+    }
+    unsafe {
+        if (*vol).mounted == u8(0) {
+            << false
+        }
+        vsnap := *vol
+        $dir_clus := u32(0)
+        $child_off := 0
+        $child_len := 0
+        if !fat32_split_parent_child(&vsnap, rel, rel_len, ($&dir_clus) as *raw u32, ($&child_off) as *raw int, ($&child_len) as *raw int) {
+            << false
+        }
+        child_ptr := ((rel as usize) + usize(child_off)) as *raw u8
+        if !fat32_is_valid_lfn_name(child_ptr, child_len) {
+            << false
+        }
+        $name11 := [12]u8{}
+        n11p := ($&name11[0]) as *raw u8
+        use_lfn := fat32_needs_lfn(child_ptr, child_len, n11p)
+        $need_slots := 1
+        if use_lfn {
+            need_slots = ((child_len + 12) / 13) + 1
+            if need_slots > 6 { << false }
+        }
+        $run := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        if !fat32_dir_find_or_alloc_run(vol, dir_clus, child_ptr, child_len, need_slots, true, ($&run) as *raw Fat32DirRun) || run.found != u8(0) {
+            << false
+        }
+        if use_lfn {
+            vsnap_cur := *vol
+            if !fat32_generate_basis_83(&vsnap_cur, dir_clus, child_ptr, child_len, n11p) {
+                << false
+            }
+        }
+        dclus := fat32_alloc_cluster(vol, u32(0))
+        if dclus < u32(2) {
+            << false
+        }
+        slot := int((*vol).ops_slot)
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        s_dot := ".          "
+        s_dot2 := "..         "
+        bfs_write_lit(sp, 0, &s_dot)
+        *(((sp as usize) + usize(11)) as *raw u8) = u8(0x10)
+        bfs_put_u16_le(sp, 20, u32_to_u16(dclus >> u32(16)))
+        bfs_put_u16_le(sp, 26, u32_to_u16(dclus))
+
+        bfs_write_lit(sp, 32, &s_dot2)
+        *(((sp as usize) + usize(32 + 11)) as *raw u8) = u8(0x10)
+        $p_ref := dir_clus
+        if p_ref == (*vol).root_cluster { p_ref = u32(0) }
+        bfs_put_u16_le(sp, 32 + 20, u32_to_u16(p_ref >> u32(16)))
+        bfs_put_u16_le(sp, 32 + 26, u32_to_u16(p_ref))
+        dir_base_lba := fat32_cluster_to_lba(&vsnap, dclus)
+        if !bfs_write_sec(slot, dir_base_lba, sp) {
+            fat32_free_chain(vol, dclus)
+            << false
+        }
+        if vsnap.sec_per_clus > u8(1) {
+            mem.memset(sp, u8(0), 512)
+            $zs := 1
+            while zs < int(vsnap.sec_per_clus) {
+                if !bfs_write_sec(slot, dir_base_lba + u64(zs), sp) {
+                    fat32_free_chain(vol, dclus)
+                    << false
+                }
+                zs += 1
+            }
+        }
+
+        if use_lfn && !fat32_write_lfn_slots(slot, &run, n11p, child_ptr, child_len) {
+            fat32_free_chain(vol, dclus)
+            << false
+        }
+        de_lba := run.de_lba
+        de_off := run.de_off
+        if !bfs_read_sec(slot, de_lba, sp) {
+            fat32_free_chain(vol, dclus)
+            << false
+        }
+        mem.memset(((sp as usize) + usize(de_off)) as *raw u8, u8(0), 32)
+        mem.memcpy(((sp as usize) + usize(de_off)) as *raw u8, n11p, 11)
+        *(((sp as usize) + usize(de_off + 11)) as *raw u8) = u8(0x10)
+        bfs_put_u16_le(sp, de_off + 14, u16(0x7800))
+        bfs_put_u16_le(sp, de_off + 16, u16(0x598B))
+        bfs_put_u16_le(sp, de_off + 20, u32_to_u16(dclus >> u32(16)))
+        bfs_put_u16_le(sp, de_off + 26, u32_to_u16(dclus))
+        bfs_put_u32_le(sp, de_off + 28, u32(0))
+        if !bfs_write_sec(slot, de_lba, sp) {
+            fat32_free_chain(vol, dclus)
+            << false
+        }
+        << true
+    }
+}
+
+pub fn fat32_unlink_path(vol *raw Fat32Volume, rel *raw u8, rel_len int) bool {
+    if (vol as usize) == usize(0) {
+        << false
+    }
+    unsafe {
+        if (*vol).mounted == u8(0) {
+            << false
+        }
+        vsnap := *vol
+        $dir_clus := u32(0)
+        $child_off := 0
+        $child_len := 0
+        if !fat32_split_parent_child(&vsnap, rel, rel_len, ($&dir_clus) as *raw u32, ($&child_off) as *raw int, ($&child_len) as *raw int) {
+            << false
+        }
+        child_ptr := ((rel as usize) + usize(child_off)) as *raw u8
+        if blkfs_is_dot_or_dotdot(child_ptr, child_len) {
+            << false
+        }
+        $run := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        if !fat32_dir_find_or_alloc_run(vol, dir_clus, child_ptr, child_len, 1, false, ($&run) as *raw Fat32DirRun) || run.found == u8(0) {
+            << false
+        }
+        de_lba := run.de_lba
+        de_off := run.de_off
+        slot := int((*vol).ops_slot)
+        $sec := [512]u8{}
+        sp := ($&sec[0]) as *raw u8
+        if !bfs_read_sec(slot, de_lba, sp) {
+            << false
+        }
+        attr := bfs_u8(sp, de_off + 11)
+        hi := u32(bfs_u16_le(sp, de_off + 20))
+        lo := u32(bfs_u16_le(sp, de_off + 26))
+        eclus := (hi << u32(16)) | lo
+        if (attr & u8(0x10)) != u8(0) && !fat32_dir_is_empty(&vsnap, eclus) {
+            << false
+        }
+        if !fat32_tombstone_run(slot, &run) {
+            << false
+        }
+        if eclus >= u32(2) {
+            fat32_free_chain(vol, eclus)
+        }
+        << true
+    }
+}
+
+fn fat32_tombstone_run(slot int, run &Fat32DirRun) bool {
+    $sec := [512]u8{}
+    unsafe {
+        sp := ($&sec[0]) as *raw u8
+        if !bfs_read_sec(slot, run.de_lba, sp) {
+            << false
+        }
+        *(((sp as usize) + usize(run.de_off)) as *raw u8) = u8(0xE5)
+        if !bfs_write_sec(slot, run.de_lba, sp) {
+            << false
+        }
+        $li := 0
+        lcnt := int(run.lfn_cnt)
+        while li < lcnt && li < 6 {
+            llba := run.lfn_lbas[li]
+            loff := int(run.lfn_offs[li])
+            if bfs_read_sec(slot, llba, sp) {
+                *(((sp as usize) + usize(loff)) as *raw u8) = u8(0xE5)
+                _ := bfs_write_sec(slot, llba, sp)
+            }
+            li += 1
+        }
+    }
+    << true
+}
+
+
+pub fn fat32_rename_path(vol *raw Fat32Volume, src_rel *raw u8, src_len int, dst_rel *raw u8, dst_len int) bool {
+    if (vol as usize) == usize(0) {
+        << false
+    }
+    unsafe {
+        if (*vol).mounted == u8(0) {
+            << false
+        }
+        rel_cmp := blkfs_check_rename_rels(src_rel, src_len, dst_rel, dst_len, true)
+        if rel_cmp < 0 { << false }
+        vsnap := *vol
+        if rel_cmp == 1 {
+            << fat32_stat_path(&vsnap, src_rel, src_len, 0 as *raw u64, 0 as *raw u32, 0 as *raw u64)
+        }
+        $src_dir_clus := u32(0)
+        $src_off := 0
+        $src_clen := 0
+        if !fat32_split_parent_child(&vsnap, src_rel, src_len, ($&src_dir_clus) as *raw u32, ($&src_off) as *raw int, ($&src_clen) as *raw int) {
+            << false
+        }
+        src_ptr := ((src_rel as usize) + usize(src_off)) as *raw u8
+        if blkfs_is_dot_or_dotdot(src_ptr, src_clen) { << false }
+        $src_run := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        if !fat32_dir_find_or_alloc_run(vol, src_dir_clus, src_ptr, src_clen, 1, false, ($&src_run) as *raw Fat32DirRun) || src_run.found == u8(0) {
+            << false
+        }
+        slot := int((*vol).ops_slot)
+        $sec := [512]u8{}
+        $src_de := [32]u8{}
+        sp := ($&sec[0]) as *raw u8
+        sdep := ($&src_de[0]) as *raw u8
+        if !bfs_read_sec(slot, src_run.de_lba, sp) {
+            << false
+        }
+        mem.memcpy(sdep, ((sp as usize) + usize(src_run.de_off)) as *raw u8, 32)
+        src_attr := src_de[11]
+        src_is_dir := (src_attr & u8(0x10)) != u8(0)
+        src_hi := u32(bfs_u16_le(sdep, 20))
+        src_lo := u32(bfs_u16_le(sdep, 26))
+        src_clus := (src_hi << u32(16)) | src_lo
+
+        $dst_dir_clus := u32(0)
+        $dst_off := 0
+        $dst_clen := 0
+        if !fat32_split_parent_child(&vsnap, dst_rel, dst_len, ($&dst_dir_clus) as *raw u32, ($&dst_off) as *raw int, ($&dst_clen) as *raw int) {
+            << false
+        }
+        dst_ptr := ((dst_rel as usize) + usize(dst_off)) as *raw u8
+        if !fat32_is_valid_lfn_name(dst_ptr, dst_clen) {
+            << false
+        }
+
+        $src_tombstoned := false
+        $chk_dst := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        if fat32_dir_find_or_alloc_run(vol, dst_dir_clus, dst_ptr, dst_clen, 1, false, ($&chk_dst) as *raw Fat32DirRun) && chk_dst.found != u8(0) {
+            if chk_dst.de_lba == src_run.de_lba && chk_dst.de_off == src_run.de_off {
+                if !fat32_tombstone_run(slot, &src_run) {
+                    << false
+                }
+                src_tombstoned = true
+            } else {
+                if !bfs_read_sec(slot, chk_dst.de_lba, sp) { << false }
+                dst_attr := bfs_u8(sp, chk_dst.de_off + 11)
+                dst_is_dir := (dst_attr & u8(0x10)) != u8(0)
+                if src_is_dir != dst_is_dir { << false }
+                dst_hi := u32(bfs_u16_le(sp, chk_dst.de_off + 20))
+                dst_lo := u32(bfs_u16_le(sp, chk_dst.de_off + 26))
+                dst_clus := (dst_hi << u32(16)) | dst_lo
+                if dst_is_dir && !fat32_dir_is_empty(&vsnap, dst_clus) { << false }
+                if !fat32_unlink_path(vol, dst_rel, dst_len) { << false }
+            }
+        }
+
+        $name11 := [12]u8{}
+        n11p := ($&name11[0]) as *raw u8
+        use_lfn := fat32_needs_lfn(dst_ptr, dst_clen, n11p)
+        $need_slots := 1
+        if use_lfn {
+            need_slots = ((dst_clen + 12) / 13) + 1
+            if need_slots > 6 { << false }
+        }
+        $dst_run := Fat32DirRun{
+            found: u8(0), cnt: u8(0), lfn_cnt: u8(0), pad0: u8(0), de_off: 0, de_lba: u64(0),
+            lbas: [7]u64{}, offs: [7]u16{}, pad1: u16(0), lfn_lbas: [6]u64{}, lfn_offs: [6]u16{}, pad2: u32(0)
+        }
+        if !fat32_dir_find_or_alloc_run(vol, dst_dir_clus, dst_ptr, dst_clen, need_slots, true, ($&dst_run) as *raw Fat32DirRun) || dst_run.found != u8(0) {
+            << false
+        }
+        if use_lfn {
+            vsnap_cur := *vol
+            if !fat32_generate_basis_83(&vsnap_cur, dst_dir_clus, dst_ptr, dst_clen, n11p) {
+                << false
+            }
+            if !fat32_write_lfn_slots(slot, &dst_run, n11p, dst_ptr, dst_clen) {
+                << false
+            }
+        }
+        if !bfs_read_sec(slot, dst_run.de_lba, sp) {
+            << false
+        }
+        mem.memcpy(((sp as usize) + usize(dst_run.de_off)) as *raw u8, sdep, 32)
+        mem.memcpy(((sp as usize) + usize(dst_run.de_off)) as *raw u8, n11p, 11)
+        *(((sp as usize) + usize(dst_run.de_off + 12)) as *raw u8) = u8(0)
+        if !bfs_write_sec(slot, dst_run.de_lba, sp) {
+            << false
+        }
+        if !src_tombstoned {
+            if !fat32_tombstone_run(slot, &src_run) {
+                << false
+            }
+        }
+        if src_is_dir && dst_dir_clus != src_dir_clus && src_clus >= u32(2) {
+            vsnap_d := *vol
+            dlba := fat32_cluster_to_lba(&vsnap_d, src_clus)
+            if bfs_read_sec(slot, dlba, sp) {
+                $p_ref := dst_dir_clus
+                if p_ref == vsnap_d.root_cluster { p_ref = u32(0) }
+                bfs_put_u16_le(sp, 32 + 20, u32_to_u16(p_ref >> u32(16)))
+                bfs_put_u16_le(sp, 32 + 26, u32_to_u16(p_ref))
+                _ := bfs_write_sec(slot, dlba, sp)
+            }
+        }
+        << true
+    }
+}
+
+pub fn fat32_enum_files_tsv(vol &Fat32Volume, mount_pfx &string, dst *raw u8, max_len int, cur_len int) int {
+    if vol.mounted == u8(0) || (dst as usize) == usize(0) || mount_pfx.len <= 0 || mount_pfx.len >= 32 {
+        << cur_len
+    }
+    $pfx_buf := [32]u8{}
+    for pi in 0:mount_pfx.len {
+        pfx_buf[pi] = u8(mount_pfx[pi] & 255)
+    }
+    spc := int(vol.sec_per_clus)
+    $sec := [512]u8{}
+    $nm := [64]u8{}
+    $jbuf := [64]u8{}
+    $subdirs := [16]BlkfsSubdirRec{}
+    $lfn := Fat32LfnAcc{
+        valid: u8(0), chk: u8(0), expect: u8(0), cnt: u8(0), len: u8(0),
+        pad0: u8(0), pad1: u16(0), lbas: [6]u64{}, offs: [6]u16{}, pad2: u32(0), buf: [64]u8{}
+    }
+    $q_head := 0
+    $q_tail := 1
+    subdirs[0] = BlkfsSubdirRec{id: vol.root_cluster, nlen: u8(0), pad0: u8(0), pad1: u16(0), name: [64]u8{}}
+    $out_len := cur_len
+    unsafe {
+        pp := ($&pfx_buf[0]) as *raw u8
+        sp := ($&sec[0]) as *raw u8
+        np := ($&nm[0]) as *raw u8
+        jp := ($&jbuf[0]) as *raw u8
+        lp := ($&lfn) as *raw Fat32LfnAcc
+
+        while q_head < q_tail {
+            $par_buf := [64]u8{}
+            par_l := int(subdirs[q_head].nlen)
+            for cpi in 0:par_l { par_buf[cpi] = subdirs[q_head].name[cpi] }
+            par_p := ($&par_buf[0]) as *raw u8
+            $scur := subdirs[q_head].id
+            q_head += 1
+            $ssteps := 0
+            $done_dir := false
+            fat32_lfn_reset(lp)
+            while scur >= u32(2) && scur < BLKFS_FAT32_EOC && ssteps < 16 && !done_dir {
+                base_lba := fat32_cluster_to_lba(vol, scur)
+                $s := 0
+                while s < spc && !done_dir {
+                    slba := base_lba + u64(s)
+                    if !bfs_read_sec(int(vol.ops_slot), slba, sp) {
+                        done_dir = true
+                        <-
+                    }
+                    $idx := 0
+                    while idx < 16 {
+                        off := idx * 32
+                        first_ch := bfs_u8(sp, off)
+                        if first_ch == u8(0) {
+                            done_dir = true
+                            <-
+                        }
+                        attr := bfs_u8(sp, off + 11)
+                        if first_ch == u8(0xE5) {
+                            fat32_lfn_reset(lp)
+                        } else if attr == u8(0x0F) {
+                            fat32_lfn_feed(lp, sp, off, slba)
+                        } else if (attr & u8(0x08)) == u8(0) {
+                            de := ((sp as usize) + usize(off)) as *raw u8
+                            nlen := fat32_entry_extract_name(&lfn, de, np)
+                            if !blkfs_is_dot_or_dotdot(np, nlen) {
+                                hi := u32(bfs_u16_le(sp, off + 20))
+                                lo := u32(bfs_u16_le(sp, off + 26))
+                                eclus := (hi << u32(16)) | lo
+                                esize := bfs_u32_le(sp, off + 28)
+                                if (attr & u8(0x10)) != u8(0) {
+                                    jlen := blkfs_join_rel_dir(par_p, par_l, np, nlen, jp)
+                                    if jlen > 0 {
+                                        out_len = blkfs_emit_tsv_dir_entry(dst, max_len, out_len, pp, mount_pfx.len, jp, jlen)
+                                        if q_tail < 16 && eclus >= u32(2) {
+                                            $sname := [64]u8{}
+                                            for ki in 0:jlen { sname[ki] = jbuf[ki] }
+                                            subdirs[q_tail] = BlkfsSubdirRec{
+                                                id: eclus,
+                                                nlen: u8(jlen),
+                                                pad0: u8(0),
+                                                pad1: u16(0),
+                                                name: sname
+                                            }
+                                            q_tail += 1
+                                        }
+                                    }
+                                } else {
+                                    out_len = blkfs_emit_tsv_entry(dst, max_len, out_len, pp, mount_pfx.len, par_p, par_l, np, nlen, u64(esize))
+                                }
+                            }
+                            fat32_lfn_reset(lp)
+                        } else {
+                            fat32_lfn_reset(lp)
+                        }
+                        idx += 1
+                    }
+                    s += 1
+                }
+                scur = fat32_next_cluster(vol, scur)
+                ssteps += 1
+            }
+        }
+    }
+    << out_len
+}
+

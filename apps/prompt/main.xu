@@ -8,6 +8,7 @@
 #unicode/utf8
 #xuos/compositor
 #xuos/sys
+#xuos/xdf
 
 // === Standalone Prompt Ring-3 Native App (/apps/XuPrompt.xapp) ===
 // Official Name: 令台 / Prompt (org.xulang.prompt)
@@ -16,37 +17,6 @@
 // No network (xuos.net.tcp), no locale write (xuos.settings.locale), no power (xuos.sys.power).
 
 // Official XU Brand Master Manual v2.6.0 Palette
-const XU_BRAND_500 = 0xE11D48
-const XU_BRAND_GLOW = 0xFF385C
-const XU_AMBER = 0xF59E0B
-const XU_SUCCESS = 0x10B981
-const XU_SKY = 0x38BDF8
-
-const XU_DARK_CANVAS = 0x0A090D
-const XU_DARK_SURFACE = 0x121018
-const XU_DARK_ELEVATED = 0x1A1824
-const XU_DARK_BORDER = 0x2A2738
-const XU_DARK_TEXT = 0xF8FAFC
-const XU_DARK_MUTED = 0x94A3B8
-
-const XU_LIGHT_CANVAS = 0xF1F3F5
-const XU_LIGHT_SURFACE = 0xFFFFFF
-const XU_LIGHT_ELEVATED = 0xFAF9F6
-const XU_LIGHT_BORDER = 0xCBD5E1
-const XU_LIGHT_TEXT = 0x111827
-const XU_LIGHT_MUTED = 0x64748B
-
-const KEY_UP = 256
-const KEY_DOWN = 257
-const KEY_LEFT = 258
-const KEY_RIGHT = 259
-const KEY_HOME = 260
-const KEY_END = 261
-const KEY_PGUP = 262
-const KEY_PGDN = 263
-
-const MOD_CTRL = 2
-const MOD_CMD = 8
 
 static $g_prm_w int = 1280
 static $g_prm_h int = 800
@@ -99,212 +69,38 @@ struct PromptState {
     rev_pos int
 }
 
-fn clamp_i(v int, lo int, hi int) int {
-    if v < lo { << lo }
-    if v > hi { << hi }
-    << v
-}
+fn clamp_i(v int, lo int, hi int) int { << xdf.clamp_i(v, lo, hi) }
 
 fn max_i(a int, b int) int {
     if a > b { << a }
     << b
 }
 
-fn sel_i(cond bool, a int, b int) int {
-    if cond { << a }
-    << b
-}
+fn sel_i(cond bool, a int, b int) int { << xdf.sel_i(cond, a, b) }
 
-fn safe_atoi(s &string) int {
-    << strconv.atoi(s) >>> (err) { << 0 }
-}
+fn safe_atoi(s &string) int { << xdf.safe_atoi(s) }
 
-fn read_i32(buf &string, off int) int {
-    $v := (buf[off] & 255) |
-          ((buf[off + 1] & 255) << 8) |
-          ((buf[off + 2] & 255) << 16) |
-          ((buf[off + 3] & 255) << 24)
-    if (v & 0x80000000) != 0 { v = v - 0x100000000 }
-    << v
-}
+fn read_i32(buf &string, off int) int { << xdf.read_i32_le(buf, off) }
 
-fn try_read_ro(path string, fallback string) string {
-    << os.read(path) >>> (err) { << fallback }
-}
+fn try_read_ro(path string, fallback string) string { << xdf.try_read_ro(path, fallback) }
 
-fn try_load_ttf(fstack $&font.FontStack, path string, face_id int) {
-    raw := try_read_ro(path, "")
-    if raw.len <= 1000 { << }
-    bytes := font.bytes_from_string(&raw)
-    face := font.parse_ttf(&bytes, 0, face_id) >>> (err) { << }
-    _ := fstack.add_face(face)
-}
+fn try_load_ttf(fstack $&font.FontStack, path string, face_id int) { xdf.try_load_ttf(fstack, path, face_id) }
 
-fn blend_px(base *raw u32, idx int, rgb int, alpha int) {
-    if alpha <= 0 { << }
-    sr := (rgb >> 16) & 255
-    sg := (rgb >> 8) & 255
-    sb := rgb & 255
-    unsafe {
-        p := ((base as usize) + usize(idx * 4)) as *raw u32
-        if alpha >= 255 {
-            *p = u32(0xFF000000) | u32(sr << 16) | u32(sg << 8) | u32(sb)
-            <<
-        }
-        dst := int(*p)
-        dr := (dst >> 16) & 255
-        dg := (dst >> 8) & 255
-        db := dst & 255
-        ia := 255 - alpha
-        nr := (sr * alpha + dr * ia + 127) >> 8
-        ng := (sg * alpha + dg * ia + 127) >> 8
-        nb := (sb * alpha + db * ia + 127) >> 8
-        *p = u32(0xFF000000) | u32(nr << 16) | u32(ng << 8) | u32(nb)
-    }
-}
+fn blend_px(base *raw u32, idx int, rgb int, alpha int) { xdf.blend_px_rgb(base, idx, rgb, alpha) }
 
-fn fill_rect(base *raw u32, x int, y int, w int, h int, rgb int, alpha int) {
-    x0 := clamp_i(x, 0, prm_w())
-    y0 := clamp_i(y, 0, prm_h())
-    x1 := clamp_i(x + w, 0, prm_w())
-    y1 := clamp_i(y + h, 0, prm_h())
-    if x0 >= x1 || y0 >= y1 { << }
-    if alpha >= 255 {
-        packed := u32(0xFF000000) | u32(rgb & 0xFFFFFF)
-        unsafe {
-            $py := y0
-            while py < y1 {
-                row := py * prm_w()
-                $px := x0
-                while px < x1 {
-                    *(((base as usize) + usize((row + px) * 4)) as *raw u32) = packed
-                    px += 1
-                }
-                py += 1
-            }
-        }
-        <<
-    }
-    $py := y0
-    while py < y1 {
-        row := py * prm_w()
-        $px := x0
-        while px < x1 {
-            blend_px(base, row + px, rgb, alpha)
-            px += 1
-        }
-        py += 1
-    }
-}
+fn fill_rect(base *raw u32, x int, y int, w int, h int, rgb int, alpha int) { xdf.fill_rect_clipped(base, prm_w(), prm_w(), prm_h(), x, y, w, h, rgb, alpha) }
 
-fn stroke_rect(base *raw u32, x int, y int, w int, h int, rgb int, alpha int) {
-    fill_rect(base, x, y, w, 1, rgb, alpha)
-    fill_rect(base, x, y + h - 1, w, 1, rgb, alpha)
-    fill_rect(base, x, y, 1, h, rgb, alpha)
-    fill_rect(base, x + w - 1, y, 1, h, rgb, alpha)
-}
+fn stroke_rect(base *raw u32, x int, y int, w int, h int, rgb int, alpha int) { xdf.stroke_rect_clipped(base, prm_w(), prm_w(), prm_h(), x, y, w, h, rgb, alpha) }
 
-fn utf8_cp(text &string, pos int) int {
-    << utf8.decode(text, pos) >>> (err) { << 63 }
-}
+fn utf8_cp(text &string, pos int) int { << xdf.utf8_cp(text, pos) }
 
-fn utf8_w(text &string, pos int) int {
-    << utf8.decode_width(text, pos) >>> (err) { << 1 }
-}
+fn utf8_w(text &string, pos int) int { << xdf.utf8_w(text, pos) }
 
-fn draw_text_span(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
-                  x f64, y f64, size f64, rgb int, alpha int, bold bool,
-                  text &string, cx0 int, cy0 int, cx1 int, cy1 int) f64 {
-    if alpha <= 0 || text.len == 0 || size <= 0.0 { << x }
-    lm := fstack.line_metrics(size) >>> (err) { << x }
-    $pen_x := x
-    baseline_y := y + lm.ascent
-    lx0 := clamp_i(cx0, 0, prm_w())
-    ly0 := clamp_i(cy0, 0, prm_h())
-    lx1 := clamp_i(cx1, 0, prm_w())
-    ly1 := clamp_i(cy1, 0, prm_h())
-    $pos := 0
-    while pos < text.len {
-        if pen_x > f64(lx1) + size { <- }
-        cp := utf8_cp(text, pos)
-        $step := utf8_w(text, pos)
-        if step < 1 { step = 1 }
-        if cp == 9 {
-            pen_x += size * 2.0
-            pos += step
-            ->
-        }
-        if cp < 32 {
-            pos += step
-            ->
-        }
-        entry := atl.get_codepoint(fstack, cp, size) >>> (err) {
-            pos += step
-            ->
-        }
-        if entry.has_ink {
-            gx0 := int(pen_x + 0.5) + entry.offset_x
-            gy0 := int(baseline_y + 0.5) + entry.offset_y
-            if gx0 + entry.w + 1 > lx0 && gx0 < lx1 && gy0 + entry.h > ly0 && gy0 < ly1 {
-                $gy := 0
-                while gy < entry.h {
-                    py := gy0 + gy
-                    if py >= ly0 && py < ly1 {
-                        row := py * prm_w()
-                        $gx := 0
-                        while gx < entry.w {
-                            px := gx0 + gx
-                            cov := atl.sample_alpha(entry.x + gx, entry.y + gy)
-                            if cov > 0 {
-                                ea := (cov * alpha + 127) >> 8
-                                if px >= lx0 && px < lx1 {
-                                    blend_px(base, row + px, rgb, ea)
-                                }
-                                if bold && (px + 1) >= lx0 && (px + 1) < lx1 {
-                                    blend_px(base, row + px + 1, rgb, (ea * 150) >> 8)
-                                }
-                            }
-                            gx += 1
-                        }
-                    }
-                    gy += 1
-                }
-            }
-        }
-        $adv := entry.advance_x
-        if bold { adv += 0.45 }
-        pen_x += adv
-        pos += step
-    }
-    << pen_x
-}
+fn draw_text_span(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, x f64, y f64, size f64, rgb int, alpha int, bold bool, text &string, cx0 int, cy0 int, cx1 int, cy1 int) f64 { << xdf.draw_text_span_clipped(base, prm_w(), prm_w(), prm_h(), fstack, atl, x, y, size, rgb, alpha, bold, text, cx0, cy0, cx1, cy1) }
 
-fn draw_text(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
-             x f64, y f64, size f64, rgb int, alpha int, bold bool,
-             text string, cx0 int, cy0 int, cx1 int, cy1 int) {
-    _ := draw_text_span(base, fstack, atl, x, y, size, rgb, alpha, bold, &text, cx0, cy0, cx1, cy1)
-}
+fn draw_text(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, x f64, y f64, size f64, rgb int, alpha int, bold bool, text string, cx0 int, cy0 int, cx1 int, cy1 int) { xdf.draw_text_clipped(base, prm_w(), prm_w(), prm_h(), fstack, atl, x, y, size, rgb, alpha, bold, text, cx0, cy0, cx1, cy1) }
 
-fn text_width(fstack &font.FontStack, atl $&font.GlyphAtlas, size f64, text &string) f64 {
-    $w := 0.0
-    $pos := 0
-    while pos < text.len {
-        cp := utf8_cp(text, pos)
-        $step := utf8_w(text, pos)
-        if step < 1 { step = 1 }
-        if cp == 9 {
-            w += size * 2.0
-        } else if cp >= 32 {
-            entry := atl.get_codepoint(fstack, cp, size) >>> (err) {
-                pos += step
-                ->
-            }
-            w += entry.advance_x
-        }
-        pos += step
-    }
-    << w
-}
+fn text_width(fstack &font.FontStack, atl $&font.GlyphAtlas, size f64, text &string) f64 { << xdf.text_width(fstack, atl, size, text) }
 
 fn ascii_char(key int) string {
     tbl := " !\"#\$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
@@ -886,10 +682,7 @@ fn (st $&PromptState) exec_cmd(raw string) {
     st.has_last_ms = true
 }
 
-fn sel_s(cond bool, a string, b string) string {
-    if cond { << a }
-    << b
-}
+fn sel_s(cond bool, a string, b string) string { << xdf.sel_s(cond, a, b) }
 
 fn pad_right(s string, width int) string {
     $out := s + ""
@@ -1026,20 +819,20 @@ fn draw_tooltip(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, ax
 
 fn render_prompt(base *raw u32, st &PromptState, fstack &font.FontStack, atl $&font.GlyphAtlas,
                  mfstack &font.FontStack, matl $&font.GlyphAtlas, mx int, my int) {
-    bg := sel_i(st.dark, XU_DARK_CANVAS, XU_LIGHT_CANVAS)
-    surf := sel_i(st.dark, XU_DARK_SURFACE, XU_LIGHT_SURFACE)
-    elev := sel_i(st.dark, XU_DARK_ELEVATED, XU_LIGHT_ELEVATED)
-    bdr := sel_i(st.dark, XU_DARK_BORDER, XU_LIGHT_BORDER)
-    fg := sel_i(st.dark, XU_DARK_TEXT, XU_LIGHT_TEXT)
-    muted := sel_i(st.dark, XU_DARK_MUTED, XU_LIGHT_MUTED)
+    bg := sel_i(st.dark, xdf.XU_DARK_CANVAS, xdf.XU_LIGHT_CANVAS)
+    surf := sel_i(st.dark, xdf.XU_DARK_SURFACE, xdf.XU_LIGHT_SURFACE)
+    elev := sel_i(st.dark, xdf.XU_DARK_ELEVATED, xdf.XU_LIGHT_ELEVATED)
+    bdr := sel_i(st.dark, xdf.XU_DARK_BORDER, xdf.XU_LIGHT_BORDER)
+    fg := sel_i(st.dark, xdf.XU_DARK_TEXT, xdf.XU_LIGHT_TEXT)
+    muted := sel_i(st.dark, xdf.XU_DARK_MUTED, xdf.XU_LIGHT_MUTED)
 
     fill_rect(base, 0, 0, prm_w(), prm_h(), bg, 255)
 
     // Header bar (y = 0..54)
     fill_rect(base, 0, 0, prm_w(), 54, elev, 255)
-    fill_rect(base, 0, 53, prm_w(), 1, XU_AMBER, 170)
+    fill_rect(base, 0, 53, prm_w(), 1, xdf.XU_AMBER, 170)
 
-    fill_rect(base, 18, 12, 30, 30, XU_AMBER, 255)
+    fill_rect(base, 18, 12, 30, 30, xdf.XU_AMBER, 255)
     draw_text(base, fstack, atl, 25.0, 18.0, 16.0, 0x0A090D, 255, false, xi_icon(0xE931), 18, 12, 48, 42)
 
     line_h := 22
@@ -1058,20 +851,20 @@ fn render_prompt(base *raw u32, st &PromptState, fstack &font.FontStack, atl $&f
     h_thm := mx >= 1076 && mx <= 1112 && my >= 12 && my <= 42
     h_cls := mx >= 1124 && mx <= 1262 && my >= 12 && my <= 42
 
-    fill_rect(base, 992, 12, 36, 30, sel_i(h_rev || st.rev_open, XU_SKY, surf), 255)
-    stroke_rect(base, 992, 12, 36, 30, sel_i(st.rev_open, XU_SKY, bdr), 255)
+    fill_rect(base, 992, 12, 36, 30, sel_i(h_rev || st.rev_open, xdf.XU_SKY, surf), 255)
+    stroke_rect(base, 992, 12, 36, 30, sel_i(st.rev_open, xdf.XU_SKY, bdr), 255)
     draw_text(base, fstack, atl, 1002.0, 18.0, 15.0, sel_i(h_rev || st.rev_open, 0x0A090D, fg), 255, false, xi_icon(0xEA34), 992, 12, 1028, 42)
 
-    fill_rect(base, 1034, 12, 36, 30, sel_i(h_clr, XU_SKY, surf), 255)
+    fill_rect(base, 1034, 12, 36, 30, sel_i(h_clr, xdf.XU_SKY, surf), 255)
     stroke_rect(base, 1034, 12, 36, 30, bdr, 255)
     draw_text(base, fstack, atl, 1044.0, 18.0, 15.0, sel_i(h_clr, 0x0A090D, fg), 255, false, xi_icon(0xEA42), 1034, 12, 1070, 42)
 
-    fill_rect(base, 1076, 12, 36, 30, sel_i(h_thm, XU_AMBER, surf), 255)
+    fill_rect(base, 1076, 12, 36, 30, sel_i(h_thm, xdf.XU_AMBER, surf), 255)
     stroke_rect(base, 1076, 12, 36, 30, bdr, 255)
-    draw_text(base, fstack, atl, 1086.0, 18.0, 15.0, sel_i(h_thm, 0x0A090D, XU_AMBER), 255, false, xi_icon(sel_i(st.dark, 0xE9F4, 0xE9F5)), 1076, 12, 1112, 42)
+    draw_text(base, fstack, atl, 1086.0, 18.0, 15.0, sel_i(h_thm, 0x0A090D, xdf.XU_AMBER), 255, false, xi_icon(sel_i(st.dark, 0xE9F4, 0xE9F5)), 1076, 12, 1112, 42)
 
-    fill_rect(base, 1124, 12, 138, 30, sel_i(h_cls, XU_BRAND_500, surf), 255)
-    stroke_rect(base, 1124, 12, 138, 30, sel_i(h_cls, XU_BRAND_GLOW, bdr), 255)
+    fill_rect(base, 1124, 12, 138, 30, sel_i(h_cls, xdf.XU_BRAND_500, surf), 255)
+    stroke_rect(base, 1124, 12, 138, 30, sel_i(h_cls, xdf.XU_BRAND_GLOW, bdr), 255)
     draw_text(base, fstack, atl, 1138.0, 19.0, 12.0, sel_i(h_cls, 0xFFFFFF, fg), 255, true, prompt_tr(&st.loc, "prompt.btn_close"), 1126, 12, 1260, 42)
 
     // Terminal output area
@@ -1090,9 +883,9 @@ fn render_prompt(base *raw u32, st &PromptState, fstack &font.FontStack, atl $&f
         ln := st.lines[idx]
         ly := 78 + r * line_h
         $col := fg
-        if strings.has_prefix(&ln, "xuos:") { col = XU_SKY }
-        else if strings.contains(&ln, "OK") || strings.contains(&ln, "PASS") { col = XU_SUCCESS }
-        else if strings.contains(&ln, "error") || strings.contains(&ln, "FAIL") || strings.contains(&ln, "unknown") { col = XU_BRAND_GLOW }
+        if strings.has_prefix(&ln, "xuos:") { col = xdf.XU_SKY }
+        else if strings.contains(&ln, "OK") || strings.contains(&ln, "PASS") { col = xdf.XU_SUCCESS }
+        else if strings.contains(&ln, "error") || strings.contains(&ln, "FAIL") || strings.contains(&ln, "unknown") { col = xdf.XU_BRAND_GLOW }
         draw_text(base, mfstack, matl, 32.0, f64(ly), 13.4, col, 250, false, ln + "", 24, 68, prm_w() - 34, sb_y - 14)
         r += 1
         idx += 1
@@ -1102,11 +895,11 @@ fn render_prompt(base *raw u32, st &PromptState, fstack &font.FontStack, atl $&f
     if sc == 0 {
         py := 78 + r * line_h
         prefix := "xuos:" + st.cwd + " % "
-        p_end := draw_text_span(base, mfstack, matl, 32.0, f64(py), 13.4, XU_AMBER, 255, true, &prefix, 24, 68, prm_w() - 34, sb_y - 14)
+        p_end := draw_text_span(base, mfstack, matl, 32.0, f64(py), 13.4, xdf.XU_AMBER, 255, true, &prefix, 24, 68, prm_w() - 34, sb_y - 14)
         _ := draw_text_span(base, mfstack, matl, p_end, f64(py), 13.4, fg, 255, false, &st.input, 24, 68, prm_w() - 34, sb_y - 14)
         cur_sub := st.input[0:clamp_i(st.cursor, 0, st.input.len)]
         cx := p_end + text_width(mfstack, matl, 13.4, &cur_sub)
-        fill_rect(base, int(cx), py + 2, 2, 17, XU_BRAND_GLOW, 255)
+        fill_rect(base, int(cx), py + 2, 2, 17, xdf.XU_BRAND_GLOW, 255)
     }
 
     // Scrollbar indicator when scrollback exceeds viewport
@@ -1121,16 +914,16 @@ fn render_prompt(base *raw u32, st &PromptState, fstack &font.FontStack, atl $&f
             thumb_h = clamp_i((scr_h * max_rows) / nlines, 28, scr_h)
         }
         thumb_y := scr_y + ((scr_h - thumb_h) * (max_sc - sc)) / max_sc
-        fill_rect(base, sb_x, thumb_y, 6, thumb_h, sel_i(sc > 0, XU_AMBER, muted), 230)
+        fill_rect(base, sb_x, thumb_y, 6, thumb_h, sel_i(sc > 0, xdf.XU_AMBER, muted), 230)
     }
 
     // Floating Reverse History Search Bar (Cmd+R)
     if st.rev_open {
         rev_y := sb_y - 46
         fill_rect(base, 24, rev_y, 660, 32, elev, 252)
-        stroke_rect(base, 24, rev_y, 660, 32, XU_SKY, 255)
+        stroke_rect(base, 24, rev_y, 660, 32, xdf.XU_SKY, 255)
         rlbl := "(reverse-i-search) `" + st.rev_query + "`: "
-        r_end := draw_text_span(base, mfstack, matl, 34.0, f64(rev_y + 8), 12.6, XU_SKY, 255, true, &rlbl, 28, rev_y, 420, rev_y + 30)
+        r_end := draw_text_span(base, mfstack, matl, 34.0, f64(rev_y + 8), 12.6, xdf.XU_SKY, 255, true, &rlbl, 28, rev_y, 420, rev_y + 30)
         rm_disp := sel_s(st.rev_match.len > 0, st.rev_match + "", "(no match)")
         draw_text(base, mfstack, matl, r_end, f64(rev_y + 8), 12.6, sel_i(st.rev_match.len > 0, fg, muted), 255, false, rm_disp, int(r_end), rev_y, 678, rev_y + 30)
     }
@@ -1138,7 +931,7 @@ fn render_prompt(base *raw u32, st &PromptState, fstack &font.FontStack, atl $&f
     // Bottom Status Bar
     fill_rect(base, 0, sb_y, prm_w(), 36, elev, 255)
     fill_rect(base, 0, sb_y, prm_w(), 1, bdr, 255)
-    fill_rect(base, 16, sb_y + 14, 8, 8, XU_SUCCESS, 255)
+    fill_rect(base, 16, sb_y + 14, 8, 8, xdf.XU_SUCCESS, 255)
     draw_text(base, fstack, atl, 32.0, f64(sb_y + 9), 12.0, muted, 245, false, prompt_tr(&st.loc, "prompt.status_ready"), 30, sb_y + 2, prm_w() - 460, prm_h() - 2)
 
     ipc_s := sel_s(st.boot_ipc_ok, "IPC=OK", "IPC=--")
@@ -1153,22 +946,7 @@ fn render_prompt(base *raw u32, st &PromptState, fstack &font.FontStack, atl $&f
     else if h_thm { draw_tooltip(base, fstack, atl, 1094, 48, prompt_tr(&st.loc, "prompt.btn_theme") + " (Cmd+D)", st.dark) }
 }
 
-fn sample_hash(base *raw u32) u64 {
-    $h := 1469598103934665603u64
-    unsafe {
-        $y := 16
-        while y < prm_h() {
-            $x := 20
-            while x < prm_w() {
-                px := *(((base as usize) + usize((y * prm_w() + x) * 4)) as *raw u32)
-                h = (h ^ u64(px)) * 1099511628211u64
-                x += 64
-            }
-            y += 40
-        }
-    }
-    << h
-}
+fn sample_hash(base *raw u32) u64 { << xdf.sample_hash_u64(base, prm_w(), prm_h()) }
 
 fn drain_input() string {
     seg := "                                "
@@ -1375,7 +1153,7 @@ fn main() int {
             } else if ek == 6 {
                 code := ev & 0xFFFF
                 mods := (ev >> 16) & 0xFF
-                has_cmd := (mods & (MOD_CMD | MOD_CTRL)) != 0
+                has_cmd := (mods & (xdf.MOD_CMD | xdf.MOD_CTRL)) != 0
                 if has_cmd && (code == 114 || code == 82) {
                     if !st.rev_open {
                         st.rev_open = true
@@ -1476,7 +1254,7 @@ fn main() int {
                 } else if has_cmd && (code == 108 || code == 76) {
                     st.scroll = 0
                     dirty_ui = true
-                } else if code == KEY_UP {
+                } else if code == xdf.KEY_UP {
                     if st.hist.len > 0 && st.hist_idx > 0 {
                         st.hist_idx -= 1
                         st.input = st.hist[st.hist_idx] + ""
@@ -1484,7 +1262,7 @@ fn main() int {
                         st.scroll = 0
                         dirty_ui = true
                     }
-                } else if code == KEY_DOWN {
+                } else if code == xdf.KEY_DOWN {
                     if st.hist_idx + 1 < st.hist.len {
                         st.hist_idx += 1
                         st.input = st.hist[st.hist_idx] + ""
@@ -1496,26 +1274,26 @@ fn main() int {
                     }
                     st.scroll = 0
                     dirty_ui = true
-                } else if code == KEY_LEFT {
+                } else if code == xdf.KEY_LEFT {
                     st.cursor = clamp_i(st.cursor - 1, 0, st.input.len)
                     dirty_ui = true
-                } else if code == KEY_RIGHT {
+                } else if code == xdf.KEY_RIGHT {
                     st.cursor = clamp_i(st.cursor + 1, 0, st.input.len)
                     dirty_ui = true
-                } else if code == KEY_HOME {
+                } else if code == xdf.KEY_HOME {
                     st.cursor = 0
                     dirty_ui = true
-                } else if code == KEY_END {
+                } else if code == xdf.KEY_END {
                     st.cursor = st.input.len
                     dirty_ui = true
                 } else if code == 9 {
                     st.tab_complete()
                     dirty_ui = true
-                } else if code == KEY_PGUP {
+                } else if code == xdf.KEY_PGUP {
                     max_sc := max_i(0, st.lines.len - prm_max_rows())
                     st.scroll = clamp_i(st.scroll + 6, 0, max_sc)
                     dirty_ui = true
-                } else if code == KEY_PGDN {
+                } else if code == xdf.KEY_PGDN {
                     st.scroll = max_i(0, st.scroll - 6)
                     dirty_ui = true
                 } else if code == 8 || code == 127 {

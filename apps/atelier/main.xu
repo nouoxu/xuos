@@ -132,56 +132,19 @@ fn xu_build_styles(is_dark bool, preset int, radius f64, density f64) widgets.St
     << st
 }
 
-fn sel_i(cond bool, a int, b int) int {
-    if cond { << a }
-    << b
-}
+fn sel_i(cond bool, a int, b int) int { << xdf.sel_i(cond, a, b) }
+fn sel_s(cond bool, a string, b string) string { << xdf.sel_s(cond, a, b) }
 
-fn sel_s(cond bool, a string, b string) string {
-    if cond { << a }
-    << b
-}
+fn safe_atoi(s &string) int { << xdf.safe_atoi(s) }
 
-fn safe_atoi(s &string) int {
-    << strconv.atoi(s) >>> (err) { << 0 }
-}
+fn parse_stat_field(stat &string, key string) int { << xdf.parse_stat_field(stat, key) }
 
-fn parse_stat_field(stat &string, key string) int {
-    pat := key + "="
-    plen := pat.len
-    idx := strings.index_of(stat, pat)
-    if idx < 0 { << 0 }
-    start := idx + plen
-    $end := start
-    while end < stat.len {
-        c := stat[end] & 255
-        if c < 48 || c > 57 { <- }
-        end += 1
-    }
-    if end <= start { << 0 }
-    tok := stat[start:end]
-    << safe_atoi(&tok)
-}
+fn read_input_i32(buf &string, off int) int { << xdf.read_i32_le(buf, off) }
 
-fn read_input_i32(buf &string, off int) int {
-    $v := (buf[off] & 255) |
-          ((buf[off + 1] & 255) << 8) |
-          ((buf[off + 2] & 255) << 16) |
-          ((buf[off + 3] & 255) << 24)
-    if (v & 0x80000000) != 0 { v = v - 0x100000000 }
-    << v
-}
-
-fn try_read_ro(path string, fallback string) string {
-    << os.read(path) >>> (err) { << fallback }
-}
+fn try_read_ro(path string, fallback string) string { << xdf.try_read_ro(path, fallback) }
 
 fn try_load_ttf(fstack $&font.FontStack, path string, face_id int) {
-    ttf_raw := try_read_ro(path, "")
-    if ttf_raw.len <= 1000 { << }
-    ttf_bytes := font.bytes_from_string(&ttf_raw)
-    ttf_face := font.parse_ttf(&ttf_bytes, 0, face_id) >>> (err) { << }
-    _ := fstack.add_face(ttf_face)
+    xdf.try_load_ttf(fstack, path, face_id)
 }
 
 fn try_handle_input(s $&widgets.Screen, ev &ui.InputEvent) []widgets.Action {
@@ -610,7 +573,7 @@ fn main() int {
             } else if ek == 6 {
                 code := ev & 0xFFFF
                 mods := (ev >> 16) & 0xFF
-                has_cmd := (mods & 10) != 0
+                has_cmd := (mods & (xdf.MOD_CMD | xdf.MOD_CTRL)) != 0
                 if code == 27 || (has_cmd && (code == 113 || code == 81 || code == 119 || code == 87)) {
                     req_exit = true
                     <-

@@ -1,6 +1,7 @@
 @main
 
 #xuos/sys
+#xuos/sysd
 #xuos/xunp
 #xuos/netstack
 
@@ -265,39 +266,19 @@ fn xunpd_serve_loop() int {
     $sess := xunp.xunp_session_new(local_prof)
 
     svc_name := "org.xulang.xunpd"
-    acc_h := xunp.xunp_svc_register(&svc_name, sys.XAPP_SURF_ALL, u32(0))
-    if acc_h <= 0 { << 10 }
-    ws_h := xunp.xunp_waitset_create()
-    if ws_h <= 0 {
-        _ := xunp.xunp_svc_unregister(&svc_name)
-        xunp.xunp_chan_close(acc_h)
-        << 11
-    }
-    _ := xunp.xunp_waitset_bind_read(ws_h, acc_h, u64(1))
-    boot_h := sys.bootstrap_chan_handle()
-    $idle_ms := u64(25)
-    if boot_h > 0 && sys.waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007)) == 0 {
-        idle_ms = u64(500)
-    }
+    $dh := sysd.daemon_empty()
+    drc := sysd.daemon_open(&svc_name, sys.XAPP_SURF_ALL, u32(0), u64(25), u64(500), $&dh)
+    if drc != 0 { << drc }
 
     while true {
-        $bt := u64(0)
-        bcmd := xunp.xunp_bootstrap_recv($&bt)
-        if bcmd == "STOP" { <- }
-
-        $ev_key := u64(0)
-        wrc := xunp.xunp_waitset_wait(ws_h, $&ev_key, idle_ms)
-        if wrc == sys.KERR_CANCELED {
-            <-
-        }
-        if wrc > 0 && ev_key == u64(0xB007) {
-            ->
-        }
-        if wrc > 0 {
-            $ctag := 0
+        $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
+        $wrc := 0
+        step := sysd.daemon_poll_step(&dh, $&ev, $&wrc)
+        if step == sysd.DAEMON_STEP_STOP { <- }
+        if step == sysd.DAEMON_STEP_CONTINUE { -> }
+        if step == sysd.DAEMON_STEP_EVENT {
             $cli_h := 0
-            $cid := ""
-            if xunp.xunp_chan_recv_try(acc_h, $&ctag, $&cli_h, $&cid) == 0 && cli_h > 0 {
+            if sysd.daemon_accept_client(dh.acc_h, $&cli_h) {
                 $rx_req := xunp.empty_wire_frame()
                 if xunp.xunp_chan_recv_frame_wait(cli_h, $&rx_req, 100) {
                     $pdec := xunp.xunp_unpack_frame(&rx_req)
@@ -314,9 +295,7 @@ fn xunpd_serve_loop() int {
         }
     }
 
-    _ := xunp.xunp_svc_unregister(&svc_name)
-    xunp.xunp_chan_close(acc_h)
-    xunp.xunp_chan_close(ws_h)
+    sysd.daemon_close($&dh)
     << 0
 }
 

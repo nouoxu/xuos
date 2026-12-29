@@ -1,0 +1,160 @@
+@xuos/sysd
+
+// Shared Userspace Daemon Lifecycle & WaitSet Event Loop (`#xuos/sysd`).
+// Eliminates duplicated Service Bus registration, WaitSet setup, 0xB007 bootstrap
+// channel binding, STOP/KERR_CANCELED handling, and teardown across all 10 daemons.
+
+#xuos/sys
+
+pub const DAEMON_KEY_ACCEPT = u64(1)
+pub const DAEMON_KEY_CTL = u64(2)
+pub const DAEMON_KEY_BOOTSTRAP = u64(0xB007)
+
+pub const DAEMON_STEP_STOP = -1
+pub const DAEMON_STEP_IDLE = 0
+pub const DAEMON_STEP_EVENT = 1
+pub const DAEMON_STEP_CONTINUE = 2
+
+pub struct DaemonHost {
+    pub svc_name string
+    pub ctl_name string
+    pub acc_h int
+    pub ctl_h int
+    pub ws_h int
+    pub own_pid u32
+    pub idle_ms u64
+    pub boot_bound bool
+}
+
+pub fn daemon_empty() DaemonHost {
+    << DaemonHost{
+        svc_name: "",
+        ctl_name: "",
+        acc_h: -1,
+        ctl_h: -1,
+        ws_h: -1,
+        own_pid: u32(0),
+        idle_ms: u64(25),
+        boot_bound: false
+    }
+}
+
+pub fn daemon_open(
+    svc_name &string,
+    profile_mask u32,
+    req_caps u32,
+    default_idle_ms u64,
+    boot_idle_ms u64,
+    out $&DaemonHost
+) int {
+    out.svc_name = *svc_name + ""
+    out.ctl_name = ""
+    out.acc_h = -1
+    out.ctl_h = -1
+    out.ws_h = -1
+    out.own_pid = u32(0)
+    out.idle_ms = default_idle_ms
+    out.boot_bound = false
+    acc_h := rt_svc_register(svc_name, profile_mask, req_caps)
+    if acc_h <= 0 {
+        << 10
+    }
+    ws_h := rt_waitset_create()
+    if ws_h <= 0 {
+        _ := rt_svc_unregister(svc_name)
+        _ := rt_handle_close(acc_h)
+        << 11
+    }
+    _ := rt_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, DAEMON_KEY_ACCEPT)
+    boot_h := sys.bootstrap_chan_handle()
+    $boot_bound := false
+    if boot_h > 0 && rt_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, DAEMON_KEY_BOOTSTRAP) == 0 {
+        boot_bound = true
+        out.idle_ms = boot_idle_ms
+    }
+    $own_pid := u32(0)
+    $qinfo := sys.XuSvcInfo{
+        owner_pid: u32(0), profile_mask: u32(0), req_caps: u32(0), connects: u32(0),
+        state: u8(0), pad0: u8(0), pad1: u16(0), reserved: u32(0)
+    }
+    if rt_svc_query(svc_name, $&qinfo) == 0 {
+        own_pid = qinfo.owner_pid
+    }
+    out.acc_h = acc_h
+    out.ws_h = ws_h
+    out.own_pid = own_pid
+    out.boot_bound = boot_bound
+    << 0
+}
+
+pub fn daemon_bind_ctl(d $&DaemonHost, ctl_name &string, profile_mask u32, req_caps u32) int {
+    ctl_h := rt_svc_register(ctl_name, profile_mask, req_caps)
+    if ctl_h > 0 {
+        d.ctl_name = *ctl_name + ""
+        d.ctl_h = ctl_h
+        _ := rt_waitset_bind(d.ws_h, ctl_h, sys.SIG_READABLE, DAEMON_KEY_CTL)
+    }
+    << ctl_h
+}
+
+pub fn daemon_poll_step(d &DaemonHost, out_ev $&sys.WaitEvent, out_wrc $&int) int {
+    $bt := u64(0)
+    bcmd := rt_bootstrap_recv($&bt)
+    if bcmd == "STOP" {
+        *out_wrc = 0
+        << DAEMON_STEP_STOP
+    }
+    out_ev.key = u64(0)
+    out_ev.signals = u32(0)
+    out_ev.pending = u32(0)
+    wrc := rt_waitset_wait(d.ws_h, out_ev, d.idle_ms)
+    *out_wrc = wrc
+    if wrc == sys.KERR_CANCELED {
+        << DAEMON_STEP_STOP
+    }
+    if wrc > 0 && out_ev.key == DAEMON_KEY_BOOTSTRAP {
+        << DAEMON_STEP_CONTINUE
+    }
+    if wrc > 0 {
+        << DAEMON_STEP_EVENT
+    }
+    << DAEMON_STEP_IDLE
+}
+
+pub fn daemon_accept_client(ep_h int, out_cli_h $&int) bool {
+    *out_cli_h = 0
+    $ctag := 0
+    $cli_h := 0
+    $cid := ""
+    if rt_chan_recv_try(ep_h, $&ctag, $&cli_h, $&cid) == 0 && cli_h > 0 {
+        *out_cli_h = cli_h
+        << true
+    }
+    << false
+}
+
+pub fn daemon_close(d $&DaemonHost) {
+    if d.ctl_name.len > 0 {
+        _ := rt_svc_unregister(&d.ctl_name)
+    }
+    if d.svc_name.len > 0 {
+        _ := rt_svc_unregister(&d.svc_name)
+    }
+    if d.ctl_h > 0 {
+        _ := rt_handle_close(d.ctl_h)
+    }
+    if d.acc_h > 0 {
+        _ := rt_handle_close(d.acc_h)
+    }
+    if d.ws_h > 0 {
+        _ := rt_handle_close(d.ws_h)
+    }
+    d.svc_name = ""
+    d.ctl_name = ""
+    d.acc_h = -1
+    d.ctl_h = -1
+    d.ws_h = -1
+    d.own_pid = u32(0)
+    d.idle_ms = u64(25)
+    d.boot_bound = false
+}

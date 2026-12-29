@@ -54,29 +54,103 @@ fn rv64_sh_tok(buf *raw u8, len int, pos *raw int, out_p *raw *raw u8, out_l *ra
     }
 }
 
+fn rv64_sh_puts_val(s &string) {
+    for i in 0:s.len {
+        rv64hal.serial_putc(u8((*s)[i] & 255))
+    }
+}
+
+fn rv64_help_entry(name string, desc string, kw *raw u8, kw_len int) int {
+    $hit := kw_len <= 0
+    if !hit {
+        $nl := name.len
+        $dl := desc.len
+        unsafe {
+            $i := 0
+            while i + kw_len <= nl && !hit {
+                $ok := true
+                for j in 0:kw_len {
+                    $a := u8(name[i + j] & 255)
+                    $b := *(((kw as usize) + usize(j)) as *raw u8)
+                    if a >= u8(65) && a <= u8(90) { a += u8(32) }
+                    if b >= u8(65) && b <= u8(90) { b += u8(32) }
+                    if a != b {
+                        ok = false
+                        <-
+                    }
+                }
+                if ok { hit = true }
+                i += 1
+            }
+            $i2 := 0
+            while i2 + kw_len <= dl && !hit {
+                $ok2 := true
+                for j in 0:kw_len {
+                    $a := u8(desc[i2 + j] & 255)
+                    $b := *(((kw as usize) + usize(j)) as *raw u8)
+                    if a >= u8(65) && a <= u8(90) { a += u8(32) }
+                    if b >= u8(65) && b <= u8(90) { b += u8(32) }
+                    if a != b {
+                        ok2 = false
+                        <-
+                    }
+                }
+                if ok2 { hit = true }
+                i2 += 1
+            }
+        }
+    }
+    if hit {
+        $pad := name.len
+        rv64hal.serial_puts("  ")
+        rv64_sh_puts_val(&name)
+        while pad < 16 {
+            rv64hal.serial_putc(u8(32))
+            pad += 1
+        }
+        rv64hal.serial_puts("- ")
+        rv64_sh_puts_val(&desc)
+        rv64hal.serial_puts("\n")
+        << 1
+    }
+    << 0
+}
+
+fn cmd_help_filtered(kw *raw u8, kw_len int) {
+    if kw_len <= 0 {
+        rv64hal.serial_puts("Commands (tip: 'help <keyword>' to filter · ↑↓ history · Ctrl+L clear):\n")
+    }
+    $cnt := 0
+    cnt += rv64_help_entry("help", "List commands", kw, kw_len)
+    cnt += rv64_help_entry("uname", "Print OS version and architecture", kw, kw_len)
+    cnt += rv64_help_entry("info", "Print hart/MMU/FDT status", kw, kw_len)
+    cnt += rv64_help_entry("free", "Print PMM free frames", kw, kw_len)
+    cnt += rv64_help_entry("ls", "List root XuFS entries", kw, kw_len)
+    cnt += rv64_help_entry("cat", "Print /etc/motd", kw, kw_len)
+    cnt += rv64_help_entry("lsblk", "List block volumes", kw, kw_len)
+    cnt += rv64_help_entry("whoami", "Show active user identity", kw, kw_len)
+    cnt += rv64_help_entry("appguard", "ExecGuard control (status|list|allow|deny|revoke)", kw, kw_len)
+    cnt += rv64_help_entry("perm status", "Show PermMgr policy status", kw, kw_len)
+    cnt += rv64_help_entry("auth status", "Show AuthMgr status", kw, kw_len)
+    cnt += rv64_help_entry("audit status", "Show Audit log summary", kw, kw_len)
+    cnt += rv64_help_entry("ps", "Show SMP scheduler tasks", kw, kw_len)
+    cnt += rv64_help_entry("ifconfig", "Show network interface status", kw, kw_len)
+    cnt += rv64_help_entry("dhcp", "Acquire DHCPv4 lease", kw, kw_len)
+    cnt += rv64_help_entry("ping [host]", "Send ICMPv4 echo request", kw, kw_len)
+    cnt += rv64_help_entry("run <path>", "Run Linux RV64 ELF64 binary with argv", kw, kw_len)
+    cnt += rv64_help_entry("exec <path>", "Run Linux RISC-V 64 ELF64 binary", kw, kw_len)
+    cnt += rv64_help_entry("xapp <bundle>", "Launch signed RV64 .xapp bundle", kw, kw_len)
+    cnt += rv64_help_entry("pid1test", "Run XuHerald 10-daemon cluster self-test", kw, kw_len)
+    cnt += rv64_help_entry("poweroff", "Shutdown via SBI SRST", kw, kw_len)
+    if kw_len > 0 && cnt == 0 {
+        rv64hal.serial_puts("No commands matching '")
+        rv64hal.serial_put_buf(kw, kw_len)
+        rv64hal.serial_puts("' (type 'help' for all)\n")
+    }
+}
+
 fn cmd_help() {
-    rv64hal.serial_puts("Commands:\n")
-    rv64hal.serial_puts("  help            - List commands\n")
-    rv64hal.serial_puts("  uname           - Print OS version and architecture\n")
-    rv64hal.serial_puts("  info            - Print hart/MMU/FDT status\n")
-    rv64hal.serial_puts("  free            - Print PMM free frames\n")
-    rv64hal.serial_puts("  ls              - List root XuFS entries\n")
-    rv64hal.serial_puts("  cat             - Print /etc/motd\n")
-    rv64hal.serial_puts("  lsblk           - List block volumes\n")
-    rv64hal.serial_puts("  whoami          - Show active user identity\n")
-    rv64hal.serial_puts("  appguard status|list|allow|deny|revoke - ExecGuard control\n")
-    rv64hal.serial_puts("  perm status     - Show PermMgr policy status\n")
-    rv64hal.serial_puts("  auth status     - Show AuthMgr status\n")
-    rv64hal.serial_puts("  audit status    - Show Audit log summary\n")
-    rv64hal.serial_puts("  ps              - Show SMP scheduler tasks\n")
-    rv64hal.serial_puts("  ifconfig        - Show network interface status\n")
-    rv64hal.serial_puts("  dhcp            - Acquire DHCPv4 lease\n")
-    rv64hal.serial_puts("  ping [host]     - Send ICMPv4 echo request\n")
-    rv64hal.serial_puts("  run <path> [args...] - Run Linux RV64 ELF64 binary with argv\n")
-    rv64hal.serial_puts("  exec <path>     - Run Linux RISC-V 64 ELF64 binary\n")
-    rv64hal.serial_puts("  xapp <bundle>   - Launch signed RV64 .xapp bundle\n")
-    rv64hal.serial_puts("  pid1test        - Run XuHerald 10-daemon cluster self-test\n")
-    rv64hal.serial_puts("  poweroff        - Shutdown via SBI SRST\n")
+    cmd_help_filtered(0 as *raw u8, 0)
 }
 
 fn cmd_ls() {
@@ -106,7 +180,13 @@ fn cmd_cat_motd() {
 fn cmd_dispatch(buf *raw u8, len int) {
     if len <= 0 { << }
     if cmd_eq(buf, len, "help") { cmd_help() }
-    else if cmd_eq(buf, len, "uname") {
+    else if cmd_prefix(buf, len, "help ") && len > 5 {
+        $off := 5
+        unsafe {
+            while off < len && *(((buf as usize) + usize(off)) as *raw u8) == u8(32) { off += 1 }
+            cmd_help_filtered(((buf as usize) + usize(off)) as *raw u8, len - off)
+        }
+    } else if cmd_eq(buf, len, "uname") {
         rv64hal.serial_puts("XUOS v0.81.2 riscv64\n")
     } else if cmd_eq(buf, len, "ps") {
         rv64proc.rv64_sched_ps_dump()
@@ -376,6 +456,12 @@ fn cmd_dispatch(buf *raw u8, len int) {
 
 pub fn rv64_interactive_shell() {
     $line := [256]u8{}
+    $hist := [2048]u8{}
+    $hist_lens := [8]int{}
+    $hist_count := 0
+    $hist_head := 0
+    $hist_nav := 0
+    $esc_state := 0
     $len := 0
     rv64hal.serial_puts("\nxuos-rv64> ")
     while true {
@@ -384,11 +470,61 @@ pub fn rv64_interactive_shell() {
             unsafe { arch.wfi() }
             ->
         }
+        if esc_state == 1 {
+            if ch == 91 { esc_state = 2 } else { esc_state = 0 }
+            ->
+        }
+        if esc_state == 2 {
+            esc_state = 0
+            if (ch == 65 || ch == 66) && hist_count > 0 {
+                old_l := len
+                if ch == 65 && hist_nav < hist_count { hist_nav += 1 }
+                else if ch == 66 && hist_nav > 0 { hist_nav -= 1 }
+                len = 0
+                if hist_nav > 0 {
+                    idx := (hist_head - hist_nav + 8) & 7
+                    len = hist_lens[idx]
+                    for hi in 0:len { line[hi] = hist[idx * 256 + hi] }
+                }
+                for _ in 0:old_l {
+                    rv64hal.serial_putc(u8(8))
+                    rv64hal.serial_putc(u8(32))
+                    rv64hal.serial_putc(u8(8))
+                }
+                if len > 0 { unsafe { rv64hal.serial_put_buf(($&line[0]) as *raw u8, len) } }
+            }
+            ->
+        }
+        if ch == 27 {
+            esc_state = 1
+            ->
+        }
         if ch == 13 || ch == 10 {
             rv64hal.serial_puts("\n")
+            if len > 0 && len <= 240 {
+                for hi in 0:len { hist[hist_head * 256 + hi] = line[hi] }
+                hist_lens[hist_head] = len
+                hist_head = (hist_head + 1) & 7
+                if hist_count < 8 { hist_count += 1 }
+            }
+            hist_nav = 0
             unsafe { cmd_dispatch(($&line[0]) as *raw u8, len) }
             len = 0
             rv64hal.serial_puts("xuos-rv64> ")
+        } else if ch == 12 {
+            rv64hal.serial_putc(u8(27))
+            rv64hal.serial_puts("[2J")
+            rv64hal.serial_putc(u8(27))
+            rv64hal.serial_puts("[Hxuos-rv64> ")
+            if len > 0 { unsafe { rv64hal.serial_put_buf(($&line[0]) as *raw u8, len) } }
+        } else if ch == 21 {
+            for _ in 0:len {
+                rv64hal.serial_putc(u8(8))
+                rv64hal.serial_putc(u8(32))
+                rv64hal.serial_putc(u8(8))
+            }
+            len = 0
+            hist_nav = 0
         } else if (ch == 8 || ch == 127) && len > 0 {
             len -= 1
             rv64hal.serial_putc(u8(8))

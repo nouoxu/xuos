@@ -1,5 +1,6 @@
 @xuos/xunp
-$xuos
+
+// Target-agnostic XUNP Transport Binding (delegates to `#xuos/sys`).
 
 #strings
 #xuos/sys
@@ -7,6 +8,9 @@ $xuos
 const XUNP_CHAN_TAG = 0x58554E50
 
 pub fn xunp_detect_profile() string {
+    if sys.xu_target_os() != 6 {
+        << "desktop"
+    }
     raw := sys.sys_profile_telemetry()
     key := "profile="
     $i := 0
@@ -30,6 +34,11 @@ pub fn xunp_chan_pair(out_a $&int, out_b $&int) bool {
 }
 
 pub fn xunp_chan_send_frame(ep int, f &WireFrame256) bool {
+    if sys.xu_target_os() != 6 {
+        _ := ep
+        _ := f
+        << false
+    }
     if f.len <= 0 || f.len > XUNP_MAX_WIRE_FRAME { << false }
     z := " "
     $buf := strings.repeat(&z, f.len)
@@ -45,6 +54,10 @@ pub fn xunp_chan_send_frame(ep int, f &WireFrame256) bool {
 
 pub fn xunp_chan_recv_frame(ep int, out $&WireFrame256) bool {
     out.len = 0
+    if sys.xu_target_os() != 6 {
+        _ := ep
+        << false
+    }
     $tag := 0
     $cap_h := 0
     raw := sys.chan_recv(ep, $&tag, $&cap_h)
@@ -105,6 +118,12 @@ pub fn xunp_chan_recv_try(ep_h int, out_tag $&int, out_cap_h $&int, out_msg $&st
 }
 
 pub fn xunp_chan_recv_frame_wait(ep_h int, out $&WireFrame256, wait_ticks int) bool {
+    if sys.xu_target_os() != 6 {
+        out.len = 0
+        _ := ep_h
+        _ := wait_ticks
+        << false
+    }
     $iter := 0
     while iter <= wait_ticks {
         if xunp_chan_recv_frame(ep_h, out) {

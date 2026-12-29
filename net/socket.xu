@@ -310,9 +310,11 @@ fn net_tcp_process_ack(s int, ack u32, peer_wnd u16, has_payload bool, has_syn_f
                 g_tcp_streams[s].cwnd += inc
             } else {
                 $denom := g_tcp_streams[s].cwnd
-                if denom == u32(0) { denom = u32(1) }
-                $inc := (u32(NET_TCP_MSS) * u32(NET_TCP_MSS)) / denom
-                if inc == u32(0) { inc = u32(1) }
+                $inc := u32(1)
+                if denom > u32(0) {
+                    inc = (u32(NET_TCP_MSS) * u32(NET_TCP_MSS)) / denom
+                    if inc == u32(0) { inc = u32(1) }
+                }
                 g_tcp_streams[s].cwnd += inc
             }
             if g_tcp_streams[s].cwnd > u32(65535) { g_tcp_streams[s].cwnd = u32(65535) }

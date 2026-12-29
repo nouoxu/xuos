@@ -6,6 +6,8 @@ $x64
 #core/mem
 #core/pci
 #core/sync
+#core/virtio
+#xuos/drivers
 #xuos/hal/pmm
 #xuos/hal/x64
 
@@ -388,85 +390,30 @@ fn vgpu_find_device(out *raw pci.PciDevice) bool {
 }
 
 fn vgpu_read_mmio_bar(bus u8, dev u8, func u8, bar_idx u8) u64 {
-    if bar_idx >= u8(6) {
-        << u64(0)
-    }
-    reg := u8(0x10 + int(bar_idx) * 4)
-    lo := pci.pci_read32(bus, dev, func, reg)
-    if lo == u32(0xFFFFFFFF) || (lo & u32(1)) != u32(0) {
-        << u64(0)
-    }
-    $base := u64(lo & u32(0xFFFFFFF0))
-    if (lo & u32(6)) == u32(4) && bar_idx < u8(5) {
-        hi := pci.pci_read32(bus, dev, func, u8(0x10 + (int(bar_idx) + 1) * 4))
-        base = base | (u64(hi) << u64(32))
-    }
-    << base
+    << drivers.virtio_pci_read_mmio_bar(bus, dev, func, bar_idx)
 }
 
 fn vgpu_probe_modern_caps(vdev &pci.PciDevice, out *raw VgpuModernCaps) bool {
     if (out as usize) == usize(0) {
         << false
     }
-    status := pci.pci_read16(vdev.bus, vdev.dev, vdev.func, u8(0x06))
-    if (status & u16(0x0010)) == u16(0) {
-        << false
+    $raw_caps := virtio.VirtioPciModernCaps{
+        pci_dev: u8(0), pad0: u8(0), pad1: u16(0),
+        notify_off_multiplier: u32(0), bar_phys: u64(0), bar_span: u64(0),
+        common_cfg: u64(0), notify_base: u64(0), isr_cfg: u64(0), device_cfg: u64(0)
     }
-
-    $caps := VgpuModernCaps{
-        common_cfg: u64(0), common_len: u64(0),
-        notify_base: u64(0), notify_len: u64(0),
-        isr_cfg: u64(0), isr_len: u64(0),
-        device_cfg: u64(0), device_len: u64(0),
-        notify_off_multiplier: u32(0), pad0: u32(0)
-    }
-
-    $cap_off := pci.pci_read8(vdev.bus, vdev.dev, vdev.func, u8(0x34)) & u8(0xFC)
-    $steps := 0
-    while cap_off >= u8(0x40) && steps < 48 {
-        d0 := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, cap_off)
-        cap_id := d0 & u32(0xFF)
-        next_off := u8((d0 >> u32(8)) & u32(0xFC))
-        if cap_id == u32(pci.PCI_CAP_VENDOR) {
-            cfg_type := (d0 >> u32(24)) & u32(0xFF)
-            d1 := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 4))
-            bar_idx := u8(d1 & u32(0xFF))
-            off := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 8))
-            $length := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 12))
-            if length == u32(0) || length > u32(0x10000) {
-                length = u32(4096)
-            }
-            bar_base := vgpu_read_mmio_bar(vdev.bus, vdev.dev, vdev.func, bar_idx)
-            if bar_base != u64(0) {
-                pa := bar_base + u64(off)
-                if cfg_type == u32(VGPU_PCI_CAP_COMMON_CFG) && caps.common_cfg == u64(0) {
-                    caps.common_cfg = pa
-                    caps.common_len = u64(length)
-                } else if cfg_type == u32(VGPU_PCI_CAP_NOTIFY_CFG) && caps.notify_base == u64(0) {
-                    caps.notify_base = pa
-                    caps.notify_len = u64(length)
-                    caps.notify_off_multiplier = pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 16))
-                } else if cfg_type == u32(VGPU_PCI_CAP_ISR_CFG) && caps.isr_cfg == u64(0) {
-                    caps.isr_cfg = pa
-                    caps.isr_len = u64(length)
-                } else if cfg_type == u32(VGPU_PCI_CAP_DEVICE_CFG) && caps.device_cfg == u64(0) {
-                    caps.device_cfg = pa
-                    caps.device_len = u64(length)
-                }
-            }
-        }
-        if next_off == cap_off {
-            <-
-        }
-        cap_off = next_off
-        steps += 1
-    }
-
-    if caps.common_cfg == u64(0) || caps.notify_base == u64(0) {
-        << false
-    }
+    $lens := [4]u64{u64(0), u64(0), u64(0), u64(0)}
     unsafe {
-        *out = caps
+        if !drivers.virtio_pci_probe_modern_caps_ex(vdev, false, ($&raw_caps) as *raw virtio.VirtioPciModernCaps, ($&lens[0]) as *raw u64) {
+            << false
+        }
+        *out = VgpuModernCaps{
+            common_cfg: raw_caps.common_cfg, common_len: lens[0],
+            notify_base: raw_caps.notify_base, notify_len: lens[1],
+            isr_cfg: raw_caps.isr_cfg, isr_len: lens[2],
+            device_cfg: raw_caps.device_cfg, device_len: lens[3],
+            notify_off_multiplier: raw_caps.notify_off_multiplier, pad0: u32(0)
+        }
     }
     << true
 }

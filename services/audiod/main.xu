@@ -2,6 +2,7 @@
 
 #strings
 #xuos/sys
+#xuos/sysd
 #xuos/audio
 
 const MAX_AUD_CLIENTS = 8
@@ -222,24 +223,15 @@ fn run_audiod_serve() int {
     $master_vol := u8(100)
 
     svc_name := audio.AUDIO_SVC_NAME
-    acc_h := audio.audio_svc_register(&svc_name, sys.XAPP_SURF_ALL, u32(0))
-    if acc_h <= 0 {
+    $dh := sysd.daemon_empty()
+    drc := sysd.daemon_open(&svc_name, sys.XAPP_SURF_ALL, u32(0), u64(2), u64(2), $&dh)
+    if drc != 0 {
         _ := audio.audio_master_release()
-        << 11
+        << drc + 1
     }
-    ws_h := audio.audio_waitset_create()
-    if ws_h <= 0 {
-        _ := audio.audio_svc_unregister(&svc_name)
-        _ := audio.audio_handle_close(acc_h)
-        _ := audio.audio_master_release()
-        << 12
-    }
-    _ := audio.audio_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, u64(1))
-    boot_h := sys.bootstrap_chan_handle()
-    if boot_h > 0 {
-        _ := audio.audio_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007))
-    }
-    own_pid := audio.audio_svc_query_pid(&svc_name)
+    acc_h := dh.acc_h
+    ws_h := dh.ws_h
+    own_pid := dh.own_pid
 
     $conns := [8]AudClientConn{}
     for i in 0:MAX_AUD_CLIENTS { conns[i] = empty_aud_conn() }
@@ -255,22 +247,18 @@ fn run_audiod_serve() int {
 
     $running := true
     while running {
-        $bt := u64(0)
-        bcmd := audio.audio_bootstrap_recv($&bt)
-        if bcmd == "STOP" {
+        $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
+        $wrc := 0
+        step := sysd.daemon_poll_step(&dh, $&ev, $&wrc)
+        ev_key := ev.key
+        if step == sysd.DAEMON_STEP_STOP {
             running = false
             <-
         }
-
-        $ev_key := u64(0)
-        wrc := audio.audio_waitset_wait(ws_h, $&ev_key, u64(2))
-        if wrc == sys.KERR_CANCELED {
-            <-
-        }
-        if wrc > 0 && ev_key == u64(0xB007) {
+        if step == sysd.DAEMON_STEP_CONTINUE {
             ->
         }
-        if wrc > 0 {
+        if step == sysd.DAEMON_STEP_EVENT {
             $acc_guard := 0
             while acc_guard < MAX_AUD_CLIENTS {
                 $ctag := 0
@@ -546,9 +534,7 @@ fn run_audiod_serve() int {
         }
     }
     _ := audio.audio_waitset_bind(ws_h, acc_h, u32(0), u64(0))
-    _ := audio.audio_handle_close(ws_h)
-    _ := audio.audio_svc_unregister(&svc_name)
-    _ := audio.audio_handle_close(acc_h)
+    sysd.daemon_close($&dh)
     _ := audio.audio_master_release()
     << 0
 }

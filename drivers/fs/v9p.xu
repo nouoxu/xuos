@@ -7,6 +7,7 @@ $x64
 #core/pci
 #core/sync
 #core/virtio
+#xuos/drivers
 #xuos/hal/pmm
 #xuos/hal/x64
 
@@ -90,132 +91,23 @@ struct V9pState {
 static $g_v9p_state V9pState
 
 fn v9p_align_up_4k(v u64) u64 {
-    << ((v + u64(4095)) / u64(4096)) * u64(4096)
+    << drivers.virtio_align_up_4k(v)
 }
 
 fn v9p_align_down_4k(v u64) u64 {
-    << v - (v & u64(4095))
+    << drivers.virtio_align_down_4k(v)
 }
 
 fn v9p_read_mmio_bar(bus u8, dev u8, func u8, bar_idx u8) u64 {
-    if bar_idx >= u8(6) {
-        << u64(0)
-    }
-    reg := u8(0x10 + int(bar_idx) * 4)
-    lo := pci.pci_read32(bus, dev, func, reg)
-    if (lo & u32(1)) != u32(0) {
-        << u64(0)
-    }
-    $base := u64(lo & u32(0xFFFFFFF0))
-    if (lo & u32(6)) == u32(4) && bar_idx < u8(5) {
-        hi := pci.pci_read32(bus, dev, func, u8(0x10 + (int(bar_idx) + 1) * 4))
-        base = base | (u64(hi) << u64(32))
-    }
-    << base
+    << drivers.virtio_pci_read_mmio_bar(bus, dev, func, bar_idx)
 }
 
 fn v9p_find_device(out *raw pci.PciDevice) bool {
-    if (out as usize) == usize(0) {
-        << false
-    }
-    if pci.pci_find_device(u16(virtio.VIRTIO_PCI_VENDOR), u16(V9P_DEV_LEGACY), out) {
-        << true
-    }
-    if pci.pci_find_device(u16(virtio.VIRTIO_PCI_VENDOR), u16(V9P_DEV_MODERN), out) {
-        << true
-    }
-    << false
+    << drivers.virtio_pci_find_device_pair(u16(V9P_DEV_LEGACY), u16(V9P_DEV_MODERN), out)
 }
 
 fn v9p_probe_modern_caps(vdev &pci.PciDevice, out *raw virtio.VirtioPciModernCaps) bool {
-    if (out as usize) == usize(0) {
-        << false
-    }
-    status := pci.pci_read16(vdev.bus, vdev.dev, vdev.func, u8(0x06))
-    if (status & u16(0x0010)) == u16(0) {
-        << false
-    }
-
-    $cap_off := pci.pci_read8(vdev.bus, vdev.dev, vdev.func, u8(0x34)) & u8(0xFC)
-    $common := u64(0)
-    $notify := u64(0)
-    $isr := u64(0)
-    $devcfg := u64(0)
-    $mult := u32(0)
-    $min_pa := u64(0)
-    $max_pa := u64(0)
-    $steps := 0
-
-    while cap_off >= u8(0x40) && steps < 48 {
-        d0 := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, cap_off)
-        cap_id := d0 & u32(0xFF)
-        next_off := u8((d0 >> u32(8)) & u32(0xFC))
-        if cap_id == u32(pci.PCI_CAP_VENDOR) {
-            cfg_type := (d0 >> u32(24)) & u32(0xFF)
-            d1 := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 4))
-            bar_idx := u8(d1 & u32(0xFF))
-            off := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 8))
-            $length := pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 12))
-            if length == u32(0) || length > u32(0x10000) {
-                length = u32(4096)
-            }
-            bar_base := v9p_read_mmio_bar(vdev.bus, vdev.dev, vdev.func, bar_idx)
-            if bar_base != u64(0) {
-                pa := bar_base + u64(off)
-                pa_end := pa + u64(length)
-                if cfg_type == u32(virtio.VIRTIO_PCI_CAP_COMMON_CFG) && common == u64(0) {
-                    common = pa
-                } else if cfg_type == u32(virtio.VIRTIO_PCI_CAP_NOTIFY_CFG) && notify == u64(0) {
-                    notify = pa
-                    mult = pci.pci_read32(vdev.bus, vdev.dev, vdev.func, u8(int(cap_off) + 16))
-                } else if cfg_type == u32(virtio.VIRTIO_PCI_CAP_ISR_CFG) && isr == u64(0) {
-                    isr = pa
-                } else if cfg_type == u32(virtio.VIRTIO_PCI_CAP_DEVICE_CFG) && devcfg == u64(0) {
-                    devcfg = pa
-                }
-                if cfg_type >= u32(virtio.VIRTIO_PCI_CAP_COMMON_CFG) && cfg_type <= u32(virtio.VIRTIO_PCI_CAP_DEVICE_CFG) {
-                    if min_pa == u64(0) || pa < min_pa {
-                        min_pa = pa
-                    }
-                    if pa_end > max_pa {
-                        max_pa = pa_end
-                    }
-                }
-            }
-        }
-        if next_off == cap_off {
-            <-
-        }
-        cap_off = next_off
-        steps += 1
-    }
-
-    if common == u64(0) || notify == u64(0) || isr == u64(0) || devcfg == u64(0) || min_pa == u64(0) {
-        << false
-    }
-
-    aligned_base := v9p_align_down_4k(min_pa)
-    aligned_end := v9p_align_up_4k(max_pa)
-    span := aligned_end - aligned_base
-    if span == u64(0) || span > u64(0x100000) {
-        << false
-    }
-
-    unsafe {
-        *out = virtio.VirtioPciModernCaps{
-            pci_dev: vdev.dev,
-            pad0: u8(0),
-            pad1: u16(0),
-            notify_off_multiplier: mult,
-            bar_phys: aligned_base,
-            bar_span: span,
-            common_cfg: common,
-            notify_base: notify,
-            isr_cfg: isr,
-            device_cfg: devcfg
-        }
-    }
-    << true
+    << drivers.virtio_pci_probe_modern_caps(vdev, true, out)
 }
 
 fn v9p_map_mmio(bar_phys u64, bar_span u64) bool {
@@ -309,30 +201,16 @@ pub fn v9p_init() bool {
         req_pa := dma_pa + u64(0x2000)
         resp_pa := dma_pa + u64(0x6000)
 
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_SELECT)) as *raw u16, u16(0))
-        qmax := volatile_read(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_SIZE)) as *raw u16)
-        if qmax < u16(V9P_Q_SIZE) {
+        $notify_addr := u64(0)
+        if !drivers.virtio_pci_setup_modern_queue(
+            caps.common_cfg, caps.notify_base, caps.bar_phys, caps.bar_span,
+            caps.notify_off_multiplier, u16(0), u16(V9P_Q_SIZE), desc_pa, avail_pa, used_pa,
+            ($&notify_addr) as *raw u64
+        ) {
             volatile_write(st_p, u8(virtio.VIRTIO_STATUS_FAILED))
             pmm.pmm_free_contiguous(dma_pa, V9P_DMA_PAGES)
             << false
         }
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_SIZE)) as *raw u16, u16(V9P_Q_SIZE))
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_MSIX)) as *raw u16, u16(0xFFFF))
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_DESC_LO)) as *raw u32, u32(desc_pa & u64(0xFFFFFFFF)))
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_DESC_HI)) as *raw u32, u32(desc_pa >> u64(32)))
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_AVAIL_LO)) as *raw u32, u32(avail_pa & u64(0xFFFFFFFF)))
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_AVAIL_HI)) as *raw u32, u32(avail_pa >> u64(32)))
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_USED_LO)) as *raw u32, u32(used_pa & u64(0xFFFFFFFF)))
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_USED_HI)) as *raw u32, u32(used_pa >> u64(32)))
-
-        q_notify_off := volatile_read(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_NOTIFY_OFF)) as *raw u16)
-        notify_addr := caps.notify_base + u64(q_notify_off) * u64(caps.notify_off_multiplier)
-        if notify_addr < caps.bar_phys || notify_addr + u64(2) > caps.bar_phys + caps.bar_span {
-            volatile_write(st_p, u8(virtio.VIRTIO_STATUS_FAILED))
-            pmm.pmm_free_contiguous(dma_pa, V9P_DMA_PAGES)
-            << false
-        }
-        volatile_write(usize(caps.common_cfg + u64(virtio.VIRTIO_COMMON_Q_ENABLE)) as *raw u16, u16(1))
 
         $tag_len := int(volatile_read(usize(caps.device_cfg) as *raw u16))
         if tag_len > 31 {

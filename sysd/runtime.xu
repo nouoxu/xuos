@@ -1,10 +1,12 @@
 @xuos/sysd
-$xuos
 
 #os
 #xuos/sys
 
 pub fn rt_profile_telemetry() string {
+    if sys.xu_target_os() != 6 {
+        << "profile=desktop free_kib=65536 total_kib=131072 ticks=100 cap_denies=0 tasks=4 fb=0\n"
+    }
     << sys.sys_profile_telemetry()
 }
 
@@ -113,6 +115,12 @@ pub fn rt_svc_query(name &string, out_info $&sys.XuSvcInfo) int {
 }
 
 pub fn rt_sysd_send_msg(ep_h int, tag int, msg &SysdMsg) bool {
+    if sys.xu_target_os() != 6 {
+        _ := ep_h
+        _ := tag
+        _ := msg
+        << false
+    }
     m := SysdMsg{
         magic: msg.magic,
         version: msg.version,
@@ -130,6 +138,7 @@ pub fn rt_sysd_send_msg(ep_h int, tag int, msg &SysdMsg) bool {
 }
 
 pub fn rt_sysd_recv_msg(ep_h int, out_tag $&int, out_msg $&SysdMsg, wait_ticks int) bool {
+    *out_tag = 0
     out_msg.magic = u32(0)
     out_msg.version = u32(0)
     out_msg.op = u8(0)
@@ -138,6 +147,11 @@ pub fn rt_sysd_recv_msg(ep_h int, out_tag $&int, out_msg $&SysdMsg, wait_ticks i
     out_msg.arg0 = u64(0)
     out_msg.arg1 = u64(0)
     out_msg.crc32c = u32(0)
+    if sys.xu_target_os() != 6 {
+        _ := ep_h
+        _ := wait_ticks
+        << false
+    }
     $pkt := WireMsg32{bytes: [32]u8{}, valid: false}
     $cap_h := 0
     $rlen := 0
@@ -184,6 +198,10 @@ pub fn rt_send_reply(reply &string) {
 }
 
 pub fn rt_read_file(path string) string {
+    if sys.xu_target_os() != 6 {
+        _ := path
+        << ""
+    }
     << os.read(path) >>> (err) {
         _ := err
         << ""
@@ -191,6 +209,11 @@ pub fn rt_read_file(path string) string {
 }
 
 pub fn rt_write_file(path string, content string) bool {
+    if sys.xu_target_os() != 6 {
+        _ := path
+        _ := content
+        << false
+    }
     _ := os.write(path, content) >>> (err) {
         _ := err
         << false
@@ -199,6 +222,10 @@ pub fn rt_write_file(path string, content string) bool {
 }
 
 pub fn rt_remove_file(path string) bool {
+    if sys.xu_target_os() != 6 {
+        _ := path
+        << false
+    }
     _ := os.remove(path) >>> (err) {
         _ := err
         << false

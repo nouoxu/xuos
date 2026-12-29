@@ -1645,62 +1645,11 @@ fn kerr_u64(err int) u64 {
     << u64(i64(err))
 }
 
-pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
-    if !is_ready() {
-        << kerr_u64(KERR_NOT_SUPPORTED)
-    }
-    unsafe {
-        _ := g_sys_calls.fetch_add(u64(1))
-    }
-
-    if nr == XU_SYS_CLOCK_NOW {
-        << hal_ticks()
-    }
-
-    if nr == XU_SYS_LOCALE_GET {
-        if a0 == u64(0) || a1 == u64(0) {
-            << kerr_u64(KERR_INVALID_ARG)
-        }
-        $lbuf := [16]u8{}
-        $max_l := int(a1)
-        if max_l > 16 { max_l = 16 }
-        $n := 0
-        unsafe {
-            n = syscall_locale_get_raw(($&lbuf[0]) as *raw u8, max_l)
-            if n > 0 && !hal_copy_to_user(a0, ($&lbuf[0]) as *raw u8, usize(n)) {
-                << kerr_u64(KERR_BAD_ADDRESS)
-            }
-        }
-        << u64(n)
-    }
-
-    if nr == XU_SYS_INFO {
-        if a0 == u64(0) {
-            << kerr_u64(KERR_INVALID_ARG)
-        }
-        $info := XuSysInfo{
-            magic: XUCORE_INFO_MAGIC,
-            version: u64(1),
-            ticks: hal_ticks(),
-            free_frames: u64(hal_free_frames()),
-            active_procs: u64(proc_active_count()),
-            active_chans: u64(chan_active_pairs())
-        }
-        unsafe {
-            if !hal_copy_to_user(a0, ($&info) as *raw u8, usize(sizeof(XuSysInfo))) {
-                << kerr_u64(KERR_BAD_ADDRESS)
-            }
-        }
-        << u64(0)
-    }
-
-    ht_id := ensure_session_ht()
-    if ht_id == u32(0) {
-        << kerr_u64(KERR_NO_MEM)
-    }
-    // Zero-destructor borrowed HandleTableRef (never drops table on early return!)
-    ht := handle_table_ref(ht_id)
-
+fn syscall_dispatch_handle_vmo(ht HandleTableRef, ht_id u32, nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64, handled *raw bool) u64 {
+    _ := ht_id
+    _ := a3
+    _ := a4
+    unsafe { *handled = true }
     if nr == XU_SYS_HANDLE_DUP {
         << kerr_u64(ht.dup_with_rights(int(a0), u8(a1 & u64(0xFF))))
     }
@@ -1844,6 +1793,13 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
         << va
     }
 
+    unsafe { *handled = false }
+    << kerr_u64(KERR_NOT_SUPPORTED)
+}
+
+fn syscall_dispatch_chan_boot(ht HandleTableRef, ht_id u32, nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64, handled *raw bool) u64 {
+    _ := ht_id
+    unsafe { *handled = true }
     if nr == XU_SYS_CHAN_CREATE {
         if a0 == u64(0) {
             << kerr_u64(KERR_INVALID_ARG)
@@ -2103,13 +2059,28 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
         << u64(n)
     }
 
-    if nr == XU_SYS_VFS_SYNC {
-        if !vfs_sync_all() {
-            << kerr_u64(KERR_IO_ERROR)
+    if nr == XU_SYS_CHAN_LAST_CRED {
+        // a0 = out_cred_va (32B XuSenderCred stamped by kernel on last chan_recv)
+        if a0 == u64(0) {
+            << kerr_u64(KERR_INVALID_ARG)
+        }
+        $sc := empty_sender_cred()
+        unsafe {
+            syscall_session_get_last_rx_cred(($&sc) as *raw XuSenderCred)
+            if !hal_copy_to_user(a0, ($&sc) as *raw u8, usize(sizeof(XuSenderCred))) {
+                << kerr_u64(KERR_BAD_ADDRESS)
+            }
         }
         << u64(0)
     }
 
+    unsafe { *handled = false }
+    << kerr_u64(KERR_NOT_SUPPORTED)
+}
+
+fn syscall_dispatch_wait_ring(ht HandleTableRef, ht_id u32, nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64, handled *raw bool) u64 {
+    _ := a4
+    unsafe { *handled = true }
     if nr == XU_SYS_WAITSET_CREATE {
         $ws := waitset_create()
         if !ws.is_valid() {
@@ -2286,6 +2257,20 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
         src := xuring_setup_ex(ring_id, ht_id, a1, int(a2))
         cap_release_object(OBJ_XURING, ring_id)
         << kerr_u64(src)
+    }
+
+    unsafe { *handled = false }
+    << kerr_u64(KERR_NOT_SUPPORTED)
+}
+
+fn syscall_dispatch_vnode_vfs(ht HandleTableRef, ht_id u32, nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64, handled *raw bool) u64 {
+    _ := ht_id
+    unsafe { *handled = true }
+    if nr == XU_SYS_VFS_SYNC {
+        if !vfs_sync_all() {
+            << kerr_u64(KERR_IO_ERROR)
+        }
+        << u64(0)
     }
 
     if nr == XU_SYS_VNODE_OPEN {
@@ -2466,6 +2451,40 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
         << u64(0)
     }
 
+    if nr == XU_SYS_VNODE_UNLINK {
+        // a0 = path_va, a1 = path_len
+        plen := int(a1)
+        if a0 == u64(0) || plen <= 0 || plen >= VNODE_PATH_MAX {
+            << kerr_u64(KERR_INVALID_ARG)
+        }
+        $raw_p := [256]u8{}
+        $norm_p := [256]u8{}
+        unsafe {
+            if !hal_copy_from_user(($&raw_p[0]) as *raw u8, a0, usize(plen)) {
+                << kerr_u64(KERR_BAD_ADDRESS)
+            }
+            raw_p[plen] = u8(0)
+            nlen := vfs_canonicalize_path(0 as *raw u8, 0, ($&raw_p[0]) as *raw u8, plen, ($&norm_p[0]) as *raw u8, VNODE_PATH_MAX)
+            if nlen <= 0 {
+                << kerr_u64(KERR_INVALID_ARG)
+            }
+            if !vfs_check_path_access(($&norm_p[0]) as *raw u8, nlen, true) {
+                << kerr_u64(KERR_ACCESS_DENIED)
+            }
+            if !vnode_unlink_path(($&norm_p[0]) as *raw u8, nlen) {
+                << kerr_u64(KERR_NOT_FOUND)
+            }
+        }
+        << u64(0)
+    }
+
+    unsafe { *handled = false }
+    << kerr_u64(KERR_NOT_SUPPORTED)
+}
+
+fn syscall_dispatch_proc_svc_fence(ht HandleTableRef, ht_id u32, nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64, handled *raw bool) u64 {
+    _ := a4
+    unsafe { *handled = true }
     if nr == XU_SYS_PROC_INFO {
         // a0 = proc_h, a1 = out_info_va (ProcStatusInfo)
         if a1 == u64(0) {
@@ -2488,21 +2507,6 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
                 << kerr_u64(qrc)
             }
             if !hal_copy_to_user(a1, ($&info) as *raw u8, usize(sizeof(ProcStatusInfo))) {
-                << kerr_u64(KERR_BAD_ADDRESS)
-            }
-        }
-        << u64(0)
-    }
-
-    if nr == XU_SYS_CHAN_LAST_CRED {
-        // a0 = out_cred_va (32B XuSenderCred stamped by kernel on last chan_recv)
-        if a0 == u64(0) {
-            << kerr_u64(KERR_INVALID_ARG)
-        }
-        $sc := empty_sender_cred()
-        unsafe {
-            syscall_session_get_last_rx_cred(($&sc) as *raw XuSenderCred)
-            if !hal_copy_to_user(a0, ($&sc) as *raw u8, usize(sizeof(XuSenderCred))) {
                 << kerr_u64(KERR_BAD_ADDRESS)
             }
         }
@@ -2778,6 +2782,15 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
         << u64(0)
     }
 
+    unsafe { *handled = false }
+    << kerr_u64(KERR_NOT_SUPPORTED)
+}
+
+fn syscall_dispatch_master_misc(ht HandleTableRef, ht_id u32, nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64, handled *raw bool) u64 {
+    _ := ht
+    _ := a3
+    _ := a4
+    unsafe { *handled = true }
     if nr == XU_SYS_DISP_CTL {
         // a0 = op (DISP_CTL_*), a1 = arg_va (out XuDisplayInfo for QUERY)
         if a0 == u64(DISP_CTL_ACQUIRE) {
@@ -2814,33 +2827,6 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
             << u64(0)
         }
         << kerr_u64(KERR_INVALID_ARG)
-    }
-
-    if nr == XU_SYS_VNODE_UNLINK {
-        // a0 = path_va, a1 = path_len
-        plen := int(a1)
-        if a0 == u64(0) || plen <= 0 || plen >= VNODE_PATH_MAX {
-            << kerr_u64(KERR_INVALID_ARG)
-        }
-        $raw_p := [256]u8{}
-        $norm_p := [256]u8{}
-        unsafe {
-            if !hal_copy_from_user(($&raw_p[0]) as *raw u8, a0, usize(plen)) {
-                << kerr_u64(KERR_BAD_ADDRESS)
-            }
-            raw_p[plen] = u8(0)
-            nlen := vfs_canonicalize_path(0 as *raw u8, 0, ($&raw_p[0]) as *raw u8, plen, ($&norm_p[0]) as *raw u8, VNODE_PATH_MAX)
-            if nlen <= 0 {
-                << kerr_u64(KERR_INVALID_ARG)
-            }
-            if !vfs_check_path_access(($&norm_p[0]) as *raw u8, nlen, true) {
-                << kerr_u64(KERR_ACCESS_DENIED)
-            }
-            if !vnode_unlink_path(($&norm_p[0]) as *raw u8, nlen) {
-                << kerr_u64(KERR_NOT_FOUND)
-            }
-        }
-        << u64(0)
     }
 
     if nr == XU_SYS_CRASH_READ {
@@ -2933,6 +2919,83 @@ pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
             << kerr_u64(input_master_inject(&ev))
         }
         << kerr_u64(KERR_INVALID_ARG)
+    }
+
+    unsafe { *handled = false }
+    << kerr_u64(KERR_NOT_SUPPORTED)
+}
+
+pub fn syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
+    if !is_ready() {
+        << kerr_u64(KERR_NOT_SUPPORTED)
+    }
+    unsafe {
+        _ := g_sys_calls.fetch_add(u64(1))
+    }
+
+    if nr == XU_SYS_CLOCK_NOW {
+        << hal_ticks()
+    }
+
+    if nr == XU_SYS_LOCALE_GET {
+        if a0 == u64(0) || a1 == u64(0) {
+            << kerr_u64(KERR_INVALID_ARG)
+        }
+        $lbuf := [16]u8{}
+        $max_l := int(a1)
+        if max_l > 16 { max_l = 16 }
+        $n := 0
+        unsafe {
+            n = syscall_locale_get_raw(($&lbuf[0]) as *raw u8, max_l)
+            if n > 0 && !hal_copy_to_user(a0, ($&lbuf[0]) as *raw u8, usize(n)) {
+                << kerr_u64(KERR_BAD_ADDRESS)
+            }
+        }
+        << u64(n)
+    }
+
+    if nr == XU_SYS_INFO {
+        if a0 == u64(0) {
+            << kerr_u64(KERR_INVALID_ARG)
+        }
+        $info := XuSysInfo{
+            magic: XUCORE_INFO_MAGIC,
+            version: u64(1),
+            ticks: hal_ticks(),
+            free_frames: u64(hal_free_frames()),
+            active_procs: u64(proc_active_count()),
+            active_chans: u64(chan_active_pairs())
+        }
+        unsafe {
+            if !hal_copy_to_user(a0, ($&info) as *raw u8, usize(sizeof(XuSysInfo))) {
+                << kerr_u64(KERR_BAD_ADDRESS)
+            }
+        }
+        << u64(0)
+    }
+
+    ht_id := ensure_session_ht()
+    if ht_id == u32(0) {
+        << kerr_u64(KERR_NO_MEM)
+    }
+    // Zero-destructor borrowed HandleTableRef (never drops table on early return!)
+    ht := handle_table_ref(ht_id)
+
+    $handled := false
+    unsafe {
+        hp := ($&handled) as *raw bool
+        $res := syscall_dispatch_handle_vmo(ht, ht_id, nr, a0, a1, a2, a3, a4, hp)
+        if handled { << res }
+        res = syscall_dispatch_chan_boot(ht, ht_id, nr, a0, a1, a2, a3, a4, hp)
+        if handled { << res }
+        res = syscall_dispatch_wait_ring(ht, ht_id, nr, a0, a1, a2, a3, a4, hp)
+        if handled { << res }
+        res = syscall_dispatch_vnode_vfs(ht, ht_id, nr, a0, a1, a2, a3, a4, hp)
+        if handled { << res }
+        res = syscall_dispatch_proc_svc_fence(ht, ht_id, nr, a0, a1, a2, a3, a4, hp)
+        if handled { << res }
+        res = syscall_dispatch_master_misc(ht, ht_id, nr, a0, a1, a2, a3, a4, hp)
+        if handled { << res }
     }
 
     << kerr_u64(KERR_NOT_SUPPORTED)

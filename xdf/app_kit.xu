@@ -1,0 +1,285 @@
+@xuos/xdf
+
+// Shared Native `.xapp` Application Kit (`#xuos/xdf`).
+// Pure portable palette, keycodes, UTF-8 text rendering, input decoding,
+// telemetry parsing, locale normalization, and smoke-hash helpers.
+
+#os
+#strconv
+#strings
+#ui/font
+#unicode/utf8
+
+// Official XU Brand Master Manual Palette
+pub const XU_BRAND_500 = 0xE11D48
+pub const XU_BRAND_600 = 0xBE123C
+pub const XU_BRAND_GLOW = 0xFF385C
+pub const XU_AMBER = 0xF59E0B
+pub const XU_SUCCESS = 0x10B981
+pub const XU_SKY = 0x38BDF8
+pub const XU_PURPLE = 0xA855F7
+pub const XU_PINK = 0xEC4899
+pub const XU_BLUE = 0x60A5FA
+
+pub const XU_DARK_VOID = 0x050508
+pub const XU_DARK_CANVAS = 0x0A090D
+pub const XU_DARK_SURFACE = 0x121018
+pub const XU_DARK_ELEVATED = 0x1A1824
+pub const XU_DARK_BORDER = 0x2A2738
+pub const XU_DARK_TEXT = 0xF8FAFC
+pub const XU_DARK_MUTED = 0x94A3B8
+
+pub const XU_LIGHT_CANVAS = 0xF1F3F5
+pub const XU_LIGHT_SURFACE = 0xFFFFFF
+pub const XU_LIGHT_ELEVATED = 0xFAF9F6
+pub const XU_LIGHT_BORDER = 0xCBD5E1
+pub const XU_LIGHT_TEXT = 0x111827
+pub const XU_LIGHT_MUTED = 0x64748B
+
+// Standard Keyboard & Modifier Codes
+pub const KEY_UP = 256
+pub const KEY_DOWN = 257
+pub const KEY_LEFT = 258
+pub const KEY_RIGHT = 259
+pub const KEY_HOME = 260
+pub const KEY_END = 261
+pub const KEY_PGUP = 262
+pub const KEY_PGDN = 263
+pub const KEY_DEL = 264
+pub const KEY_F1 = 270
+pub const KEY_F2 = 271
+
+pub const MOD_SHIFT = 1
+pub const MOD_CTRL = 2
+pub const MOD_ALT = 4
+pub const MOD_CMD = 8
+
+pub fn pt_hit(px int, py int, x int, y int, w int, h int) bool {
+    << px >= x && px < x + w && py >= y && py < y + h
+}
+
+pub fn stroke_rect_clipped(
+    base *raw u32,
+    stride_w int,
+    clip_w int,
+    clip_h int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rgb int,
+    alpha int
+) {
+    if w <= 1 || h <= 1 { << }
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x, y, w, 1, rgb, alpha)
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x, y + h - 1, w, 1, rgb, alpha)
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x, y, 1, h, rgb, alpha)
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x + w - 1, y, 1, h, rgb, alpha)
+}
+
+pub fn utf8_cp(text &string, pos int) int {
+    << utf8.decode(text, pos) >>> (err) { << 63 }
+}
+
+pub fn utf8_w(text &string, pos int) int {
+    << utf8.decode_width(text, pos) >>> (err) { << 1 }
+}
+
+pub fn draw_text_span_clipped(
+    base *raw u32,
+    stride_w int,
+    clip_w int,
+    clip_h int,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    x f64,
+    y f64,
+    size f64,
+    rgb int,
+    alpha int,
+    bold bool,
+    text &string,
+    cx0 int,
+    cy0 int,
+    cx1 int,
+    cy1 int
+) f64 {
+    if alpha <= 0 || text.len == 0 || size <= 0.0 { << x }
+    lm := fstack.line_metrics(size) >>> (err) { << x }
+    $pen_x := x
+    baseline_y := y + lm.ascent
+    lx0 := clamp_i(cx0, 0, clip_w)
+    ly0 := clamp_i(cy0, 0, clip_h)
+    lx1 := clamp_i(cx1, 0, clip_w)
+    ly1 := clamp_i(cy1, 0, clip_h)
+    $pos := 0
+    while pos < text.len {
+        if pen_x > f64(lx1) + size { <- }
+        cp := utf8_cp(text, pos)
+        $step := utf8_w(text, pos)
+        if step < 1 { step = 1 }
+        if cp == 9 {
+            pen_x += size * 2.0
+            pos += step
+            ->
+        }
+        if cp < 32 {
+            pos += step
+            ->
+        }
+        entry := atl.get_codepoint(fstack, cp, size) >>> (err) {
+            pos += step
+            ->
+        }
+        if entry.has_ink {
+            gx0 := int(pen_x + 0.5) + entry.offset_x
+            gy0 := int(baseline_y + 0.5) + entry.offset_y
+            if gx0 + entry.w + 1 > lx0 && gx0 < lx1 && gy0 + entry.h > ly0 && gy0 < ly1 {
+                $gy := 0
+                while gy < entry.h {
+                    py := gy0 + gy
+                    if py >= ly0 && py < ly1 {
+                        row := py * stride_w
+                        $gx := 0
+                        while gx < entry.w {
+                            px := gx0 + gx
+                            cov := atl.sample_alpha(entry.x + gx, entry.y + gy)
+                            if cov > 0 {
+                                ea := (cov * alpha + 127) >> 8
+                                if px >= lx0 && px < lx1 {
+                                    blend_px_rgb(base, row + px, rgb, ea)
+                                }
+                                if bold && (px + 1) >= lx0 && (px + 1) < lx1 {
+                                    blend_px_rgb(base, row + px + 1, rgb, (ea * 150) >> 8)
+                                }
+                            }
+                            gx += 1
+                        }
+                    }
+                    gy += 1
+                }
+            }
+        }
+        $adv := entry.advance_x
+        if bold { adv += 0.45 }
+        pen_x += adv
+        pos += step
+    }
+    << pen_x
+}
+
+pub fn draw_text_clipped(
+    base *raw u32,
+    stride_w int,
+    clip_w int,
+    clip_h int,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    x f64,
+    y f64,
+    size f64,
+    rgb int,
+    alpha int,
+    bold bool,
+    text string,
+    cx0 int,
+    cy0 int,
+    cx1 int,
+    cy1 int
+) {
+    _ := draw_text_span_clipped(base, stride_w, clip_w, clip_h, fstack, atl, x, y, size, rgb, alpha, bold, &text, cx0, cy0, cx1, cy1)
+}
+
+pub fn text_width(fstack &font.FontStack, atl $&font.GlyphAtlas, size f64, text &string) f64 {
+    $w := 0.0
+    $pos := 0
+    while pos < text.len {
+        cp := utf8_cp(text, pos)
+        $step := utf8_w(text, pos)
+        if step < 1 { step = 1 }
+        if cp == 9 {
+            w += size * 2.0
+        } else if cp >= 32 {
+            entry := atl.get_codepoint(fstack, cp, size) >>> (err) {
+                pos += step
+                ->
+            }
+            w += entry.advance_x
+        }
+        pos += step
+    }
+    << w
+}
+
+pub fn read_i32_le(buf &string, off int) int {
+    $v := (buf[off] & 255) |
+          ((buf[off + 1] & 255) << 8) |
+          ((buf[off + 2] & 255) << 16) |
+          ((buf[off + 3] & 255) << 24)
+    if (v & 0x80000000) != 0 {
+        v = v - 0x100000000
+    }
+    << v
+}
+
+pub fn try_read_ro(path string, fallback string) string {
+    << os.read(path) >>> (err) { << fallback }
+}
+
+pub fn safe_atoi(s &string) int {
+    << strconv.atoi(s) >>> (err) { << 0 }
+}
+
+pub fn parse_stat_field(stat &string, key string) int {
+    pat := key + "="
+    plen := pat.len
+    idx := strings.index_of(stat, pat)
+    if idx < 0 { << 0 }
+    start := idx + plen
+    $end := start
+    while end < stat.len {
+        c := stat[end] & 255
+        if c < 48 || c > 57 { <- }
+        end += 1
+    }
+    if end <= start { << 0 }
+    tok := stat[start:end]
+    << safe_atoi(&tok)
+}
+
+pub fn norm_locale(raw &string) string {
+    if strings.has_prefix(raw, "zh") { << "zh-CN" }
+    if strings.has_prefix(raw, "ja") { << "ja-JP" }
+    << "en-US"
+}
+
+pub fn pixel_hash_u32(base *raw u32, w int, h int) int {
+    $acc := 0
+    unsafe {
+        $i := 0
+        total := w * h
+        while i < total {
+            p := ((base as usize) + usize(i * 4)) as *raw u32
+            acc = (acc * 31 + int(*p)) & 0x7FFFFFFF
+            i += 257
+        }
+    }
+    << acc
+}
+
+pub fn sample_hash_u64(base *raw u32, w int, h int) u64 {
+    $hash := 1469598103934665603u64
+    unsafe {
+        $y := 16
+        while y < h {
+            $x := 20
+            while x < w {
+                px := *(((base as usize) + usize((y * w + x) * 4)) as *raw u32)
+                hash = (hash ^ u64(px)) * 1099511628211u64
+                x += 64
+            }
+            y += 40
+        }
+    }
+    << hash
+}

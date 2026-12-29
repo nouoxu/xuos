@@ -1,0 +1,893 @@
+@xuos/proc
+$freestanding
+$x64
+
+#core/arch
+#core/fmt
+#core/mem
+#xuos/xkernel
+#xuos/hal
+#xuos/hal/pmm
+#xuos/kconfig
+#xuos/fs
+vnet #xuos/drivers/net
+entropy #xuos/drivers/entropy
+#xuos/xucore
+#xuos/drivers/display
+v9p #xuos/drivers/fs
+drv_in #xuos/drivers/input
+#xuos/hal/x64
+
+pub fn sys_sysinfo_impl(info_ptr u64) u64 {
+    if !user_range_ok(info_ptr, u64(112), u64(112)) { << 0xFFFFFFFFFFFFFFF2u64 }
+    $sb := [112]u8{}
+    unsafe {
+        wr_le_u64(($&sb[0]) as *raw u8, 0, x64.trap_ticks() / u64(1000))
+        wr_le_u64(($&sb[0]) as *raw u8, 32, u64(pmm.pmm_total_frames()) * u64(4096))
+        wr_le_u64(($&sb[0]) as *raw u8, 40, u64(pmm.pmm_free_frames()) * u64(4096))
+        sb[80] = u8(4)
+        sb[81] = u8(0)
+        wr_le_u32(($&sb[0]) as *raw u8, 104, u32(1))
+        if !user_copy_to_user(info_ptr, ($&sb[0]) as *raw u8, usize(112)) { << 0xFFFFFFFFFFFFFFF2u64 }
+    }
+    << u64(0)
+}
+
+pub fn sys_prctl_impl(option u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
+    _ := a2
+    _ := a3
+    _ := a4
+    if option == u64(3) { // PR_GET_DUMPABLE
+        << u64(1)
+    }
+    if option == u64(16) && a1 != u64(0) && user_range_ok(a1, u64(16), u64(16)) { // PR_GET_NAME
+        $nm := [16]u8{u8(120), u8(117), u8(111), u8(115), u8(45), u8(112), u8(114), u8(111), u8(99), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)}
+        unsafe { _ := user_copy_to_user(a1, ($&nm[0]) as *raw u8, usize(16)) }
+    }
+    << u64(0)
+}
+
+pub fn sys_clock_getres_impl(clk_id u64, res_ptr u64) u64 {
+    _ := clk_id
+    if res_ptr != u64(0) {
+        if !user_range_ok(res_ptr, u64(16), u64(16)) { << 0xFFFFFFFFFFFFFFF2u64 }
+        $ts := [2]u64{u64(0), u64(1000000)}
+        unsafe { _ := user_copy_to_user(res_ptr, ($&ts[0]) as *raw u8, usize(16)) }
+    }
+    << u64(0)
+}
+
+pub fn sys_clock_nanosleep_impl(clk_id u64, flags u64, req_ptr u64, rem_ptr u64) u64 {
+    _ := clk_id
+    _ := flags
+    if req_ptr != u64(0) && user_read_range_ok(req_ptr, u64(16), u64(16)) {
+        $ts := [16]u8{}
+        unsafe {
+            if user_copy_from_user(($&ts[0]) as *raw u8, req_ptr, usize(16)) {
+                sec := i64(rd_le_u64(&ts[0], 0))
+                nsec := i64(rd_le_u64(&ts[0], 8))
+                $ms := sec * i64(1000) + nsec / i64(1000000)
+                if ms < i64(1) { ms = i64(1) }
+                if ms > i64(2000) { ms = i64(2000) }
+                dl := x64.trap_ticks() + u64(ms)
+                while x64.trap_ticks() < dl {
+                    proc_yield_tick()
+                }
+            }
+        }
+    }
+    if rem_ptr != u64(0) && user_range_ok(rem_ptr, u64(16), u64(16)) {
+        $zr := [2]u64{u64(0), u64(0)}
+        unsafe { _ := user_copy_to_user(rem_ptr, ($&zr[0]) as *raw u8, usize(16)) }
+    }
+    << u64(0)
+}
+
+pub fn sys_dup3_impl(oldfd u64, newfd u64, flags u64) u64 {
+    if oldfd == newfd { << 0xFFFFFFFFFFFFFFEAu64 }
+    rc := sys_dup2(oldfd, newfd)
+    if rc < 0xFFFFFFFFFFFFF000u64 && (flags & u64(0x80000)) != u64(0) {
+        nfd := int(rc)
+        if nfd >= 3 && nfd < UFD_CAP {
+            unsafe {
+                ps := user_proc_state() as $&UserProcState
+                ps.ufd_table[nfd].flags = ps.ufd_table[nfd].flags | u32(0x80000)
+            }
+        }
+    }
+    << rc
+}
+
+fn sys_clock_gettime(clk_id u64, ts_ptr u64) u64 {
+    if !user_range_ok(ts_ptr, u64(16), u64(16)) {
+        << 0xFFFFFFFFFFFFFFF2u64
+    }
+    $ts := [2]u64{}
+    if clk_id == u64(1) || clk_id == u64(4) || clk_id == u64(6) || clk_id == u64(7) {
+        ticks := x64.trap_ticks()
+        ts[0] = ticks / u64(1000)
+        ts[1] = (ticks % u64(1000)) * u64(1000000)
+        unsafe {
+            if !user_copy_to_user(ts_ptr, ($&ts[0]) as *raw u8, usize(16)) {
+                << 0xFFFFFFFFFFFFFFF2u64
+            }
+        }
+        << u64(0)
+    }
+    $sec := u64(0)
+    $subticks := u64(0)
+    unsafe {
+        x64.rtc_unix_clock(($&sec) as *raw u64, ($&subticks) as *raw u64)
+        ts[0] = sec
+        ts[1] = subticks * u64(1000000)
+        if !user_copy_to_user(ts_ptr, ($&ts[0]) as *raw u8, usize(16)) {
+            << 0xFFFFFFFFFFFFFFF2u64
+        }
+    }
+    << u64(0)
+}
+
+fn sys_gettimeofday(tv_ptr u64) u64 {
+    if tv_ptr == u64(0) {
+        << u64(0)
+    }
+    if !user_range_ok(tv_ptr, u64(16), u64(16)) {
+        << 0xFFFFFFFFFFFFFFF2u64
+    }
+    $sec := u64(0)
+    $subticks := u64(0)
+    unsafe {
+        x64.rtc_unix_clock(($&sec) as *raw u64, ($&subticks) as *raw u64)
+        $tv := [2]u64{}
+        tv[0] = sec
+        tv[1] = subticks * u64(1000)
+        if !user_copy_to_user(tv_ptr, ($&tv[0]) as *raw u8, usize(16)) {
+            << 0xFFFFFFFFFFFFFFF2u64
+        }
+    }
+    << u64(0)
+}
+
+pub fn sys_sleep_tick() u64 {
+    if !drv_in.input_has_events() {
+        unsafe {
+            cl := cpu_local()
+            if (*cl).ui_smoke_mode == u64(0) && display.fb_is_ready() {
+                display.fb_sync_hw_cursor(drv_in.mouse_get_x(), drv_in.mouse_get_y())
+            }
+        }
+        arch.sti()
+        arch.halt()
+        arch.cli()
+    }
+    << u64(0)
+}
+
+fn sys_getrandom(buf u64, len u64) u64 {
+    if len == u64(0) {
+        << u64(0)
+    }
+    if !user_range_ok(buf, len, u64(65536)) {
+        << 0xFFFFFFFFFFFFFFF2u64
+    }
+    $kbuf := [256]u8{}
+    unsafe {
+        cl := cpu_local()
+        $x := (*cl).rng_state ^ x64.trap_ticks() ^ (*cl).syscall_count
+        kp := ($&kbuf[0]) as *raw u8
+        $done := u64(0)
+        while done < len {
+            $chunk := len - done
+            if chunk > u64(256) { chunk = u64(256) }
+            if entropy.rng_read_bytes(kp, int(chunk)) {
+                if chunk >= u64(8) {
+                    x = x ^ rd_le_u64(&kbuf[0], 0)
+                }
+            } else {
+                $ci := u64(0)
+                while ci < chunk {
+                    x = x ^ (x << u64(13))
+                    x = x ^ (x >> u64(7))
+                    x = x ^ (x << u64(17))
+                    kbuf[int(ci)] = u8(x & u64(0xFF))
+                    ci += u64(1)
+                }
+            }
+            if !user_copy_to_user(buf + done, kp, usize(chunk)) {
+                << 0xFFFFFFFFFFFFFFF2u64
+            }
+            done += chunk
+        }
+        (*cl).rng_state = x
+    }
+    << len
+}
+
+pub fn sig_bit(sig_u u64) u64 {
+    << u64(1) << (sig_u - u64(1))
+}
+
+fn sig_bitnot(x u64) u64 {
+    << x ^ 0xFFFFFFFFFFFFFFFFu64
+}
+
+fn sig_unmaskable_bits() u64 {
+    << sig_bit(u64(SIGKILL)) | sig_bit(u64(SIGSTOP))
+}
+
+fn sys_rt_sigaction(sig_u u64, act_ptr u64, oldact_ptr u64) u64 {
+    if sig_u < u64(1) || sig_u >= u64(32) || sig_u == u64(SIGKILL) || sig_u == u64(SIGSTOP) {
+        << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+    }
+    sig := int(sig_u)
+    unsafe {
+        ps := user_proc_state()
+        if oldact_ptr != u64(0) {
+            old_h := (*ps).sig_handlers[sig]
+            old_r := (*ps).sig_restorers[sig]
+            $old_f := (*ps).sig_flags[sig]
+            if old_r != u64(0) {
+                old_f = old_f | SA_RESTORER
+            }
+            $old_act := [4]u64{}
+            old_act[0] = old_h
+            old_act[1] = old_f
+            old_act[2] = old_r
+            old_act[3] = u64(0)
+            if !user_copy_to_user(oldact_ptr, ($&old_act[0]) as *raw u8, usize(32)) {
+                << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+            }
+        }
+        if act_ptr != u64(0) {
+            $new_act := [4]u64{}
+            if !user_copy_from_user(($&new_act[0]) as *raw u8, act_ptr, usize(32)) {
+                << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+            }
+            handler := new_act[0]
+            flags := new_act[1]
+            restorer := new_act[2]
+            if handler > u64(1) && !user_ptr_ok(handler, u64(1)) {
+                << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+            }
+            if restorer > u64(1) && !user_ptr_ok(restorer, u64(1)) {
+                << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+            }
+            ps_sig := ps as $&UserProcState
+            ps_sig.sig_handlers[sig] = handler
+            ps_sig.sig_flags[sig] = flags
+            ps_sig.sig_restorers[sig] = restorer
+        }
+    }
+    << u64(0)
+}
+
+fn sys_deliver_signal_now(sig_u u64, saved_rax u64) u64 {
+    if sig_u == u64(0) {
+        << saved_rax
+    }
+    if sig_u >= u64(32) {
+        << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+    }
+    sig := int(sig_u)
+    unsafe {
+        ps := user_proc_state()
+        handler := (*ps).sig_handlers[sig]
+        restorer := (*ps).sig_restorers[sig]
+        cl := cpu_local()
+        if handler <= u64(1) || restorer <= u64(1) || (*cl).active_syscall_frame == u64(0) {
+            << saved_rax
+        }
+        frame := (*cl).active_syscall_frame as *raw SyscallFrame
+        orig_rsp := (*frame).rsp
+        if orig_rsp < u64(832) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        // Maintain SysV 16n+8 stack alignment at handler entry so sig_rsp+120 is 16-byte aligned for FXSAVE.
+        sig_rsp := ((orig_rsp - u64(128) - u64(680)) & 0xFFFFFFFFFFFFFFF0u64) + u64(8)
+        if !user_ptr_ok(sig_rsp, u64(664)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        $sframe := [15]u64{}
+        sframe[0] = restorer
+        sframe[1] = SIGFRAME_MAGIC
+        sframe[2] = (*frame).rip
+        sframe[3] = (*frame).rflags
+        sframe[4] = orig_rsp
+        sframe[5] = saved_rax
+        sframe[6] = (*frame).rbp
+        sframe[7] = (*frame).rbx
+        sframe[8] = (*frame).r12
+        sframe[9] = (*frame).r13
+        sframe[10] = (*frame).r14
+        sframe[11] = (*frame).r15
+        sframe[12] = (*ps).sig_mask
+        sframe[13] = sig_u
+        sframe[14] = u64(0)
+
+        fpu_ptr := ((ps as usize) + usize(offsetof(UserProcState, sig_fpu_scratch))) as *raw u8
+        mem.memset(fpu_ptr, u8(0), 512)
+        arch.fxsave(fpu_ptr)
+
+        $siginfo := [8]u32{}
+        siginfo[0] = u32(sig)
+
+        if !user_copy_to_user(sig_rsp, ($&sframe[0]) as *raw u8, usize(120)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        if !user_copy_to_user(sig_rsp + u64(120), fpu_ptr, usize(512)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        if !user_copy_to_user(sig_rsp + u64(632), ($&siginfo[0]) as *raw u8, usize(32)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        (*frame).rip = handler
+        (*frame).rsp = sig_rsp
+        (*cl).sig_deliver_rdi = sig_u
+        if ((*ps).sig_flags[sig] & SA_SIGINFO) != u64(0) {
+            (*cl).sig_deliver_rsi = sig_rsp + u64(632)
+        } else {
+            (*cl).sig_deliver_rsi = u64(0)
+        }
+        if ((*ps).sig_flags[sig] & SA_NODEFER) == u64(0) {
+            (*ps).sig_mask = ((*ps).sig_mask | sig_bit(sig_u)) & sig_bitnot(sig_unmaskable_bits())
+        }
+    }
+    << saved_rax
+}
+
+fn sys_deliver_signal(sig_u u64) u64 {
+    if sig_u == u64(0) {
+        << u64(0)
+    }
+    if sig_u >= u64(32) {
+        << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+    }
+    unsafe {
+        ps := user_proc_state()
+        bit := sig_bit(sig_u)
+        if ((*ps).sig_mask & bit) != u64(0) {
+            (*ps).sig_pending = (*ps).sig_pending | bit
+            << u64(0)
+        }
+    }
+    << sys_deliver_signal_now(sig_u, u64(0))
+}
+
+fn sys_rt_sigprocmask(how u64, set_ptr u64, oldset_ptr u64, sigsetsize u64) u64 {
+    if sigsetsize != u64(8) {
+        << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+    }
+    unsafe {
+        ps := user_proc_state()
+        if oldset_ptr != u64(0) {
+            $old_m := (*ps).sig_mask
+            if !user_copy_to_user(oldset_ptr, ($&old_m) as *raw u8, usize(8)) {
+                << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+            }
+        }
+        if set_ptr != u64(0) {
+            $new_set := u64(0)
+            if !user_copy_from_user(($&new_set) as *raw u8, set_ptr, usize(8)) {
+                << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+            }
+            if how == u64(SIG_BLOCK) {
+                (*ps).sig_mask = (*ps).sig_mask | new_set
+            } else if how == u64(SIG_UNBLOCK) {
+                (*ps).sig_mask = (*ps).sig_mask & sig_bitnot(new_set)
+            } else if how == u64(SIG_SETMASK) {
+                (*ps).sig_mask = new_set
+            } else {
+                << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+            }
+            (*ps).sig_mask = (*ps).sig_mask & sig_bitnot(sig_unmaskable_bits())
+            deliverable := (*ps).sig_pending & sig_bitnot((*ps).sig_mask)
+            if deliverable != u64(0) {
+                $s := 1
+                while s < 32 {
+                    bit := sig_bit(u64(s))
+                    if (deliverable & bit) != u64(0) {
+                        (*ps).sig_pending = (*ps).sig_pending & sig_bitnot(bit)
+                        if (*ps).sig_handlers[s] > u64(1) && (*ps).sig_restorers[s] > u64(1) {
+                            << sys_deliver_signal_now(u64(s), u64(0))
+                        }
+                    }
+                    s += 1
+                }
+            }
+        }
+    }
+    << u64(0)
+}
+
+fn sys_rt_sigreturn() u64 {
+    unsafe {
+        ps := user_proc_state()
+        cl := cpu_local()
+        if (*cl).active_syscall_frame == u64(0) {
+            << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+        }
+        frame := (*cl).active_syscall_frame as *raw SyscallFrame
+        cur_rsp := (*frame).rsp
+        if cur_rsp < u64(8) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        sig_frame_va := cur_rsp - u64(8)
+        $sframe := [15]u64{}
+        if !user_copy_from_user(($&sframe[0]) as *raw u8, sig_frame_va, usize(120)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        if sframe[1] != SIGFRAME_MAGIC ||
+           sframe[2] >= 0x0000800000000000u64 || sframe[4] >= 0x0000800000000000u64 ||
+           !user_ptr_ok(sframe[2], u64(1)) || !user_ptr_ok(sframe[4], u64(8)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        fpu_ptr := ((ps as usize) + usize(offsetof(UserProcState, sig_fpu_scratch))) as *raw u8
+        if !user_copy_from_user(fpu_ptr, sig_frame_va + u64(120), usize(512)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        mxcsr_ptr := ((fpu_ptr as usize) + usize(24)) as *raw u32
+        *mxcsr_ptr = *mxcsr_ptr & u32(0x0000FFBF)
+        arch.fxrstor(fpu_ptr)
+
+        (*frame).rip = sframe[2]
+        (*frame).rflags = (sframe[3] & 0x0000000000240ED5u64) | u64(0x202)
+        (*frame).rsp = sframe[4]
+        (*frame).rbp = sframe[6]
+        (*frame).rbx = sframe[7]
+        (*frame).r12 = sframe[8]
+        (*frame).r13 = sframe[9]
+        (*frame).r14 = sframe[10]
+        (*frame).r15 = sframe[11]
+        (*ps).sig_mask = sframe[12] & sig_bitnot(sig_unmaskable_bits())
+        ret_val := sframe[5]
+        deliverable := (*ps).sig_pending & sig_bitnot((*ps).sig_mask)
+        if deliverable != u64(0) {
+            $s := 1
+            while s < 32 {
+                bit := sig_bit(u64(s))
+                if (deliverable & bit) != u64(0) {
+                    (*ps).sig_pending = (*ps).sig_pending & sig_bitnot(bit)
+                    if (*ps).sig_handlers[s] > u64(1) && (*ps).sig_restorers[s] > u64(1) {
+                        << sys_deliver_signal_now(u64(s), ret_val)
+                    }
+                }
+                s += 1
+            }
+        }
+        << ret_val
+    }
+}
+
+fn sys_darwin_sysctl(name_ptr u64, namelen u64, oldp u64, oldlenp u64) u64 {
+    if namelen != u64(2) || oldlenp == u64(0) {
+        << 0xFFFFFFFFFFFFFFD2u64 // -ENOTSUP
+    }
+    $mib := [2]i32{}
+    $olen := u64(0)
+    $kbuf := [128]u8{}
+    unsafe {
+        if !user_copy_from_user(($&mib[0]) as *raw u8, name_ptr, usize(8)) {
+            << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+        }
+        if !user_copy_from_user(($&olen) as *raw u8, oldlenp, usize(8)) {
+            << 0xFFFFFFFFFFFFFFF2u64
+        }
+        n := bridge_commpage_sysctl(mib[0], mib[1], ($&kbuf[0]) as *raw u8, 128)
+        if n < 0 {
+            << 0xFFFFFFFFFFFFFFD2u64 // -ENOTSUP (preserves HW_NCPU single-core fallback!)
+        }
+        if oldp != u64(0) {
+            $to_copy := u64(n)
+            if to_copy > olen {
+                to_copy = olen
+            }
+            if to_copy > u64(0) && !user_copy_to_user(oldp, ($&kbuf[0]) as *raw u8, usize(to_copy)) {
+                << 0xFFFFFFFFFFFFFFF2u64
+            }
+        }
+        $new_len := u64(n)
+        if !user_copy_to_user(oldlenp, ($&new_len) as *raw u8, usize(8)) {
+            << 0xFFFFFFFFFFFFFFF2u64
+        }
+    }
+    << u64(0)
+}
+
+fn sys_kqueue_create() u64 {
+    slot := bridge_kq_alloc()
+    if slot < 0 {
+        << 0xFFFFFFFFFFFFFFE8u64 // -EMFILE
+    }
+    fd := ufd_alloc_fd()
+    if fd < 0 {
+        bridge_kq_close(slot)
+        << 0xFFFFFFFFFFFFFFE8u64
+    }
+    unsafe {
+        ps := user_proc_state() as $&UserProcState
+        ps.ufd_table[fd] = UfdEntry{kind: u8(UFD_KQUEUE), slot: u8(slot), pad: u16(0), flags: u32(0), off: 0}
+    }
+    << u64(fd)
+}
+
+fn sys_kevent64(kq_fd u64, chg_ptr u64, nchg u64, evt_ptr u64, nevt u64) u64 {
+    fdi := int(kq_fd)
+    if fdi < 3 || fdi >= UFD_CAP {
+        << 0xFFFFFFFFFFFFFFF7u64 // -EBADF
+    }
+    unsafe {
+        ps := user_proc_state()
+        if (*ps).ufd_table[fdi].kind != u8(UFD_KQUEUE) {
+            << 0xFFFFFFFFFFFFFFF7u64
+        }
+        slot := int((*ps).ufd_table[fdi].slot)
+        if nchg > u64(16) || nevt > u64(16) {
+            << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+        }
+        $ci := u64(0)
+        while ci < nchg {
+            $kev_bytes := [48]u8{}
+            if !user_copy_from_user(($&kev_bytes[0]) as *raw u8, chg_ptr + ci * u64(48), usize(48)) {
+                << 0xFFFFFFFFFFFFFFF2u64
+            }
+            rc := bridge_kq_apply_raw(slot, ($&kev_bytes[0]) as *raw u8)
+            if rc < 0 {
+                << u64(i64(rc))
+            }
+            ci += u64(1)
+        }
+        if nevt == u64(0) || evt_ptr == u64(0) {
+            << u64(0)
+        }
+        $out_bytes := [768]u8{} // 16 * 48B Kevent64
+        got := bridge_kq_poll_raw(slot, ($&out_bytes[0]) as *raw u8, int(nevt), true)
+        if got > 0 {
+            if !user_copy_to_user(evt_ptr, ($&out_bytes[0]) as *raw u8, usize(got * 48)) {
+                << 0xFFFFFFFFFFFFFFF2u64
+            }
+        }
+        << u64(got)
+    }
+}
+
+fn user_run_kernel_diag(diag_id int) u64 {
+    if diag_id < 1 || diag_id > 11 {
+        << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+    }
+    ok := bridge_run_diag(diag_id)
+    unsafe {
+        $fb := fmt.fmt_buf_new(app_cap_ptr(), usize(1024))
+        if diag_id == 1 {
+            if ok { fb.write_str("[APFS] Container NXSB + Volume 'XUOS HD' Fletcher-64 & O(1) CoW Snapshot OK\n") } else { fb.write_str("[APFS] FAIL\n") }
+        } else if diag_id == 2 {
+            if ok { fb.write_str("[GCD-QOS] Dual-Core 4-Band QoS (UI>IN>UT>BG) + Serial FIFO + 64x apply OK\n") } else { fb.write_str("[GCD-QOS] FAIL\n") }
+        } else if diag_id == 3 {
+            fb.write_str("[NET] ")
+            dname := vnet.net_backend_name()
+            for di in 0:dname.len { fb.write_byte(u8(dname[di] & 255)) }
+            fb.write_str(" ip=")
+            $nbuf := [24]u8{}
+            il := vnet.net_fmt_ipv4(($&nbuf[0]) as *raw u8, 24, vnet.net_guest_ip())
+            for ni in 0:il { fb.write_byte(nbuf[ni]) }
+            fb.write_str(" gw=")
+            gl := vnet.net_fmt_ipv4(($&nbuf[0]) as *raw u8, 24, vnet.net_gw_ip())
+            for ni in 0:gl { fb.write_byte(nbuf[ni]) }
+            if ok { fb.write_str(" ARP+ICMP OK\n") } else { fb.write_str(" FAIL\n") }
+        } else if diag_id == 4 {
+            if ok { fb.write_str("[CODESIGN] SuperBlob 0xFADE0CC0 SHA-256 4K Pages & CS_HARD|CS_KILL OK\n") } else { fb.write_str("[CODESIGN] FAIL\n") }
+        } else if diag_id == 5 {
+            if ok { fb.write_str("[SANDBOX] Seatbelt MAC enforced (/tmp ALLOW, /etc EPERM, PureComp OK)\n") } else { fb.write_str("[SANDBOX] FAIL\n") }
+        } else if diag_id == 6 {
+            if ok { fb.write_str("[VM-COMPRESS] WKdm 16 KiB -> Compressed Pool Bit-Exact Roundtrip OK\n") } else { fb.write_str("[VM-COMPRESS] FAIL\n") }
+        } else if diag_id == 7 {
+            if ok { fb.write_str("[LAUNCHD] PID 1 Mach Bootstrap & On-Demand XPC Activation OK\n") } else { fb.write_str("[LAUNCHD] FAIL\n") }
+        } else if diag_id == 8 {
+            if ok { fb.write_str("[NOTIFY] CommPage 0-Syscall notify_check + kqueue Push OK\n") } else { fb.write_str("[NOTIFY] FAIL\n") }
+        } else if diag_id == 9 {
+            if ok { fb.write_str("[OSLOG-ULOCK] Dual-Core os_unfair_lock QoS Boost & os_log OK\n") } else { fb.write_str("[OSLOG-ULOCK] FAIL\n") }
+        } else if diag_id == 10 {
+            if ok { fb.write_str("[NVME-FAT32] PCIe NVMe + GPT CRC32 + FAT32 HELLO.TXT R/W OK\n") } else { fb.write_str("[NVME-FAT32] FAIL\n") }
+        } else if diag_id == 11 {
+            if ok { fb.write_str("[AHCI-EXT2] PCIe SATA AHCI Port 0 + ext2 hello.txt (24B) OK\n") } else { fb.write_str("[AHCI-EXT2] FAIL\n") }
+        }
+        app_cap_len = int(fb.len)
+        if ok {
+            app_last_rc = u64(0)
+            << u64(0)
+        }
+        app_last_rc = u64(1)
+    }
+    << u64(1)
+}
+
+// kbytes_has_prefix, kbytes_has_suffix, and xucore_list_xapps now live in proc/xucore_vfs.xu.
+
+pub fn user_vfs_check_tmp_write(path *raw u8, path_len int) bool {
+    if !user_policy_enforced() {
+        << true
+    }
+    if !xkernel.syscall_session_has_cap(xkernel.XAPP_CAP_VFS_TMP_RW) {
+        << false
+    }
+    p_tmp := "/tmp/"
+    p_nvme := "/Volumes/NVMe/"
+    p_sata := "/Volumes/SATA/"
+    if (path_len >= 6 && xucore.kbytes_has_prefix(path, path_len, &p_tmp)) ||
+       (path_len >= 15 && xucore.kbytes_has_prefix(path, path_len, &p_nvme)) ||
+       (path_len >= 15 && xucore.kbytes_has_prefix(path, path_len, &p_sata)) {
+        << true
+    }
+    p_wx := "/windows/"
+    $rel := 0
+    $mf := u32(0)
+    $mb := u8(0)
+    unsafe { mb = xkernel.vfs_resolve_mount(path, path_len, ($&rel) as *raw int, ($&mf) as *raw u32) }
+    if (mf & xkernel.VFS_MNT_RW) != u32(0) && path_len > rel {
+        if mb == xkernel.VFS_BACKEND_XUFS3 || mb == xkernel.VFS_BACKEND_FAT32 ||
+           mb == xkernel.VFS_BACKEND_EXT2 || xucore.kbytes_has_prefix(path, path_len, &p_wx) {
+            << true
+        }
+    }
+    << false
+}
+
+fn user_format_telemetry(kind int, pbuf *raw u8) int {
+    unsafe {
+        if kind == 0 {
+            cl := active_user_cpu_local()
+            if (*cl).ui_smoke_mode == u64(0) {
+                vfs_ensure_blkfs_mounted(xkernel.VFS_BACKEND_FAT32)
+                vfs_ensure_blkfs_mounted(xkernel.VFS_BACKEND_EXT2)
+            }
+            ps := pmm.pmm_state()
+            hs := x64.heap_state()
+            ss := sched_state()
+            vs := x64.vmm_state()
+            $fb := fmt.fmt_buf_new(pbuf, usize(VPROC_BUF_CAP))
+            fb.write_str("ticks=")
+            fb.write_u64(x64.trap_ticks())
+            fb.write_str(" free_frames=")
+            fb.write_u64(u64((*ps).free_frames))
+            fb.write_str(" total_frames=")
+            fb.write_u64(u64((*ps).total_frames))
+            fb.write_str(" heap_used=")
+            fb.write_u64((*hs).bytes_used)
+            fb.write_str(" heap_size=")
+            fb.write_u64((*hs).size)
+            fb.write_str(" tasks=")
+            fb.write_u64(u64((*ss).task_count))
+            fb.write_str(" demand_pfs=")
+            fb.write_u64((*vs).demand_faults)
+            fb.write_str(" files=")
+            fb.write_u64(u64(fs.fs_file_count()))
+            fb.write_str(" max_inodes=")
+            fb.write_u64(u64(fs.fs_max_inodes()))
+            fb.write_str(" free_sectors=")
+            fb.write_u64(u64(fs.fs_free_sectors()))
+            fb.write_str(" data_sectors=")
+            fb.write_u64(u64(fs.fs_total_data_sectors()))
+            fb.write_str(" total_sectors=")
+            fb.write_u64(u64(fs.fs_total_sectors()))
+            fb.write_str(" cache_hits=")
+            fb.write_u64(fs.fs_cache_hits())
+            fb.write_str(" blkfs_cache_hits=")
+            fb.write_u64(xkernel.vfs_blkfs_cache_hits())
+            fb.write_str(" blkfs_cache_misses=")
+            fb.write_u64(xkernel.vfs_blkfs_cache_misses())
+            if (*cl).ui_smoke_mode == u64(0) {
+                _ := xkernel.vfs_writeback_tick(xkernel.hal_ticks())
+            }
+            fb.write_str(" blkfs_cache_dirty=")
+            fb.write_u64(u64(xkernel.vfs_blkfs_cache_dirty()))
+            fb.write_str(" blkfs_cache_flushes=")
+            fb.write_u64(xkernel.vfs_blkfs_cache_writebacks())
+            fb.write_str(" blkfs_cache_bg_flushes=")
+            fb.write_u64(xkernel.vfs_blkfs_cache_bg_flushes())
+            fb.write_str(" fat32_sectors=")
+            fb.write_u64(xkernel.vfs_fat32_total_sectors())
+            fb.write_str(" fat32_free_sectors=")
+            fb.write_u64(xkernel.vfs_fat32_free_sectors())
+            fb.write_str(" ext2_sectors=")
+            fb.write_u64(xkernel.vfs_ext2_total_sectors())
+            fb.write_str(" ext2_free_sectors=")
+            fb.write_u64(xkernel.vfs_ext2_free_sectors())
+            fb.write_str(" ext2_inodes=")
+            fb.write_u64(u64(xkernel.vfs_ext2_total_inodes()))
+            fb.write_str(" ext2_free_inodes=")
+            fb.write_u64(u64(xkernel.vfs_ext2_free_inodes()))
+            fb.write_str(" ext2_groups=")
+            fb.write_u64(u64(xkernel.vfs_ext2_group_count()))
+            $nbuf := [224]u8{}
+            nn := vnet.net_fmt_proc_telemetry(($&nbuf[0]) as *raw u8, 224)
+            for ni in 0:nn {
+                fb.write_byte(nbuf[ni])
+            }
+            fb.write_str(" abi=")
+            if (*cl).guest_abi == u64(4) {
+                fb.write_str("xuos")
+            } else if (*cl).guest_abi == u64(2) {
+                fb.write_str("macos")
+            } else if (*cl).guest_abi == u64(1) {
+                fb.write_str("linux")
+            } else {
+                fb.write_str("native")
+            }
+            fb.write_byte(u8(10))
+            << int(fb.len)
+        }
+        if kind == 1 {
+            cl_vf := active_user_cpu_local()
+            if (*cl_vf).ui_smoke_mode == u64(0) {
+                vfs_ensure_blkfs_mounted(xkernel.VFS_BACKEND_FAT32)
+                vfs_ensure_blkfs_mounted(xkernel.VFS_BACKEND_EXT2)
+            }
+            $fb := fmt.fmt_buf_new(pbuf, usize(VPROC_BUF_CAP))
+            nbuf := ($&vname_buf[0]) as *raw u8
+            p_tmp_dir := "/tmp/"
+            $idx := 0
+            while idx < fs.fs_max_inodes() {
+                $sz := u32(0)
+                $sc := u32(0)
+                $fl := u32(0)
+                mem.memset(nbuf, u8(0), 256)
+                if fs.fs_inode_summary_ex(idx, true, ($&sz) as *raw u32, ($&sc) as *raw u32, ($&fl) as *raw u32, nbuf, 256) {
+                    $nlen := 0
+                    while nlen < 256 && *(((nbuf as usize) + usize(nlen)) as *raw u8) != u8(0) {
+                        nlen += 1
+                    }
+                    is_dir := (fl & fs.XUFS_FLAG_DIR) != u32(0)
+                    if !is_dir || (nlen >= 6 && xucore.kbytes_has_prefix(nbuf, nlen, &p_tmp_dir)) {
+                        $k := 0
+                        while k < nlen {
+                            fb.write_byte(*(((nbuf as usize) + usize(k)) as *raw u8))
+                            k += 1
+                        }
+                        if is_dir && nlen > 0 && *(((nbuf as usize) + usize(nlen - 1)) as *raw u8) != u8(47) {
+                            fb.write_byte(u8(47))
+                        }
+                        fb.write_byte(u8(9))
+                        if is_dir {
+                            fb.write_byte(u8(48))
+                        } else {
+                            fb.write_u64(u64(sz))
+                        }
+                        fb.write_byte(u8(10))
+                    }
+                }
+                idx += 1
+            }
+            r_bx := "bin/xu"
+            $rb := [16]u8{}
+            for i in 0:r_bx.len { rb[i] = u8(r_bx[i]) }
+            $xsz := u64(0)
+            $xmd := u32(0)
+            $xin := u64(0)
+            if (*cl_vf).ui_smoke_mode == u64(0) && v9p.v9p_stat_path(($&rb[0]) as *raw u8, r_bx.len, ($&xsz) as *raw u64, ($&xmd) as *raw u32, ($&xin) as *raw u64) {
+                fb.write_str("/bin/xu\t")
+                fb.write_u64(xsz)
+                fb.write_byte(u8(10))
+            }
+            << xkernel.vfs_append_mounted_files_tsv(pbuf, VPROC_BUF_CAP, int(fb.len))
+        }
+        if kind == 2 {
+            $fb := fmt.fmt_buf_new(pbuf, usize(VPROC_BUF_CAP))
+            fb.write_str("exit=")
+            fb.write_u64(app_last_rc)
+            fb.write_byte(u8(10))
+            cap_base := app_cap_ptr()
+            $ai := 0
+            while ai < app_cap_len {
+                fb.write_byte(*(((cap_base as usize) + usize(ai)) as *raw u8))
+                ai += 1
+            }
+            << int(fb.len)
+        }
+        if kind == 3 {
+            << bridge_fmt_mach_proc(pbuf, 4096)
+        }
+        if kind == 4 {
+            << bridge_fmt_iokit_proc(pbuf, 4096)
+        }
+        if kind == 5 {
+            base_n := bridge_fmt_oslog_proc(pbuf, 3072)
+            cnt := xkernel.syscall_cap_deny_log_count()
+            if cnt <= 0 {
+                << base_n
+            }
+            $fb := fmt.fmt_buf_new(((pbuf as usize) + usize(base_n)) as *raw u8, usize(VPROC_BUF_CAP - base_n))
+            $ei := 0
+            while ei < cnt {
+                $eticks := u64(0)
+                $eid := [48]u8{}
+                $eid_len := 0
+                $ebit := u32(0)
+                if xkernel.syscall_cap_deny_log_get(ei, ($&eticks) as *raw u64, ($&eid[0]) as *raw u8, ($&eid_len) as *raw int, ($&ebit) as *raw u32) {
+                    fb.write_str("[")
+                    fb.write_u64(eticks)
+                    fb.write_str("] WARN    [org.xulang.xucore] CAP DENY app=")
+                    $k := 0
+                    while k < eid_len {
+                        fb.write_byte(eid[k])
+                        k += 1
+                    }
+                    fb.write_str(" cap=")
+                    if ebit == xkernel.XAPP_CAP_DISPLAY { fb.write_str("fb0") }
+                    else if ebit == xkernel.XAPP_CAP_INPUT { fb.write_str("in") }
+                    else if ebit == xkernel.XAPP_CAP_VFS_RO { fb.write_str("vfs.ro") }
+                    else if ebit == xkernel.XAPP_CAP_VFS_TMP_RW { fb.write_str("vfs.rw:/tmp") }
+                    else if ebit == xkernel.XAPP_CAP_NET { fb.write_str("net") }
+                    else if ebit == xkernel.XAPP_CAP_AUDIO { fb.write_str("audio") }
+                    else if ebit == xkernel.XAPP_CAP_LOCALE { fb.write_str("locale") }
+                    else if ebit == xkernel.XAPP_CAP_POWER { fb.write_str("power") }
+                    else { fb.write_str("unknown") }
+                    fb.write_byte(u8(10))
+                }
+                ei += 1
+            }
+            << base_n + int(fb.len)
+        }
+        if kind == 6 {
+            cl := active_user_cpu_local()
+            $fb := fmt.fmt_buf_new(pbuf, usize(VPROC_BUF_CAP))
+            if (*cl).ui_smoke_mode != u64(0) {
+                fb.write_str("smoke\n")
+            } else if !hal.arch_fb_is_ready() {
+                fb.write_str("headless\n")
+            } else {
+                fb.write_str("interactive\n")
+            }
+            << int(fb.len)
+        }
+        if kind == 7 {
+            ps := pmm.pmm_state()
+            ss := sched_state()
+            $fb := fmt.fmt_buf_new(pbuf, usize(VPROC_BUF_CAP))
+            fb.write_str("profile=")
+            fb.write_str(kconfig.OS_PROFILE_NAME)
+            fb.write_str(" free_kib=")
+            fb.write_u64(u64((*ps).free_frames) * u64(4))
+            fb.write_str(" total_kib=")
+            fb.write_u64(u64((*ps).total_frames) * u64(4))
+            fb.write_str(" ticks=")
+            fb.write_u64(x64.trap_ticks())
+            fb.write_str(" cap_denies=")
+            fb.write_u64(u64(xkernel.syscall_cap_deny_log_count()))
+            fb.write_str(" tasks=")
+            fb.write_u64(u64((*ss).task_count))
+            fb.write_str(" fb=")
+            if hal.arch_fb_is_ready() { fb.write_byte(u8(49)) } else { fb.write_byte(u8(48)) }
+            fb.write_byte(u8(10))
+            << int(fb.len)
+        }
+    }
+    << 0
+}
+
+fn user_read_telemetry(kind u64, user_buf u64, max_len u64) u64 {
+    if kind > u64(7) || max_len == u64(0) || max_len > u64(VPROC_BUF_CAP) || !user_range_ok(user_buf, max_len, u64(VPROC_BUF_CAP)) {
+        << 0xFFFFFFFFFFFFFFEAu64 // -EINVAL
+    }
+    unsafe {
+        pbuf := vproc_buf_ptr()
+        plen := user_format_telemetry(int(kind), pbuf)
+        $out_n := plen
+        if out_n < 0 { out_n = 0 }
+        if out_n > int(max_len) { out_n = int(max_len) }
+        if out_n > 0 {
+            cl := cpu_local()
+            pml4 := (*cl).active_user_pml4
+            $pva := user_buf - (user_buf & u64(0xFFF))
+            pend := user_buf + u64(out_n)
+            while pva < pend {
+                if pml4 != u64(0) && x64.vmm_translate(pml4, pva) == u64(0) {
+                    _ := user_handle_demand_pf(pva, u64(0))
+                }
+                pva += u64(4096)
+            }
+            if !user_copy_to_user(user_buf, pbuf, usize(out_n)) {
+                << 0xFFFFFFFFFFFFFFF2u64 // -EFAULT
+            }
+        }
+        << u64(out_n)
+    }
+}

@@ -1,7 +1,6 @@
 @xuos/netstack
-$xuos
 
-// XuOS Target Runtime & Real VirtIO-Net L2/L3/L4 Drivers (`#xuos/netstack`).
+// Unified Host/XuOS Runtime & Real VirtIO-Net L2/L3/L4 Drivers (`#xuos/netstack`).
 
 #xuos/sys
 
@@ -34,6 +33,19 @@ pub struct NetStackState {
 }
 
 pub fn netstack_state_new(ninfo &sys.XuNetInfo) NetStackState {
+    if sys.xu_target_os() != 6 {
+        _ := ninfo
+        << NetStackState{
+            mac: [6]u8{}, gw_mac: [6]u8{}, gw_ok: false, backend: u32(0),
+            ip_id: u16(0), port_seq: u16(0), arp_ok: false, icmp_ok: false,
+            tcp_ok_cnt: u32(0), udp_ok_cnt: u32(0), xunp_cnt: u32(0),
+            guest_ip: u32(0), gw_ip: u32(0), dns_ip: u32(0), mask: u32(0),
+            lease_sec: u32(0), dhcp_ok: false, dhcp_renews: u32(0),
+            dns_queries: u32(0), dns_cache_hits: u32(0),
+            dns_hosts: [4]string{"", "", "", ""}, dns_ips: [4]u32{}, dns_ttls: [4]u32{},
+            dns_used: u32(0), sec: xunp_sec_session_empty()
+        }
+    }
     $m := [6]u8{}
     for i in 0:6 {
         m[i] = ninfo.mac[i]
@@ -104,6 +116,7 @@ pub fn rt_svc_query(name &string, out_info $&sys.XuSvcInfo) int {
 }
 
 pub fn rt_chan_send_bytes(ep_h int, tag int, src_ptr u64, len int, attach_h int) int {
+    if sys.xu_target_os() != 6 { << -11 }
     if sys.chan_send_bytes_cap(ep_h, tag, src_ptr, len, attach_h) { << 0 }
     << -1
 }
@@ -145,10 +158,12 @@ pub fn rt_clock_now() u64 {
 }
 
 pub fn rt_net_tcp_handle_direct() int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.net_native_tcp_handle()
 }
 
 pub fn netstack_drain_rx(rx_buf u64) {
+    if sys.xu_target_os() != 6 { << }
     $k := 0
     while k < 32 {
         n := rt_net_ctl_rx_frame(rx_buf, 1600)
@@ -158,6 +173,7 @@ pub fn netstack_drain_rx(rx_buf u64) {
 }
 
 pub fn netstack_resolve_arp(st $&NetStackState, tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 { << false }
     if st.gw_ok { << true }
     if st.backend == sys.NET_BACKEND_NONE {
         st.gw_mac = [6]u8{u8(0x52), u8(0x55), u8(0x0A), u8(0x00), u8(0x02), u8(0x02)}
@@ -198,6 +214,7 @@ pub fn netstack_resolve_arp(st $&NetStackState, tx_buf u64, rx_buf u64) bool {
 }
 
 pub fn netstack_icmp_ping(st $&NetStackState, tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 { << false }
     if !netstack_resolve_arp(st, tx_buf, rx_buf) { << false }
     if st.backend == sys.NET_BACKEND_NONE {
         st.icmp_ok = true
@@ -239,6 +256,10 @@ pub fn netstack_icmp_ping(st $&NetStackState, tx_buf u64, rx_buf u64) bool {
 
 pub fn netstack_tcp_echo(st $&NetStackState, dst_ip u32, dst_port u16, tx_pay u64, tx_len int,
                          rx_out u64, rx_cap int, out_got $&int, tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_got = 0
+        << false
+    }
     *out_got = 0
     if tx_len <= 0 || tx_len > NETD_MAX_PAYLOAD || rx_cap < tx_len { << false }
     if !netstack_resolve_arp(st, tx_buf, rx_buf) { << false }
@@ -382,6 +403,11 @@ pub fn netstack_tcp_echo(st $&NetStackState, dst_ip u32, dst_port u16, tx_pay u6
 pub fn netstack_udp_xunp_verify(st $&NetStackState, dst_ip u32, dst_port u16, tx_pay u64, tx_len int,
                                 rx_out u64, rx_cap int, out_got $&int, out_tamper_ok $&bool,
                                 tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_got = 0
+        *out_tamper_ok = false
+        << false
+    }
     *out_got = 0
     *out_tamper_ok = false
     if tx_len <= 0 || tx_len > NETD_MAX_PAYLOAD || rx_cap < tx_len { << false }
@@ -431,6 +457,10 @@ pub fn netstack_udp_xunp_verify(st $&NetStackState, dst_ip u32, dst_port u16, tx
 }
 
 pub fn netd_rpc_call(op u8, seq u32, dst_ip u32, dst_port u16, tx_pay u64, tx_len int, out_rep $&NetdMsg) bool {
+    if sys.xu_target_os() != 6 {
+        netd_msg_reset(out_rep)
+        << false
+    }
     netd_msg_reset(out_rep)
     svc := NETD_SVC_NAME
     ch := rt_svc_connect(&svc, seq)
@@ -504,6 +534,7 @@ fn netstack_dhcp_tx_wait(tx_buf u64, rx_buf u64, mac &[6]u8, msg_type u8, xid u3
 }
 
 pub fn netstack_dhcp_acquire_and_renew(st $&NetStackState, tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 { << false }
     if st.backend == sys.NET_BACKEND_NONE {
         st.guest_ip = NET_GUEST_IP
         st.gw_ip = NET_GW_IP
@@ -575,6 +606,12 @@ fn netstack_dns_cache_put(st $&NetStackState, host &string, ip u32, ttl u32) {
 
 pub fn netstack_dns_resolve(st $&NetStackState, host &string, tx_buf u64, rx_buf u64,
                             out_ip $&u32, out_ttl $&u32, out_cached $&bool) bool {
+    if sys.xu_target_os() != 6 {
+        *out_ip = u32(0)
+        *out_ttl = u32(0)
+        *out_cached = false
+        << false
+    }
     *out_ip = u32(0)
     *out_ttl = u32(0)
     *out_cached = false
@@ -674,6 +711,11 @@ pub fn netstack_xunp_sec_echo(st $&NetStackState, dst_ip u32, dst_port u16,
                                xunp_ptr u64, xunp_len int, out_ptr u64, out_cap int,
                                out_got $&int, out_tamper_replay_ok $&bool,
                                tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_got = 0
+        *out_tamper_replay_ok = false
+        << false
+    }
     *out_got = 0
     *out_tamper_replay_ok = false
     if xunp_len <= 0 || xunp_len > XUNP_SEC_MAX_PLAIN || out_cap < xunp_len { << false }
@@ -722,6 +764,11 @@ pub fn netstack_xunp_sec_echo(st $&NetStackState, dst_ip u32, dst_port u16,
 pub fn netstack_ipv6_ndp_udp_loop(st $&NetStackState, tx_pay u64, tx_len int,
                                    rx_out u64, rx_cap int, out_got $&int,
                                    out_tamper_ok $&bool, tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_got = 0
+        *out_tamper_ok = false
+        << false
+    }
     *out_got = 0
     *out_tamper_ok = false
     if tx_len <= 0 || tx_len > rx_cap || tx_len > 1200 { << false }
@@ -790,6 +837,7 @@ pub fn netstack_ipv6_ndp_udp_loop(st $&NetStackState, tx_pay u64, tx_len int,
 }
 
 pub fn netstack_tcpv6_xunp_loop(st $&NetStackState, seq_seed u32, tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 { << false }
     if tx_buf == u64(0) || rx_buf == u64(0) { << false }
     $cli_ip6 := [16]u8{}
     $srv_ip6 := [16]u8{}
@@ -868,6 +916,7 @@ pub fn netstack_tcpv6_xunp_loop(st $&NetStackState, seq_seed u32, tx_buf u64, rx
 }
 
 pub fn netstack_xunp_sec_ipv6_loop(st $&NetStackState, seq_seed u32, tx_buf u64, rx_buf u64) bool {
+    if sys.xu_target_os() != 6 { << false }
     if tx_buf == u64(0) || rx_buf == u64(0) { << false }
     $cli_sec := xunp_sec_session_empty()
     if !xunp_sec_handshake(u32(0x6600) + seq_seed, $&cli_sec) { << false }
@@ -973,6 +1022,10 @@ pub fn netstack_xunp_sec_ipv6_loop(st $&NetStackState, seq_seed u32, tx_buf u64,
 
 pub fn netd_rpc_call_cap(op u8, seq u32, dst_ip u32, dst_port u16,
                          arg0 u32, arg1 u32, attach_h int, out_rep $&NetdMsg) bool {
+    if sys.xu_target_os() != 6 {
+        netd_msg_reset(out_rep)
+        << false
+    }
     netd_msg_reset(out_rep)
     svc := NETD_SVC_NAME
     ch := rt_svc_connect(&svc, seq)
@@ -1017,6 +1070,10 @@ pub fn netd_rpc_call_cap(op u8, seq u32, dst_ip u32, dst_port u16,
 }
 
 pub fn netd_client_ping(out_pid $&u32) bool {
+    if sys.xu_target_os() != 6 {
+        *out_pid = u32(0)
+        << false
+    }
     *out_pid = u32(0)
     $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
     if netd_rpc_call(NETD_OP_PING, u32(1), u32(0), u16(0), u64(0), 0, $&rep) && rep.status == NETD_OK {
@@ -1027,6 +1084,10 @@ pub fn netd_client_ping(out_pid $&u32) bool {
 }
 
 pub fn netd_client_dns_resolve(host &string, out_ip $&u32) bool {
+    if sys.xu_target_os() != 6 {
+        *out_ip = u32(0)
+        << false
+    }
     *out_ip = u32(0)
     if host.len <= 0 || host.len > 90 { << false }
     $hbuf := [96]u8{}
@@ -1045,6 +1106,11 @@ pub fn netd_client_dns_resolve(host &string, out_ip $&u32) bool {
 }
 
 pub fn netd_client_send_ro_vmo(vmo_h int, pages int, byte_len int, out_crc $&u32, out_segs $&u32) u8 {
+    if sys.xu_target_os() != 6 {
+        *out_crc = u32(0)
+        *out_segs = u32(0)
+        << NETD_ERR
+    }
     *out_crc = u32(0)
     *out_segs = u32(0)
     $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
@@ -1057,6 +1123,11 @@ pub fn netd_client_send_ro_vmo(vmo_h int, pages int, byte_len int, out_crc $&u32
 }
 
 pub fn netd_client_sock_tcp_open(dst_ip u32, dst_port u16, host_opt &string, out_stream_id $&u16, out_ip $&u32) bool {
+    if sys.xu_target_os() != 6 {
+        *out_stream_id = u16(0)
+        *out_ip = u32(0)
+        << false
+    }
     *out_stream_id = u16(0)
     *out_ip = u32(0)
     $hbuf := [96]u8{}
@@ -1078,6 +1149,10 @@ pub fn netd_client_sock_tcp_open(dst_ip u32, dst_port u16, host_opt &string, out
 }
 
 pub fn netd_client_sock_tcp_write(stream_id u16, vmo_h int, pages int, byte_len int, out_sent $&u32) bool {
+    if sys.xu_target_os() != 6 {
+        *out_sent = u32(0)
+        << false
+    }
     *out_sent = u32(0)
     $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
     if stream_id == u16(0) {
@@ -1129,6 +1204,11 @@ pub fn netd_client_sock_tcp_write(stream_id u16, vmo_h int, pages int, byte_len 
 }
 
 pub fn netd_client_sock_tcp_read(stream_id u16, vmo_h int, pages int, max_bytes int, out_got $&u32, out_eof $&bool) bool {
+    if sys.xu_target_os() != 6 {
+        *out_got = u32(0)
+        *out_eof = false
+        << false
+    }
     *out_got = u32(0)
     *out_eof = false
     if stream_id == u16(0) {
@@ -1182,6 +1262,7 @@ pub fn netd_client_sock_tcp_read(stream_id u16, vmo_h int, pages int, max_bytes 
 }
 
 pub fn netd_client_sock_tcp_close(stream_id u16) bool {
+    if sys.xu_target_os() != 6 { << false }
     if stream_id == u16(0) { << false }
     $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
     svc := NETD_SVC_NAME

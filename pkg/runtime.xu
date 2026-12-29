@@ -1,7 +1,6 @@
 @xuos/pkg
-$xuos
 
-// XuOS Target Runtime Binding for `#xuos/pkg`.
+// Target-agnostic Runtime Binding for `#xuos/pkg` (delegates to `#xuos/sys`).
 
 #xuos/sys
 #strings

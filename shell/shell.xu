@@ -38,6 +38,151 @@ struct ShellCmd {
 
 static $g_shell_state ShellState
 static $shell_buf [SHELL_RING_CAP]u8
+static $g_sh_hist [960]u8
+static $g_sh_hist_lens [8]int
+static $g_sh_hist_count int = 0
+static $g_sh_hist_head int = 0
+static $g_sh_hist_nav int = 0
+
+pub fn sh_ascii_lower(b u8) u8 {
+    if b >= u8(65) && b <= u8(90) { << b + u8(32) }
+    << b
+}
+
+pub fn sh_cstr_len_max(p *raw u8, max_n int) int {
+    if (p as usize) == usize(0) { << 0 }
+    $n := 0
+    unsafe {
+        while n < max_n {
+            if *(((p as usize) + usize(n)) as *raw u8) == u8(0) { <- }
+            n += 1
+        }
+    }
+    << n
+}
+
+pub fn sh_bytes_contains_ci(hay *raw u8, hlen int, needle *raw u8, nlen int) bool {
+    if nlen <= 0 { << true }
+    if hlen < nlen || (hay as usize) == usize(0) || (needle as usize) == usize(0) { << false }
+    $i := 0
+    unsafe {
+        while i + nlen <= hlen {
+            $ok := true
+            $j := 0
+            while j < nlen {
+                hc := sh_ascii_lower(*(((hay as usize) + usize(i + j)) as *raw u8))
+                nc := sh_ascii_lower(*(((needle as usize) + usize(j)) as *raw u8))
+                if hc != nc {
+                    ok = false
+                    <-
+                }
+                j += 1
+            }
+            if ok { << true }
+            i += 1
+        }
+    }
+    << false
+}
+
+pub fn sh_cmd_is_prefix_ci(cand *raw u8, clen int, pfx *raw u8, plen int) bool {
+    if plen <= 0 || clen < plen { << false }
+    unsafe {
+        for i in 0:plen {
+            if sh_ascii_lower(*(((cand as usize) + usize(i)) as *raw u8)) != sh_ascii_lower(*(((pfx as usize) + usize(i)) as *raw u8)) {
+                << false
+            }
+        }
+    }
+    << true
+}
+
+pub fn sh_edit_dist_le1(a *raw u8, alen int, b *raw u8, blen int) bool {
+    if alen <= 0 || blen <= 0 { << false }
+    $diff := alen - blen
+    if diff < 0 { diff = -diff }
+    if diff > 1 { << false }
+    unsafe {
+        if alen == blen {
+            $mism := 0
+            for i in 0:alen {
+                if sh_ascii_lower(*(((a as usize) + usize(i)) as *raw u8)) != sh_ascii_lower(*(((b as usize) + usize(i)) as *raw u8)) {
+                    mism += 1
+                    if mism > 1 { << false }
+                }
+            }
+            << mism <= 1
+        }
+        $s := a
+        $sl := alen
+        $l := b
+        $ll := blen
+        if alen > blen {
+            s = b
+            sl = blen
+            l = a
+            ll = alen
+        }
+        $si := 0
+        $li := 0
+        $skipped := false
+        while si < sl && li < ll {
+            sc := sh_ascii_lower(*(((s as usize) + usize(si)) as *raw u8))
+            lc := sh_ascii_lower(*(((l as usize) + usize(li)) as *raw u8))
+            if sc == lc {
+                si += 1
+                li += 1
+            } else if !skipped {
+                skipped = true
+                li += 1
+            } else {
+                << false
+            }
+        }
+        << true
+    }
+}
+
+fn sh_hist_push(buf *raw u8, len int) {
+    if len <= 0 || len > SHELL_BUF_CAP { << }
+    unsafe {
+        if g_sh_hist_count > 0 {
+            prev := (g_sh_hist_head + 7) & 7
+            if g_sh_hist_lens[prev] == len {
+                $same := true
+                for i in 0:len {
+                    if g_sh_hist[prev * SHELL_BUF_CAP + i] != *(((buf as usize) + usize(i)) as *raw u8) {
+                        same = false
+                        <-
+                    }
+                }
+                if same {
+                    g_sh_hist_nav = 0
+                    <<
+                }
+            }
+        }
+        slot := g_sh_hist_head
+        for i in 0:len {
+            g_sh_hist[slot * SHELL_BUF_CAP + i] = *(((buf as usize) + usize(i)) as *raw u8)
+        }
+        g_sh_hist_lens[slot] = len
+        g_sh_hist_head = (g_sh_hist_head + 1) & 7
+        if g_sh_hist_count < 8 { g_sh_hist_count += 1 }
+        g_sh_hist_nav = 0
+    }
+}
+
+fn sh_redraw_input(buf *raw u8, old_len int, new_len int) {
+    for _ in 0:old_len {
+        x64.serial_putc(u8(8))
+        x64.serial_putc(u8(32))
+        x64.serial_putc(u8(8))
+    }
+    if new_len > 0 {
+        x64.serial_put_buf(buf, new_len)
+    }
+}
 
 fn serial_put_cstr(s *raw u8) {
     unsafe {
@@ -283,24 +428,316 @@ pub fn shell_match_cmd_array(buf *raw u8, len int, cmds *raw ShellCmd, count int
     << false
 }
 
+fn sh_puts_val(s &string) {
+    for i in 0:s.len {
+        x64.serial_putc(u8((*s)[i] & 255))
+    }
+}
+
+fn sh_builtin_print_line(name string, desc string) {
+    $pad := name.len
+    x64.serial_puts("  ")
+    sh_puts_val(&name)
+    while pad < 15 {
+        x64.serial_putc(u8(32))
+        pad += 1
+    }
+    x64.serial_puts("- ")
+    sh_puts_val(&desc)
+    x64.serial_puts("\n")
+}
+
+fn sh_builtin_help_match(name string, desc string, kw *raw u8, kw_len int) bool {
+    if kw_len <= 0 { << true }
+    $nb := [24]u8{}
+    $db := [96]u8{}
+    $nl := name.len
+    if nl > 24 { nl = 24 }
+    $dl := desc.len
+    if dl > 96 { dl = 96 }
+    for i in 0:nl { nb[i] = u8(name[i] & 255) }
+    for i in 0:dl { db[i] = u8(desc[i] & 255) }
+    unsafe {
+        if sh_bytes_contains_ci(($&nb[0]) as *raw u8, nl, kw, kw_len) ||
+           sh_bytes_contains_ci(($&db[0]) as *raw u8, dl, kw, kw_len) {
+            << true
+        }
+    }
+    << false
+}
+
+fn sh_print_builtins_filtered(kw *raw u8, kw_len int) int {
+    $hits := 0
+    if kw_len <= 0 { x64.serial_puts("[Storage, Disks & Install]\n") }
+    if sh_builtin_help_match("df", "Show XuFS capacity, partition LBA, and inode usage", kw, kw_len) { sh_builtin_print_line("df", "Show XuFS capacity, partition LBA, and inode usage")
+        hits += 1
+    }
+    if sh_builtin_help_match("lsblk", "Enumerate attached physical disks and GPT tables", kw, kw_len) { sh_builtin_print_line("lsblk", "Enumerate attached physical disks and GPT tables")
+        hits += 1
+    }
+    if sh_builtin_help_match("diskpart", "Manage GPT partitions (show | auto | custom)", kw, kw_len) { sh_builtin_print_line("diskpart", "Manage GPT partitions (show | auto | custom)")
+        hits += 1
+    }
+    if sh_builtin_help_match("mkfs.xufs", "Format a GPT partition as scalable XuFS v4", kw, kw_len) { sh_builtin_print_line("mkfs.xufs", "Format a GPT partition as scalable XuFS v4")
+        hits += 1
+    }
+    if sh_builtin_help_match("mkfs.fat32", "Format a GPT partition as FAT32 ESP", kw, kw_len) { sh_builtin_print_line("mkfs.fat32", "Format a GPT partition as FAT32 ESP")
+        hits += 1
+    }
+    if sh_builtin_help_match("xuinstall", "Partition, format ESP+XuFS, and install XUOS to disk", kw, kw_len) { sh_builtin_print_line("xuinstall", "Partition, format ESP+XuFS, and install XUOS to disk")
+        hits += 1
+    }
+    if sh_builtin_help_match("write", "Write text to a XuFS file (write <path> <text>)", kw, kw_len) { sh_builtin_print_line("write", "Write text to a XuFS file (write <path> <text>)")
+        hits += 1
+    }
+    if kw_len <= 0 { x64.serial_puts("[Security, Network & Apps]\n") }
+    if sh_builtin_help_match("appguard", "Dropped-app launch guard (status|list|allow|deny|revoke)", kw, kw_len) { sh_builtin_print_line("appguard", "Dropped-app launch guard (status|list|allow|deny|revoke)")
+        hits += 1
+    }
+    if sh_builtin_help_match("perm", "App permission governance (status|list|grant|revoke|reset)", kw, kw_len) { sh_builtin_print_line("perm", "App permission governance (status|list|grant|revoke|reset)")
+        hits += 1
+    }
+    if sh_builtin_help_match("users", "List multi-user accounts and roles", kw, kw_len) { sh_builtin_print_line("users", "List multi-user accounts and roles")
+        hits += 1
+    }
+    if sh_builtin_help_match("auth", "Authentication status and account management", kw, kw_len) { sh_builtin_print_line("auth", "Authentication status and account management")
+        hits += 1
+    }
+    if sh_builtin_help_match("audit", "Show kernel audit log summary or tail", kw, kw_len) { sh_builtin_print_line("audit", "Show kernel audit log summary or tail")
+        hits += 1
+    }
+    if sh_builtin_help_match("curl", "Fetch HTTP/HTTPS URL over pure-Xu TLS 1.3", kw, kw_len) { sh_builtin_print_line("curl", "Fetch HTTP/HTTPS URL over pure-Xu TLS 1.3")
+        hits += 1
+    }
+    if sh_builtin_help_match("pid1ui", "Launch XuHerald 11-daemon UI supervisor", kw, kw_len) { sh_builtin_print_line("pid1ui", "Launch XuHerald 11-daemon UI supervisor")
+        hits += 1
+    }
+    if sh_builtin_help_match("reboot", "Flush caches and reset system", kw, kw_len) { sh_builtin_print_line("reboot", "Flush caches and reset system")
+        hits += 1
+    }
+    << hits
+}
+
+fn sh_try_help_filter(buf *raw u8, len int) bool {
+    if len <= 5 { << false }
+    s_hp := "help "
+    if !xucore.kbytes_has_prefix(buf, len, &s_hp) { << false }
+    $off := 5
+    unsafe {
+        while off < len && *(((buf as usize) + usize(off)) as *raw u8) == u8(32) {
+            off += 1
+        }
+        $end := len
+        while end > off && *(((buf as usize) + usize(end - 1)) as *raw u8) == u8(32) {
+            end -= 1
+        }
+        if off >= end {
+            cmd_help_h(true)
+            << true
+        }
+        kw := ((buf as usize) + usize(off)) as *raw u8
+        kw_len := end - off
+        $total := 0
+        for idx in 0:NUM_CORE_SHELL_CMDS {
+            np := (&shell_core_cmds[idx].name[0]) as *raw u8
+            nl := sh_cstr_len_max(np, 16)
+            dl := sh_cstr_len_max(shell_core_cmds[idx].desc, 96)
+            if sh_bytes_contains_ci(np, nl, kw, kw_len) || sh_bytes_contains_ci(shell_core_cmds[idx].desc, dl, kw, kw_len) {
+                shell_print_cmd_line(np, shell_core_cmds[idx].desc)
+                total += 1
+            }
+        }
+        total += sh_print_builtins_filtered(kw, kw_len)
+        total += shell_diag_print_help_filter(kw, kw_len)
+        if total == 0 {
+            x64.serial_puts("No commands matching '")
+            x64.serial_put_buf(kw, kw_len)
+            x64.serial_puts("' (type 'help' for all)\n")
+        } else {
+            x64.serial_puts("(")
+            x64.serial_put_dec(total)
+            x64.serial_puts(" matching commands)\n")
+        }
+    }
+    << true
+}
+
+fn sh_copy_lit_to_buf(lit &string, out_buf *raw u8, out_cap int) int {
+    $n := lit.len
+    if n > out_cap { n = out_cap }
+    unsafe {
+        for i in 0:n {
+            *(((out_buf as usize) + usize(i)) as *raw u8) = u8((*lit)[i] & 255)
+        }
+    }
+    << n
+}
+
+fn sh_check_cand_complete(name string, pfx *raw u8, plen int, print_all bool,
+                          out_buf *raw u8, out_cap int, out_len $&int, matches $&int) {
+    $nb := [24]u8{}
+    $nl := name.len
+    if nl > 24 { nl = 24 }
+    for i in 0:nl { nb[i] = u8(name[i] & 255) }
+    unsafe {
+        if sh_cmd_is_prefix_ci(($&nb[0]) as *raw u8, nl, pfx, plen) {
+            if print_all {
+                x64.serial_puts("  ")
+                sh_puts_val(&name)
+            } else if *matches == 0 {
+                *out_len = sh_copy_lit_to_buf(&name, out_buf, out_cap)
+            }
+            *matches += 1
+        }
+    }
+}
+
+fn sh_check_cand_suggest(name string, tok *raw u8, tlen int, out_buf *raw u8, out_cap int, best_len $&int) bool {
+    $nb := [24]u8{}
+    $nl := name.len
+    if nl > 24 { nl = 24 }
+    for i in 0:nl { nb[i] = u8(name[i] & 255) }
+    unsafe {
+        np := ($&nb[0]) as *raw u8
+        if (tlen >= 2 && sh_cmd_is_prefix_ci(np, nl, tok, tlen)) || sh_edit_dist_le1(np, nl, tok, tlen) {
+            *best_len = sh_copy_lit_to_buf(&name, out_buf, out_cap)
+            << true
+        }
+    }
+    << false
+}
+
+fn sh_scan_builtins_complete(pfx *raw u8, plen int, print_all bool, out_buf *raw u8, out_cap int, out_len $&int, matches $&int) {
+    sh_check_cand_complete("df", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("lsblk", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("diskpart", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("mkfs.xufs", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("mkfs.fat32", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("xuinstall", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("write", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("appguard", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("perm", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("users", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("auth", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("audit", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("curl", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("pid1ui", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+    sh_check_cand_complete("reboot", pfx, plen, print_all, out_buf, out_cap, out_len, matches)
+}
+
+fn sh_find_suggestion(buf *raw u8, len int, out_buf *raw u8, out_cap int) int {
+    $tlen := 0
+    unsafe {
+        while tlen < len && *(((buf as usize) + usize(tlen)) as *raw u8) != u8(32) {
+            tlen += 1
+        }
+    }
+    if tlen <= 0 { << 0 }
+    $best_len := 0
+    unsafe {
+        for idx in 0:NUM_CORE_SHELL_CMDS {
+            np := (&shell_core_cmds[idx].name[0]) as *raw u8
+            nl := sh_cstr_len_max(np, 16)
+            if (tlen >= 2 && sh_cmd_is_prefix_ci(np, nl, buf, tlen)) || sh_edit_dist_le1(np, nl, buf, tlen) {
+                $cp := nl
+                if cp > out_cap { cp = out_cap }
+                for ci in 0:cp {
+                    *(((out_buf as usize) + usize(ci)) as *raw u8) = *(((np as usize) + usize(ci)) as *raw u8)
+                }
+                << cp
+            }
+        }
+    }
+    if sh_check_cand_suggest("df", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("lsblk", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("diskpart", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("mkfs.xufs", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("mkfs.fat32", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("xuinstall", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("write", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("appguard", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("perm", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("users", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("auth", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("audit", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("curl", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("pid1ui", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    if sh_check_cand_suggest("reboot", buf, tlen, out_buf, out_cap, $&best_len) { << best_len }
+    << shell_diag_suggest(buf, tlen, out_buf, out_cap)
+}
+
+fn sh_try_tab_complete(buf *raw u8, cur_len int) int {
+    if cur_len <= 0 { << cur_len }
+    unsafe {
+        for i in 0:cur_len {
+            if *(((buf as usize) + usize(i)) as *raw u8) == u8(32) { << cur_len }
+        }
+    }
+    $out := [32]u8{}
+    $olen := 0
+    $matches := 0
+    unsafe {
+        op := ($&out[0]) as *raw u8
+        for idx in 0:NUM_CORE_SHELL_CMDS {
+            np := (&shell_core_cmds[idx].name[0]) as *raw u8
+            nl := sh_cstr_len_max(np, 16)
+            if sh_cmd_is_prefix_ci(np, nl, buf, cur_len) {
+                if matches == 0 {
+                    $cp := nl
+                    if cp > 31 { cp = 31 }
+                    for ci in 0:cp { out[ci] = *(((np as usize) + usize(ci)) as *raw u8) }
+                    olen = cp
+                }
+                matches += 1
+            }
+        }
+        sh_scan_builtins_complete(buf, cur_len, false, op, 31, $&olen, $&matches)
+        $dlen := 0
+        $dm := 0
+        _ := shell_diag_tab_complete(buf, cur_len, op, 31, ($&dlen) as *raw int, ($&dm) as *raw int)
+        if dm > 0 {
+            if matches == 0 { olen = dlen }
+            matches += dm
+        }
+        if matches == 1 && olen > cur_len && olen < SHELL_BUF_CAP {
+            for ci in cur_len:olen {
+                c := out[ci]
+                *(((buf as usize) + usize(ci)) as *raw u8) = c
+                x64.serial_putc(c)
+            }
+            << olen
+        }
+        if matches > 1 {
+            x64.serial_puts("\n")
+            $dummy := 0
+            $dum_l := 0
+            for idx in 0:NUM_CORE_SHELL_CMDS {
+                np := (&shell_core_cmds[idx].name[0]) as *raw u8
+                nl := sh_cstr_len_max(np, 16)
+                if sh_cmd_is_prefix_ci(np, nl, buf, cur_len) {
+                    x64.serial_puts("  ")
+                    x64.serial_put_buf(np, nl)
+                }
+            }
+            sh_scan_builtins_complete(buf, cur_len, true, op, 31, $&dum_l, $&dummy)
+            _ := shell_diag_tab_complete(buf, cur_len, 0 as *raw u8, 0, ($&dum_l) as *raw int, ($&dummy) as *raw int)
+            x64.serial_puts("\nxu-os> ")
+            x64.serial_put_buf(buf, cur_len)
+        }
+    }
+    << cur_len
+}
+
 fn cmd_help_h(coop_ok bool) {
     _ := coop_ok
-    x64.serial_puts("Available commands:\n")
+    x64.serial_puts("Available commands (tip: 'help <keyword>' to filter):\n")
+    x64.serial_puts("[Core & System]\n")
     for idx in 0:NUM_CORE_SHELL_CMDS {
         unsafe {
             shell_print_cmd_line((&shell_core_cmds[idx].name[0]) as *raw u8, shell_core_cmds[idx].desc)
         }
     }
-    x64.serial_puts("  df             - Show XuFS capacity, partition LBA, and inode usage\n")
-    x64.serial_puts("  lsblk          - Enumerate attached physical disks and GPT tables\n")
-    x64.serial_puts("  diskpart       - Manage GPT partitions (show | auto | custom)\n")
-    x64.serial_puts("  mkfs.xufs      - Format a GPT partition as scalable XuFS v4\n")
-    x64.serial_puts("  mkfs.fat32     - Format a GPT partition as FAT32 ESP\n")
-    x64.serial_puts("  xuinstall      - Partition, format ESP+XuFS, and install XUOS to disk\n")
-    x64.serial_puts("  write          - Write text to a XuFS file (write <path> <text>)\n")
-    x64.serial_puts("  appguard       - Dropped-app launch guard (status|list|allow|deny|revoke)\n")
-    x64.serial_puts("  perm           - App permission governance (status|list|grant|revoke|reset)\n")
-    x64.serial_puts("  reboot         - Flush caches and reset system\n")
+    _ := sh_print_builtins_filtered(0 as *raw u8, 0)
     shell_diag_print_help()
 }
 fn cmd_info_h(coop_ok bool) { cmd_info() }
@@ -1419,6 +1856,9 @@ fn shell_dispatch(buf *raw u8, len int, coop_ok bool) {
         <<
     }
     shell_diag_prepare()
+    if sh_try_help_filter(buf, len) {
+        <<
+    }
     if sh64_try_appguard_cmds(buf, len) {
         <<
     }
@@ -1533,9 +1973,20 @@ fn shell_dispatch(buf *raw u8, len int, coop_ok bool) {
             <<
         }
     }
+    $sugg := [32]u8{}
+    $sugg_len := 0
+    unsafe {
+        sugg_len = sh_find_suggestion(buf, len, ($&sugg[0]) as *raw u8, 31)
+    }
     x64.serial_puts("Unknown command: ")
     x64.serial_put_buf(buf, len)
-    x64.serial_puts(" (type 'help')\n")
+    if sugg_len > 0 {
+        x64.serial_puts(" (did you mean '")
+        unsafe { x64.serial_put_buf(($&sugg[0]) as *raw u8, sugg_len) }
+        x64.serial_puts("'? — type 'help' or 'help <keyword>')\n")
+    } else {
+        x64.serial_puts(" (type 'help' or 'help <keyword>')\n")
+    }
 }
 
 @noreturn
@@ -1568,6 +2019,7 @@ pub fn shell_run() {
     }
 
     x64.serial_puts("\nxu-os> ")
+    $esc_state := 0
 
     while true {
         $ch := x64.serial_try_getc()
@@ -1577,6 +2029,42 @@ pub fn shell_run() {
         if ch < 0 {
             _ := xkernel.vfs_writeback_tick(xkernel.hal_ticks())
             arch.halt()
+            ->
+        }
+
+        if esc_state == 1 {
+            if ch == 91 { esc_state = 2 } else { esc_state = 0 }
+            ->
+        }
+        if esc_state == 2 {
+            esc_state = 0
+            if ch == 65 || ch == 66 {
+                unsafe {
+                    if g_sh_hist_count > 0 {
+                        st := shell_state()
+                        old_len := (*st).line_len
+                        if ch == 65 && g_sh_hist_nav < g_sh_hist_count {
+                            g_sh_hist_nav += 1
+                        } else if ch == 66 && g_sh_hist_nav > 0 {
+                            g_sh_hist_nav -= 1
+                        }
+                        $new_len := 0
+                        if g_sh_hist_nav > 0 {
+                            idx := (g_sh_hist_head - g_sh_hist_nav + 8) & 7
+                            new_len = g_sh_hist_lens[idx]
+                            for hi in 0:new_len {
+                                *(((buf as int) + hi) as *raw u8) = g_sh_hist[idx * SHELL_BUF_CAP + hi]
+                            }
+                        }
+                        (*st).line_len = new_len
+                        sh_redraw_input(buf, old_len, new_len)
+                    }
+                }
+            }
+            ->
+        }
+        if ch == 27 {
+            esc_state = 1
             ->
         }
 
@@ -1590,8 +2078,38 @@ pub fn shell_run() {
                 (*st).line_len = 0
                 (*st).cmd_count += u64(1)
             }
+            if len > 0 { sh_hist_push(buf, len) }
             shell_dispatch(buf, len, coop_ok)
             x64.serial_puts("xu-os> ")
+        } else if ch == 3 {
+            x64.serial_puts("^C\nxu-os> ")
+            unsafe {
+                st := shell_state()
+                (*st).line_len = 0
+                g_sh_hist_nav = 0
+            }
+        } else if ch == 12 {
+            x64.serial_putc(u8(27))
+            x64.serial_puts("[2J")
+            x64.serial_putc(u8(27))
+            x64.serial_puts("[Hxu-os> ")
+            unsafe {
+                st := shell_state()
+                if (*st).line_len > 0 { x64.serial_put_buf(buf, (*st).line_len) }
+            }
+        } else if ch == 21 {
+            unsafe {
+                st := shell_state()
+                old_len := (*st).line_len
+                (*st).line_len = 0
+                g_sh_hist_nav = 0
+                sh_redraw_input(buf, old_len, 0)
+            }
+        } else if ch == 9 {
+            unsafe {
+                st := shell_state()
+                (*st).line_len = sh_try_tab_complete(buf, (*st).line_len)
+            }
         } else if ch == 8 || ch == 127 {
             unsafe {
                 st := shell_state()

@@ -1,0 +1,1627 @@
+@main
+
+#math
+#os
+#strconv
+#strings
+#time
+#ui/font
+#unicode/utf8
+#xuos/xdf
+
+// === Dynamic Per-Application Menu Responder Chain (`0=XU`, `1=ActiveApp`, `2..N=AppMenus`) ===
+fn aq_menu_drop_w() int {
+    << 296
+}
+
+pub fn (d &AqDesktop) active_app_id() int {
+    if d.desk_focused { << 0 }
+    tw := d.top_win()
+    if tw < 0 { << 0 }
+    << tw
+}
+
+pub fn (d &AqDesktop) has_real_xu() bool {
+    for fp in d.file_paths {
+        if fp == "/bin/xu" { << true }
+    }
+    << false
+}
+
+fn aq_app_bundle_for_id(app int) string {
+    if app == 5 { << "XuBrowser.xapp" }
+    if app == 4 { << "XuForge.xapp" }
+    if app == 3 { << "XuScope.xapp" }
+    if app == 2 { << "XuPrompt.xapp" }
+    if app == 1 { << "XuHallmark.xapp" }
+    << "XuFolio.xapp"
+}
+
+fn aq_localize_menu_tok(tok &string, lidx int) string {
+    if lidx == 1 {
+        if *tok == "Horizon" { << "观澜" }
+        if *tok == "Forge" { << "天工" }
+        if *tok == "Prompt" { << "令台" }
+        if *tok == "Scope" { << "观象" }
+        if *tok == "Hallmark" { << "器铭" }
+        if *tok == "Folio" { << "归藏" }
+        if *tok == "Atelier" { << "营造" }
+        if *tok == "Lattice" { << "轩窗" }
+        if *tok == "File" { << "文件" }
+        if *tok == "Edit" { << "编辑" }
+        if *tok == "View" { << "视图" }
+        if *tok == "Go" { << "前往" }
+        if *tok == "Selection" { << "选择" }
+        if *tok == "Build" { << "构建" }
+        if *tok == "History" { << "历史" }
+        if *tok == "Bookmarks" { << "书签" }
+        if *tok == "Telemetry" || *tok == "Diagnostics" { << "诊断" }
+        if *tok == "System" { << "系统" }
+        if *tok == "Components" { << "组件" }
+        if *tok == "Theme" { << "主题" }
+        if *tok == "Window" { << "窗口" }
+        if *tok == "Help" { << "帮助" }
+        << *tok + ""
+    }
+    if lidx == 2 {
+        if *tok == "File" { << "ファイル" }
+        if *tok == "Edit" { << "編集" }
+        if *tok == "View" { << "表示" }
+        if *tok == "Go" { << "移動" }
+        if *tok == "Selection" { << "選択" }
+        if *tok == "Build" { << "ビルド" }
+        if *tok == "Shell" { << "シェル" }
+        if *tok == "History" { << "履歴" }
+        if *tok == "Bookmarks" { << "ブックマーク" }
+        if *tok == "Telemetry" || *tok == "Diagnostics" { << "診断" }
+        if *tok == "System" { << "システム" }
+        if *tok == "Window" { << "ウィンドウ" }
+        if *tok == "Help" { << "ヘルプ" }
+        << *tok + ""
+    }
+    << *tok + ""
+}
+
+pub fn (d &AqDesktop) menu_titles() []string {
+    app := d.active_app_id()
+    lidx := i18n_lang_idx(&d.locale_code)
+    bundle := aq_app_bundle_for_id(app)
+    raw_m := try_read("/apps/" + bundle + "/manifest.xun", "")
+    if raw_m.len > 0 {
+        am := aq_xapp_manifest_field(&raw_m, "app_menu")
+        if am.len > 0 {
+            $out := ["XU"]
+            for part in strings.split(&am, ",") {
+                tr := strings.trim_space(&part)
+                if tr.len > 0 {
+                    out.push(aq_localize_menu_tok(&tr, lidx))
+                }
+            }
+            if out.len >= 3 { << out }
+        }
+    }
+    if lidx == 1 {
+        if app == 5 {
+            << ["XU", "观澜", "文件", "编辑", "视图", "历史", "书签", "窗口", "帮助"]
+        }
+        if app == 4 {
+            << ["XU", "天工", "文件", "编辑", "选择", "构建", "窗口", "帮助"]
+        }
+        if app == 2 {
+            << ["XU", "令台", "Shell", "编辑", "视图", "窗口", "帮助"]
+        }
+        if app == 3 {
+            << ["XU", "观象", "视图", "诊断", "窗口", "帮助"]
+        }
+        if app == 1 {
+            << ["XU", "器铭", "系统", "窗口", "帮助"]
+        }
+        << ["XU", "归藏", "文件", "编辑", "视图", "前往", "窗口", "帮助"]
+    }
+    if lidx == 2 {
+        if app == 5 {
+            << ["XU", "Horizon", "ファイル", "編集", "表示", "履歴", "ブックマーク", "ウィンドウ", "ヘルプ"]
+        }
+        if app == 4 {
+            << ["XU", "Forge", "ファイル", "編集", "選択", "ビルド", "ウィンドウ", "ヘルプ"]
+        }
+        if app == 2 {
+            << ["XU", "Prompt", "シェル", "編集", "表示", "ウィンドウ", "ヘルプ"]
+        }
+        if app == 3 {
+            << ["XU", "Scope", "表示", "診断", "ウィンドウ", "ヘルプ"]
+        }
+        if app == 1 {
+            << ["XU", "Hallmark", "システム", "ウィンドウ", "ヘルプ"]
+        }
+        << ["XU", "Folio", "ファイル", "編集", "表示", "移動", "ウィンドウ", "ヘルプ"]
+    }
+    if app == 5 {
+        << ["XU", "Horizon", "File", "Edit", "View", "History", "Bookmarks", "Window", "Help"]
+    }
+    if app == 4 {
+        << ["XU", "Forge", "File", "Edit", "Selection", "Build", "Window", "Help"]
+    }
+    if app == 2 {
+        << ["XU", "Prompt", "Shell", "Edit", "View", "Window", "Help"]
+    }
+    if app == 3 {
+        << ["XU", "Scope", "View", "Diagnostics", "Window", "Help"]
+    }
+    if app == 1 {
+        << ["XU", "Hallmark", "System", "Window", "Help"]
+    }
+    << ["XU", "Folio", "File", "Edit", "View", "Go", "Window", "Help"]
+}
+
+fn aq_est_menu_slot_w(s &string, bold bool) int {
+    $px := 0
+    for i in 0:s.len {
+        c := s[i] & 255
+        $cw := 7
+        if c >= 128 && c < 192 { cw = 0 }
+        else if c >= 224 { cw = 13 }
+        else if c >= 192 { cw = 9 }
+        else if c == 32 { cw = 4 }
+        else if c == 105 || c == 108 || c == 73 || c == 46 { cw = 4 }
+        else if c == 116 || c == 102 || c == 114 || c == 106 { cw = 5 }
+        else if c == 109 || c == 119 || c == 77 || c == 87 { cw = 11 }
+        else if c >= 65 && c <= 90 { cw = 9 }
+        if bold && c != 32 && cw > 0 { cw += 1 }
+        px += cw
+    }
+    $w := px + 20
+    if bold && w < 64 { w = 64 }
+    if !bold && w < 44 { w = 44 }
+    << w
+}
+
+pub fn (d &AqDesktop) menubar_slot_bounds(lo_out $&[]int, hi_out $&[]int) {
+    titles := d.menu_titles()
+    lo_out.push(6)
+    hi_out.push(40)
+    $cur_x := 42
+    for si in 1:titles.len {
+        lbl := titles[si]
+        sw := aq_est_menu_slot_w(&lbl, si == 1)
+        lo_out.push(cur_x)
+        hi_out.push(cur_x + sw)
+        cur_x += sw + 2
+    }
+}
+
+pub fn (d &AqDesktop) menubar_slot_x(menu_id int) int {
+    if menu_id <= 0 { << 8 }
+    $los := []int{}
+    $his := []int{}
+    d.menubar_slot_bounds($&los, $&his)
+    if menu_id >= 0 && menu_id < los.len {
+        << los[menu_id]
+    }
+    << 42
+}
+
+pub fn (d &AqDesktop) menubar_hit_menu(mx int) int {
+    $los := []int{}
+    $his := []int{}
+    d.menubar_slot_bounds($&los, $&his)
+    for i in 0:los.len {
+        if mx >= los[i] && mx < his[i] {
+            << i
+        }
+    }
+    << -1
+}
+
+fn aq_menu_dropdown_height(items &[]AqMenuItem) int {
+    $h := 12
+    for i in 0:items.len {
+        h += 26
+        if items[i].sep_after { h += 7 }
+    }
+    << h
+}
+
+fn aq_menu_hit_item(items &[]AqMenuItem, dx int, dy int, dw int, mx int, my int) int {
+    if mx < dx + 6 || mx > dx + dw - 6 { << -1 }
+    $cur_y := dy + 6
+    for i in 0:items.len {
+        if my >= cur_y && my < cur_y + 25 {
+            << i
+        }
+        cur_y += 26
+        if items[i].sep_after { cur_y += 7 }
+    }
+    << -1
+}
+
+/// Renders frosted dropdown menu with surface backdrop caching (`< 0.5 ms` on item-to-item hover).
+pub fn (d $&AqDesktop) render_dropdown_cached_at(base *raw u32, sig_key int,
+                                                 fstack &font.FontStack, atl $&font.GlyphAtlas,
+                                                 dark_mode bool, dx int, dy int, dw int, items &[]AqMenuItem, mx int, my int) {
+    if items.len == 0 { << }
+    dh := aq_menu_dropdown_height(items)
+    rx := dx - 18
+    ry := dy - 12
+    rw := dw + 36
+    rh := dh + 36
+
+    bg := aq_sel_i(dark_mode, XU_DARK_SURFACE, XU_LIGHT_ELEVATED)
+    fg := aq_sel_i(dark_mode, XU_DARK_TEXT, XU_LIGHT_TEXT)
+    sub := aq_sel_i(dark_mode, XU_DARK_MUTED, XU_LIGHT_MUTED)
+    sep_c := aq_sel_i(dark_mode, XU_DARK_BORDER, XU_LIGHT_BORDER)
+
+    if d.menu_cache_sig == sig_key && sig_key > 0 {
+        aq_restore_rect_cache(base, &d.menu_box_cache, rx, ry, rw, rh)
+    } else {
+        aq_drop_shadow(base, f64(dx), f64(dy + 6), f64(dw), f64(dh), 11.0, 16.0, 135)
+        aq_blur_rrect(base, $&d.blur_tmp, dx, dy, dw, dh, 11.0, 12)
+        aq_fill_rrect(base, f64(dx), f64(dy), f64(dw), f64(dh), 11.0, bg, 236)
+
+        $sy_sep := dy + 6
+        for i in 0:items.len {
+            sy_sep += 26
+            if items[i].sep_after {
+                aq_fill_rrect(base, f64(dx + 12), f64(sy_sep + 3), f64(dw - 24), 1.0, 0.0, sep_c, 195)
+                sy_sep += 7
+            }
+        }
+        aq_stroke_rrect(base, f64(dx), f64(dy), f64(dw), f64(dh), 11.0, 1.0, XU_BRAND_GLOW, 145)
+        if sig_key > 0 {
+            aq_save_rect_cache(base, $&d.menu_box_cache, rx, ry, rw, rh)
+            d.menu_cache_sig = sig_key
+        }
+    }
+
+    $cur_y := dy + 6
+    for i in 0:items.len {
+        it := items[i]
+        hov := mx >= dx + 6 && mx <= dx + dw - 6 && my >= cur_y && my < cur_y + 25
+        if hov {
+            aq_fill_rrect_grad(base, f64(dx + 6), f64(cur_y), f64(dw - 12), 24.5, 6.0, XU_BRAND_GLOW, XU_BRAND_600, 248)
+        }
+        if it.active {
+            aq_fill_circle(base, f64(dx + 15), f64(cur_y) + 12.2, 3.1, aq_sel_i(hov, 0xFFFFFF, XU_BRAND_GLOW), 255)
+        }
+        aq_text(base, fstack, atl, f64(dx + 25), f64(cur_y + 4), 12.4, aq_sel_i(hov, 0xFFFFFF, fg), 255, hov || it.active, it.label)
+        if it.shortcut.len > 0 {
+            sc := it.shortcut + ""
+            sw := aq_text_width(fstack, atl, 11.4, &sc)
+            aq_text(base, fstack, atl, f64(dx + dw - 14) - sw, f64(cur_y + 4) + 0.5, 11.4, aq_sel_i(hov, 0xFFE4E6, sub), 240, false, sc)
+        }
+        cur_y += 26
+        if it.sep_after {
+            cur_y += 7
+        }
+    }
+}
+
+fn (d &AqDesktop) window_menu_items() []AqMenuItem {
+    $items := []AqMenuItem{}
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Tile Forge & Prompt Split", "并排平铺天工与令台"), shortcut: "Shift+Cmd+1", active: false, sep_after: false})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Tile Folio & Forge Split", "并排平铺归藏与天工"), shortcut: "Shift+Cmd+2", active: false, sep_after: false})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Restore Cascade Layout", "恢复层叠窗口布局"), shortcut: "Shift+Cmd+0", active: false, sep_after: true})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Zoom / Restore Active Window", "缩放 / 还原当前窗口"), shortcut: "Shift+Cmd+F", active: false, sep_after: false})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Minimize Active Window", "最小化当前窗口"), shortcut: "Cmd+M", active: false, sep_after: true})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Bring All Windows to Front", "前置所有窗口"), shortcut: "", active: false, sep_after: false})
+    << items
+}
+
+fn (d &AqDesktop) help_menu_items() []AqMenuItem {
+    $items := []AqMenuItem{}
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Keyboard & Mouse Shortcuts", "键盘与鼠标快捷键指南"), shortcut: "F1", active: false, sep_after: true})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Verify /bin/xu Native Compiler", "验证 /bin/xu 原生编译器"), shortcut: "", active: d.has_real_xu(), sep_after: false})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Verify Bastion (CodeSign & MAC)", "验证金汤 (代码签名与沙盒)"), shortcut: "", active: false, sep_after: false})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Verify Fold (WKdm Compressor)", "验证须弥 (WKdm 内存压缩)"), shortcut: "", active: false, sep_after: true})
+    items.push(AqMenuItem{label: aq_tr(d.is_zh, "Hallmark · About XUOS", "器铭 · 关于 XUOS"), shortcut: "", active: false, sep_after: false})
+    << items
+}
+
+fn (d &AqDesktop) menu_items(menu_id int) []AqMenuItem {
+    $items := []AqMenuItem{}
+    app := d.active_app_id()
+    if menu_id == 0 {
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Hallmark · About XUOS", "器铭 · 关于 XUOS"), shortcut: "", active: d.wins[1].vis == 1, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Install XUOS to Disk...", "安装 XUOS 到硬盘..."), shortcut: "", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "System Settings...", "系统设置..."), shortcut: "Alt+S", active: d.settings_open, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Users & Accounts...", "用户与账户..."), shortcut: "", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Lock Screen", "锁定屏幕"), shortcut: "", active: d.auth_locked, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Helm · Control Center...", "枢机 · 控制中心..."), shortcut: "", active: d.cc_open, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Atelier (XUUI Studio)", "打开营造 (XUUI 组件工作室)"), shortcut: "", active: false, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Switch ABI (Mach-O / ELF64)", "切换用户态 ABI (Mach-O / ELF64)"), shortcut: "", active: d.is_macos, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Run Touchstone (60/60)", "运行试金 (60/60 硬件诊断)"), shortcut: "", active: false, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Exit to Bedrock (Ring 0)", "退出到磐台 (Ring 0 控制台)"), shortcut: "Esc", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Shut Down XUOS...", "关闭 XUOS..."), shortcut: "", active: false, sep_after: false})
+        << items
+    }
+    if menu_id == 1 {
+        $about_lbl := aq_tr(d.is_zh, "About Folio", "关于归藏")
+        $pref_lbl := aq_sel_s(aq_is_arm64(), aq_tr(d.is_zh, "Folio Scope: XUOS HD & VirtIO-MMIO", "归藏范围：XUOS HD 与 VirtIO-MMIO"), aq_tr(d.is_zh, "Folio Scope: XUOS HD & VirtIO-9P", "归藏范围：XUOS HD 与 VirtIO-9P"))
+        if app == 5 {
+            about_lbl = aq_tr(d.is_zh, "About Horizon", "关于观澜")
+            pref_lbl = aq_tr(d.is_zh, "Engine: Pure-XU HTML5 + XUCORE TCP", "内核：纯 XU HTML5 + XUCORE TCP")
+        } else if app == 4 {
+            about_lbl = aq_tr(d.is_zh, "About Forge", "关于天工")
+            pref_lbl = aq_tr(d.is_zh, "Compiler: /bin/xu v0.18.4 (" + aq_arch_bin_fmt() + ")", "编译器：/bin/xu v0.18.4 (" + aq_arch_bin_fmt() + ")")
+        } else if app == 2 {
+            about_lbl = aq_tr(d.is_zh, "About Prompt (/bin/xu)", "关于令台 (/bin/xu)")
+            pref_lbl = aq_tr(d.is_zh, "Shell Profile: xterm-256color (" + aq_arch_name() + ")", "终端配置：xterm-256color (" + aq_arch_name() + ")")
+        } else if app == 3 {
+            about_lbl = aq_tr(d.is_zh, "About Scope", "关于观象")
+            pref_lbl = aq_tr(d.is_zh, "Sampling: 120 Hz Kernel Telemetry", "采样：120 Hz 内核遥测")
+        } else if app == 1 {
+            about_lbl = aq_tr(d.is_zh, "About Hallmark", "关于器铭")
+            pref_lbl = aq_sel_s(aq_is_arm64(), aq_tr(d.is_zh, "Kernel: XuCore v0.65.0 (arm64)", "内核：XuCore v0.65.0 (arm64)"), aq_tr(d.is_zh, "Kernel: XuCore+XNU v0.65.0 (x86_64)", "内核：XuCore+XNU v0.65.0 (x86_64)"))
+        }
+        items.push(AqMenuItem{label: about_lbl, shortcut: "", active: false, sep_after: true})
+        items.push(AqMenuItem{label: pref_lbl, shortcut: "", active: true, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Hide Active Application", "隐藏当前应用"), shortcut: "Cmd+M", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Show All Windows", "显示全部窗口"), shortcut: "", active: false, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Close Active Window", "关闭当前窗口"), shortcut: "Cmd+W", active: false, sep_after: false})
+        << items
+    }
+
+    if app == 5 {
+        if menu_id >= 2 && menu_id <= 6 { << d.browser_menu_items(menu_id) }
+        if menu_id == 7 { << d.window_menu_items() }
+        if menu_id == 8 { << d.help_menu_items() }
+        << items
+    }
+
+    if app == 4 {
+        // === Forge Responder Chain (`File · Edit · Selection · Build · Window · Help`) ===
+        if menu_id == 2 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "New .xu Source Module", "新建 .xu 源码模块"), shortcut: "Cmd+N", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open /tmp/hello.xu", "打开 /tmp/hello.xu"), shortcut: "Cmd+O", active: d.ed_path == "/tmp/hello.xu", sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Save Buffer to XUFS", "保存缓冲区到 XUFS"), shortcut: "Cmd+S", active: !d.ed_dirty, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Glance Preview Active File", "览微预览当前文件"), shortcut: "Space", active: d.ql_open, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Reveal Active File in Folio", "在归藏中显示当前文件"), shortcut: "Shift+Cmd+R", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Active Dir in Prompt", "在令台打开当前目录"), shortcut: "", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Close Forge", "关闭天工"), shortcut: "Cmd+W", active: false, sep_after: false})
+        } else if menu_id == 3 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Cut Selection", "剪切选中内容"), shortcut: "Cmd+X", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Copy Selection", "复制选中内容"), shortcut: "Cmd+C", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Paste Clipboard", "粘贴剪贴板"), shortcut: "Cmd+V", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Cut Current Line", "剪切当前行"), shortcut: "Cmd+K", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Format .xu Indentation", "格式化 .xu 缩进"), shortcut: "", active: false, sep_after: false})
+        } else if menu_id == 4 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Select All Buffer", "全选缓冲区"), shortcut: "Cmd+A", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Select Current Line", "选中当前行"), shortcut: "Cmd+L", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Jump to File Top", "跳转到文件顶部"), shortcut: "Home", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Jump to File Bottom", "跳转到文件末尾"), shortcut: "End", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Clear Selection", "取消选择"), shortcut: "", active: false, sep_after: false})
+        } else if menu_id == 5 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Check Syntax & Types (xu check)", "检查语法与类型 (xu check)"), shortcut: "F6", active: d.ed_diag_ok, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Build Native Binary (xu build)", "编译原生可执行文件 (xu build)"), shortcut: "F7", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Compile & Run Module (xu run)", "编译并运行模块 (xu run)"), shortcut: "Cmd+R", active: true, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Format & Save Buffer (xu fmt)", "格式化并保存 (xu fmt)"), shortcut: "", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Inspect /bin/xu Toolchain Env", "检查 /bin/xu 工具链环境"), shortcut: "", active: d.has_real_xu(), sep_after: false})
+        } else if menu_id == 6 {
+            << d.window_menu_items()
+        } else if menu_id == 7 {
+            << d.help_menu_items()
+        }
+        << items
+    }
+
+    if app == 2 {
+        // === Prompt Responder Chain (`Shell · Edit · View · Window · Help`) ===
+        if menu_id == 2 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "New Command Prompt", "新建命令提示行"), shortcut: "Ctrl+C", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Run /bin/xu --version", "运行 /bin/xu --version"), shortcut: "", active: d.has_real_xu(), sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Run /bin/xu env", "运行 /bin/xu env"), shortcut: "", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Compile & Run /tmp/hello.xu", "编译并运行 /tmp/hello.xu"), shortcut: "Cmd+R", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Export Session to /tmp/term.log", "导出会话到 /tmp/term.log"), shortcut: "", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Export & Open Log in Forge", "导出日志并在天工打开"), shortcut: "", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Current Dir in Folio", "在归藏打开当前目录"), shortcut: "", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Clear Scrollback", "清空终端滚屏"), shortcut: "Ctrl+L", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Close Prompt", "关闭令台"), shortcut: "Cmd+W", active: false, sep_after: false})
+        } else if menu_id == 3 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Copy Transcript Selection", "复制选中输出"), shortcut: "Cmd+C", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Paste into Prompt", "粘贴到命令行"), shortcut: "Cmd+V", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Select All Transcript", "全选终端记录"), shortcut: "Cmd+A", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Clear Input Line", "清空输入行"), shortcut: "Ctrl+U", active: false, sep_after: false})
+        } else if menu_id == 4 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "XU Obsidian Dark Theme", "XU 黑曜石深色主题"), shortcut: "Cmd+D", active: d.dark_mode, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "XU Paper Light Theme", "XU 钛白浅色主题"), shortcut: "Cmd+D", active: !d.dark_mode, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Split Prompt & Forge", "并排分屏令台与天工"), shortcut: "", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Zoom Prompt Window", "缩放令台窗口"), shortcut: "", active: d.wins[2].zoomed, sep_after: false})
+        } else if menu_id == 5 {
+            << d.window_menu_items()
+        } else if menu_id == 6 {
+            << d.help_menu_items()
+        }
+        << items
+    }
+
+    if app == 3 {
+        // === Scope Responder Chain (`View · Diagnostics · Window · Help`) ===
+        if menu_id == 2 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "CPU & Mach Scheduler Tab", "CPU 与 Mach 调度视图"), shortcut: "1", active: d.act_tab == 0, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Memory & Fold (WKdm) Tab", "内存与须弥 (WKdm) 视图"), shortcut: "2", active: d.act_tab == 1, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Annals (Unified Log) Tab", "实录 (统一日志) 视图"), shortcut: "3", active: d.act_tab == 2, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Toggle Dark / Light Appearance", "切换深色 / 浅色外观"), shortcut: "Cmd+D", active: d.dark_mode, sep_after: false})
+        } else if menu_id == 3 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Spawn Kernel Worker Thread", "启动内核工作线程"), shortcut: "", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Run Fold (WKdm) Probe", "运行须弥 (WKdm) 压缩探测"), shortcut: "", active: false, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Verify Bastion (CodeSign & MAC)", "验证金汤 (代码签名与沙盒)"), shortcut: "", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Refresh Live Kernel Telemetry", "刷新实时内核遥测"), shortcut: "", active: false, sep_after: false})
+        } else if menu_id == 4 {
+            << d.window_menu_items()
+        } else if menu_id == 5 {
+            << d.help_menu_items()
+        }
+        << items
+    }
+
+    if app == 1 {
+        // === Hallmark Responder Chain (`System · Window · Help`) ===
+        if menu_id == 2 {
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Switch ABI (Mach-O / ELF64)", "切换用户态 ABI (Mach-O / ELF64)"), shortcut: "", active: d.is_macos, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Helm (Control Center)", "打开枢机 (控制中心)"), shortcut: "", active: d.cc_open, sep_after: false})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Atelier (XUUI Studio)", "打开营造 (XUUI 组件工作室)"), shortcut: "", active: false, sep_after: true})
+            items.push(AqMenuItem{label: aq_tr(d.is_zh, "Run Touchstone (60/60)", "运行试金 (60/60 硬件诊断)"), shortcut: "", active: false, sep_after: false})
+        } else if menu_id == 3 {
+            << d.window_menu_items()
+        } else if menu_id == 4 {
+            << d.help_menu_items()
+        }
+        << items
+    }
+
+    // === Folio / Lattice Responder Chain (`File · Edit · View · Go · Window · Help`) ===
+    if menu_id == 2 {
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "New .xu Module in Forge", "在天工新建 .xu 源码模块"), shortcut: "Cmd+E", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "New Note in Forge", "在天工新建便签文件"), shortcut: "Cmd+N", active: false, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Selected Item", "打开选中项"), shortcut: "Cmd+O", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Selected in Forge", "用天工打开选中文件"), shortcut: "Shift+Cmd+E", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Folder in Prompt", "在令台打开当前目录"), shortcut: "Shift+Cmd+T", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Selected in Horizon", "用观澜打开选中文件"), shortcut: "", active: false, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Glance Preview", "览微预览"), shortcut: "Space", active: d.ql_open, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Close Folio Window", "关闭归藏窗口"), shortcut: "Cmd+W", active: false, sep_after: false})
+    } else if menu_id == 3 {
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Copy Selection", "复制选中内容"), shortcut: "Cmd+C", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Cut Selection", "剪切选中内容"), shortcut: "Cmd+X", active: false, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Paste Clipboard", "粘贴剪贴板"), shortcut: "Cmd+V", active: false, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Select All Desktop Icons", "全选桌面图标"), shortcut: "Cmd+A", active: false, sep_after: false})
+    } else if menu_id == 4 {
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "XU Obsidian Dark Mode", "XU 黑曜石深色主题"), shortcut: "Cmd+D", active: d.dark_mode, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "XU Paper Titanium Light", "XU 钛白浅色主题"), shortcut: "Cmd+D", active: !d.dark_mode, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "XU Obsidian Dot-Grid Wallpaper", "XU 曜石点阵壁纸"), shortcut: "", active: d.wp_theme == 0, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "XU Geometric Slabs Wallpaper", "XU 几何叠层壁纸"), shortcut: "", active: d.wp_theme == 1, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "XU Quiet Glow Wallpaper", "静谧微光壁纸"), shortcut: "", active: d.wp_theme == 2, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Atelier (XUUI Studio)", "打开营造 (XUUI 组件工作室)"), shortcut: "", active: false, sep_after: true})
+        lidx := i18n_lang_idx(&d.locale_code)
+        items.push(AqMenuItem{label: "Language: English (en-US)", shortcut: "", active: lidx == 0, sep_after: false})
+        items.push(AqMenuItem{label: "语言：简体中文 (zh-CN)", shortcut: "", active: lidx == 1, sep_after: false})
+        items.push(AqMenuItem{label: "言語：日本語 (ja-JP)", shortcut: "", active: lidx == 2, sep_after: false})
+    } else if menu_id == 5 {
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "XUOS HD (All Files)", "XUOS HD (全部文件)"), shortcut: "", active: d.finder_sect == 0, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Applications (/bin)", "应用程序 (/bin)"), shortcut: "", active: d.finder_sect == 1, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "System Config (/etc)", "系统配置 (/etc)"), shortcut: "", active: d.finder_sect == 2, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Temp Workspace (/tmp)", "临时工作区 (/tmp)"), shortcut: "", active: d.finder_sect == 3, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Forge (Code Editor)", "打开天工 (代码编辑器)"), shortcut: "Cmd+E", active: d.wins[4].vis == 1, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Prompt (Terminal)", "打开令台 (终端)"), shortcut: "Cmd+T", active: d.wins[2].vis == 1, sep_after: false})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Open Horizon (Web Browser)", "打开观澜 (网页浏览器)"), shortcut: "Cmd+B", active: d.wins[5].vis == 1, sep_after: false})
+    } else if menu_id == 6 {
+        << d.window_menu_items()
+    } else if menu_id == 7 {
+        << d.help_menu_items()
+    }
+    << items
+}
+
+fn (d &AqDesktop) dropdown_sig_key() int {
+    titles := d.menu_titles()
+    if d.menu_open < 0 || d.menu_open >= titles.len { << -1 }
+    << 1000 + d.menu_open * 16 + aq_sel_i(d.dark_mode, 8, 0) + d.wp_theme * 2 + d.active_app_id() * 256 + (d.br.nav_seq & 63) * 4096 + i18n_lang_idx(&d.locale_code) * 262144
+}
+
+fn (d $&AqDesktop) render_menubar_dropdown(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
+    titles := d.menu_titles()
+    if d.menu_open < 0 || d.menu_open >= titles.len { << }
+    dx := d.menubar_slot_x(d.menu_open)
+    items := d.menu_items(d.menu_open)
+    dark := d.dark_mode
+    skey := d.dropdown_sig_key()
+    d.render_dropdown_cached_at(base, skey, fstack, atl, dark, dx, AQ_MENUBAR_H + 4, aq_menu_drop_w(), &items, mx, my)
+}
+
+fn (d $&AqDesktop) render_context_menu(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
+    $items := []string{}
+    $acts := []string{}
+    if d.ctx_kind >= 10 {
+        d.ctx_menu_entries($&items, $&acts)
+    } else if d.ctx_kind == 1 {
+        d.finder_ctx_entries($&items, $&acts)
+    } else if d.ctx_kind == 2 {
+        items.push(aq_tr(d.is_zh, "Open Selected Icon (Enter)", "打开选中图标 (Enter)"))
+        items.push(aq_tr(d.is_zh, "Clean Up & Align Icons", "整理并对齐桌面图标"))
+        items.push(aq_tr(d.is_zh, "Reset Icon Positions", "重置全部图标位置"))
+        items.push(aq_tr(d.is_zh, "Select All Icons (Cmd+A)", "全选桌面图标 (Cmd+A)"))
+        items.push(aq_tr(d.is_zh, "Show Volume Info in Prompt", "在令台显示存储卷信息"))
+    } else if d.ctx_kind == 3 {
+        items.push(aq_tr(d.is_zh, "Copy Selection (Cmd+C)", "复制选中内容 (Cmd+C)"))
+        items.push(aq_tr(d.is_zh, "Cut Selection (Cmd+X)", "剪切选中内容 (Cmd+X)"))
+        items.push(aq_tr(d.is_zh, "Paste Clipboard (Cmd+V)", "粘贴剪贴板 (Cmd+V)"))
+        items.push(aq_tr(d.is_zh, "Select All Text (Cmd+A)", "全选文本 (Cmd+A)"))
+        items.push(aq_tr(d.is_zh, "Format .xu Indentation", "格式化 .xu 缩进"))
+        items.push(aq_tr(d.is_zh, "Check & Run .xu (Cmd+R)", "检查并运行 .xu (Cmd+R)"))
+    } else if d.ctx_kind == 4 {
+        items.push(aq_tr(d.is_zh, "Snap Left Half", "左半屏贴靠"))
+        items.push(aq_tr(d.is_zh, "Snap Right Half", "右半屏贴靠"))
+        items.push(aq_tr(d.is_zh, "Maximize / Restore", "最大化 / 还原窗口"))
+        items.push(aq_tr(d.is_zh, "Minimize Window", "最小化窗口"))
+        items.push(aq_tr(d.is_zh, "Move to Workspace 1 (Desk)", "移至工作区 1 (桌面)"))
+        items.push(aq_tr(d.is_zh, "Move to Workspace 2 (Dev)", "移至工作区 2 (开发)"))
+        items.push(aq_tr(d.is_zh, "Move to Workspace 3 (Files)", "移至工作区 3 (文件)"))
+        items.push(aq_tr(d.is_zh, "Close Window", "关闭窗口"))
+    } else {
+        items.push(aq_tr(d.is_zh, "New .xu Module in /tmp...", "新建 XU 源码文件..."))
+        items.push(aq_tr(d.is_zh, "Clean Up & Align Icons", "整理并对齐桌面图标"))
+        snap_lbl := aq_sel_s(d.desk_grid_snap, aq_tr(d.is_zh, "Grid Snap: ON (Toggle)", "✓ 桌面图标网格吸附"), aq_tr(d.is_zh, "Grid Snap: OFF (Toggle)", "  桌面图标网格吸附"))
+        items.push(snap_lbl)
+        items.push(aq_sel_s(d.show_desktop_active, aq_tr(d.is_zh, "Restore Windows", "恢复工作区窗口"), aq_tr(d.is_zh, "Show Desktop", "显示桌面")))
+        items.push(aq_tr(d.is_zh, "Switch XU Wallpaper", "切换桌面壁纸纹理"))
+        items.push(aq_tr(d.is_zh, "System Settings...", "系统设置..."))
+    }
+    cw := 244
+    ch := 12 + aq_max_i(1, items.len) * 28
+    cx := aq_clamp_i(d.ctx_x, 12, aq_w() - cw - 12)
+    cy := aq_clamp_i(d.ctx_y, AQ_MENUBAR_H + 6, d.work_bottom() - ch - 8)
+
+    aq_drop_shadow(base, f64(cx), f64(cy + 6), f64(cw), f64(ch), 11.0, 16.0, 130)
+    aq_blur_rrect(base, $&d.blur_tmp, cx, cy, cw, ch, 11.0, 12)
+    bg := aq_sel_i(d.dark_mode, XU_DARK_SURFACE, XU_LIGHT_ELEVATED)
+    fg := aq_sel_i(d.dark_mode, XU_DARK_TEXT, XU_LIGHT_TEXT)
+    sep_c := aq_sel_i(d.dark_mode, XU_DARK_BORDER, XU_LIGHT_BORDER)
+    aq_fill_rrect(base, f64(cx), f64(cy), f64(cw), f64(ch), 11.0, bg, 232)
+
+    dock_div_idx := aq_sel_i(d.ctx_kind >= 10 && d.ctx_kind < 20 && items.len > 2, items.len - 2, -1)
+    for i in 0:items.len {
+        iy := cy + 6 + i * 28
+        if i == dock_div_idx {
+            aq_fill_rrect(base, f64(cx + 12), f64(iy - 2), f64(cw - 24), 1.0, 0.0, sep_c, 210)
+        }
+        hov := mx >= cx + 6 && mx <= cx + cw - 6 && my >= iy && my < iy + 26
+        if hov {
+            aq_fill_rrect_grad(base, f64(cx + 6), f64(iy), f64(cw - 12), 25.0, 6.0, XU_BRAND_GLOW, XU_BRAND_600, 248)
+        }
+        aq_text(base, fstack, atl, f64(cx + 16), f64(iy + 4), 12.5, aq_sel_i(hov, 0xFFFFFF, fg), 255, hov, items[i])
+    }
+    aq_stroke_rrect(base, f64(cx), f64(cy), f64(cw), f64(ch), 11.0, 1.0, XU_BRAND_GLOW, 135)
+}
+
+fn (d $&AqDesktop) render_quicklook(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mfstack &font.FontStack, matl $&font.GlyphAtlas, mx int, my int) {
+    qw := 636
+    qh := 406
+    qx := (aq_w() - qw) / 2
+    qy := (aq_h() - qh) / 2 - 14
+
+    aq_drop_shadow(base, f64(qx), f64(qy + 10), f64(qw), f64(qh), 16.0, 22.0, 150)
+    aq_blur_rrect(base, $&d.blur_tmp, qx, qy, qw, qh, 16.0, 14)
+
+    bg := aq_sel_i(d.dark_mode, XU_DARK_SURFACE, XU_LIGHT_ELEVATED)
+    card := aq_sel_i(d.dark_mode, XU_DARK_CANVAS, 0xFFFFFF)
+    fg := aq_sel_i(d.dark_mode, XU_DARK_TEXT, XU_LIGHT_TEXT)
+    sub := aq_sel_i(d.dark_mode, XU_DARK_MUTED, XU_LIGHT_MUTED)
+    line_c := aq_sel_i(d.dark_mode, XU_DARK_BORDER, XU_LIGHT_BORDER)
+    aq_fill_rrect(base, f64(qx), f64(qy), f64(qw), f64(qh), 16.0, bg, 238)
+
+    hov_cl := mx >= qx + 12 && mx <= qx + 30 && my >= qy + 12 && my <= qy + 30
+    aq_fill_circle(base, f64(qx + 21), f64(qy + 21), 6.5, aq_sel_i(hov_cl, 0xEF4444, 0xFF5F57), 255)
+    aq_draw_seg(base, f64(qx) + 18.5, f64(qy) + 18.5, f64(qx) + 23.5, f64(qy) + 23.5, 1.3, 0x4D0000, 220)
+    aq_draw_seg(base, f64(qx) + 23.5, f64(qy) + 18.5, f64(qx) + 18.5, f64(qy) + 23.5, 1.3, 0x4D0000, 220)
+
+    is_xu_src := aq_ends_with(&d.ql_path, ".xu")
+    is_xu_bin := aq_starts_with(&d.ql_path, "/bin/")
+    if is_xu_src {
+        aq_blit_rgba_sprite(base, &d.xu_src_icon_lg, 22, 24, qx + 36, qy + 9)
+    } else if is_xu_bin {
+        aq_blit_rgba_sprite(base, &d.xu_bin_icon_lg, 22, 24, qx + 36, qy + 9)
+    } else {
+        aq_blit_rgba_sprite(base, &d.xu_menu_brand, 22, 22, qx + 36, qy + 10)
+    }
+
+    ttl := aq_tr(d.is_zh, "Glance — ", "览微 — ") + d.ql_path
+    aq_draw_text_clipped(base, fstack, atl, f64(qx + 64), f64(qy + 11), 13.8, fg, 255, true, &ttl, qx + 60, qy, qx + qw - 186, qy + 40)
+
+    $badge_col := aq_sel_i(d.ql_editable, XU_SUCCESS, XU_BRAND_500)
+    $badge_txt := aq_sel_s(d.ql_editable, "Editable XUFS", d.ql_kind + "")
+    if is_xu_src {
+        badge_col = XU_BRAND_500
+        badge_txt = "XU 10-Token Syntax"
+    }
+    bw_p := aq_text_width(fstack, atl, 11.2, &badge_txt) + 18.0
+    aq_fill_rrect(base, f64(qx + qw) - bw_p - 16.0, f64(qy + 10), bw_p, 22.0, 6.0, badge_col, 235)
+    aq_text(base, fstack, atl, f64(qx + qw) - bw_p - 7.0, f64(qy + 13), 11.2, 0xFFFFFF, 255, true, badge_txt)
+
+    aq_fill_rrect(base, f64(qx + 16), f64(qy + 40), f64(qw - 32), 1.0, 0.0, line_c, 195)
+
+    bx := f64(qx + 16)
+    by := f64(qy + 50)
+    bw := f64(qw - 32)
+    bh := f64(qh - 104)
+    aq_fill_rrect(base, bx, by, bw, bh, 10.0, card, 248)
+    aq_stroke_rrect(base, bx, by, bw, bh, 10.0, 1.0, line_c, 215)
+
+    $lines := strings.split(&d.ql_body, "\n")
+    if lines.len == 0 { lines.push("") }
+    max_vis := aq_max_i(1, int((bh - 20.0) / 20.0))
+    max_sc := aq_max_i(0, lines.len - max_vis)
+    if d.ql_scroll > max_sc { d.ql_scroll = max_sc }
+    if d.ql_scroll < 0 { d.ql_scroll = 0 }
+
+    if d.ql_click_mode > 0 {
+        qmode := d.ql_click_mode
+        d.ql_click_mode = 0
+        rel_qr := aq_sel_i(d.ql_click_my < int(by + 10.0), -1, (d.ql_click_my - int(by + 10.0)) / 20)
+        hit_qr := aq_clamp_i(d.ql_scroll + rel_qr, 0, lines.len - 1)
+        hit_qln := lines[hit_qr] + ""
+        hit_qc := aq_hit_code_col(base, mfstack, matl, 13.0, is_xu_src, &hit_qln, f64(d.ql_click_mx) - (bx + 40.0))
+        if qmode == 1 {
+            d.ql_row = hit_qr
+            d.ql_col = hit_qc
+            d.ql_sel_r0 = hit_qr
+            d.ql_sel_c0 = hit_qc
+            d.ql_sel_active = false
+        } else if qmode == 2 {
+            d.ql_row = hit_qr
+            d.ql_col = hit_qc
+            d.ql_sel_active = d.ql_sel_r0 != hit_qr || d.ql_sel_c0 != hit_qc
+        } else if qmode == 3 {
+            $qw0 := 0
+            $qw1 := 0
+            aq_word_bounds_at(&hit_qln, hit_qc, $&qw0, $&qw1)
+            d.ql_sel_r0 = hit_qr
+            d.ql_sel_c0 = qw0
+            d.ql_row = hit_qr
+            d.ql_col = qw1
+            d.ql_sel_active = qw1 > qw0
+        }
+    }
+
+    $qsr0 := 0
+    $qsc0 := 0
+    $qsr1 := 0
+    $qsc1 := 0
+    if d.ql_sel_active {
+        qr_a := aq_clamp_i(d.ql_sel_r0, 0, lines.len - 1)
+        qc_a := aq_clamp_i(d.ql_sel_c0, 0, lines[qr_a].len)
+        qr_b := aq_clamp_i(d.ql_row, 0, lines.len - 1)
+        qc_b := aq_clamp_i(d.ql_col, 0, lines[qr_b].len)
+        aq_order_sel(qr_a, qc_a, qr_b, qc_b, $&qsr0, $&qsc0, $&qsr1, $&qsc1)
+    }
+
+    $r := 0
+    while r < max_vis && (d.ql_scroll + r) < lines.len {
+        li := d.ql_scroll + r
+        ln := lines[li]
+        ly := by + 10.0 + f64(r * 20)
+        lnum := str(li + 1)
+        aq_text(base, mfstack, matl, bx + 10.0, ly, 11.5, sub, 165, false, lnum)
+
+        if d.ql_sel_active && li >= qsr0 && li <= qsr1 {
+            qcs := aq_clamp_i(aq_sel_i(li == qsr0, qsc0, 0), 0, ln.len)
+            qce := aq_clamp_i(aq_sel_i(li == qsr1, qsc1, ln.len), 0, ln.len)
+            qsx0 := math.max(bx + 38.0, bx + 40.0 + aq_measure_code_prefix(base, mfstack, matl, 13.0, is_xu_src, &ln, qcs))
+            qsx1 := math.min(bx + bw - 16.0, bx + 40.0 + aq_measure_code_prefix(base, mfstack, matl, 13.0, is_xu_src, &ln, qce) + aq_sel_f(li < qsr1, 7.0, 0.0))
+            if qsx1 > qsx0 + 0.5 {
+                aq_fill_rrect(base, qsx0, ly - 0.5, math.max(3.0, qsx1 - qsx0), 19.0, 3.2, XU_BRAND_500, aq_sel_i(d.dark_mode, 102, 62))
+                aq_stroke_rrect(base, qsx0, ly - 0.5, math.max(3.0, qsx1 - qsx0), 19.0, 3.2, 1.0, XU_BRAND_GLOW, 175)
+            }
+        }
+
+        if is_xu_src {
+            _ := aq_draw_xu_syntax_line(base, mfstack, matl, bx + 40.0, ly, 13.0, d.dark_mode, &ln, int(bx + 38.0), int(by + 6.0), int(bx + bw - 16.0), int(by + bh - 6.0))
+        } else {
+            _ := aq_draw_text_span_clipped(base, mfstack, matl, bx + 40.0, ly, 13.0, fg, 255, false, &ln, int(bx + 38.0), int(by + 6.0), int(bx + bw - 16.0), int(by + bh - 6.0))
+        }
+
+        qrow := aq_clamp_i(d.ql_row, 0, aq_max_i(0, lines.len - 1))
+        if d.ql_editable && li == qrow {
+            qcol := aq_clamp_i(d.ql_col, 0, ln.len)
+            cdx := aq_measure_code_prefix(base, mfstack, matl, 13.0, is_xu_src, &ln, qcol)
+            cx_cur := math.min(bx + 40.0 + cdx, bx + bw - 20.0)
+            aq_fill_rrect(base, cx_cur, ly + 2.0, 2.2, 15.0, 1.0, XU_BRAND_GLOW, 245)
+        }
+        r += 1
+    }
+    aq_draw_scrollbar(base, bx + bw - 9.0, by + 8.0, bh - 16.0, d.ql_scroll, max_vis, lines.len, d.dark_mode)
+
+    fy := f64(qy + qh - 42)
+    ed_btn_x := f64(qx + qw - 376)
+    hov_ed := mx >= int(ed_btn_x) && mx <= int(ed_btn_x + 132.0) && my >= int(fy) && my <= int(fy + 30.0)
+    if d.ql_editable {
+        aq_text(base, fstack, atl, bx + 4.0, fy + 7.0, 11.4, sub, 235, false, aq_tr(d.is_zh, "Glance · Arrows/Click to Edit · Cmd+S Save", "览微 · 方向键/点击编辑 · Cmd+S 保存"))
+        aq_fill_rrect_grad(base, ed_btn_x, fy, 132.0, 30.0, 8.0, aq_sel_i(hov_ed, XU_BRAND_GLOW, XU_BRAND_500), XU_BRAND_600, 255)
+        aq_text(base, fstack, atl, ed_btn_x + 12.0, fy + 7.0, 12.0, 0xFFFFFF, 255, true, aq_tr(d.is_zh, "Open in Forge", "在天工打开"))
+        sv_x := f64(qx + qw - 234)
+        cl_x := f64(qx + qw - 104)
+        hov_sv := mx >= int(sv_x) && mx <= int(sv_x + 120.0) && my >= int(fy) && my <= int(fy + 30.0)
+        hov_c2 := mx >= int(cl_x) && mx <= int(cl_x + 88.0) && my >= int(fy) && my <= int(fy + 30.0)
+        aq_fill_rrect(base, sv_x, fy, 120.0, 30.0, 8.0, aq_sel_i(hov_sv, 0x059669, XU_SUCCESS), 255)
+        aq_text(base, fstack, atl, sv_x + 18.0, fy + 7.0, 12.4, 0xFFFFFF, 255, true, aq_tr(d.is_zh, "Save to XUFS", "保存到 XUFS"))
+        aq_fill_rrect(base, cl_x, fy, 88.0, 30.0, 8.0, aq_sel_i(hov_c2, XU_BRAND_500, line_c), 240)
+        aq_text(base, fstack, atl, cl_x + 26.0, fy + 7.0, 12.4, aq_sel_i(hov_c2, 0xFFFFFF, fg), 255, true, aq_tr(d.is_zh, "Close", "关闭"))
+    } else {
+        aq_text(base, fstack, atl, bx + 4.0, fy + 7.0, 11.4, sub, 235, false, aq_tr(d.is_zh, "Glance Preview · Space or Esc to Close", "览微预览 · 按空格或 Esc 关闭"))
+        cp_x := f64(qx + qw - 246)
+        cl_x := f64(qx + qw - 104)
+        hov_cp := mx >= int(cp_x) && mx <= int(cp_x + 132.0) && my >= int(fy) && my <= int(fy + 30.0)
+        hov_c2 := mx >= int(cl_x) && mx <= int(cl_x + 88.0) && my >= int(fy) && my <= int(fy + 30.0)
+        aq_fill_rrect_grad(base, cp_x, fy, 132.0, 30.0, 8.0, aq_sel_i(hov_cp, XU_BRAND_GLOW, XU_BRAND_500), XU_BRAND_600, 255)
+        aq_text(base, fstack, atl, cp_x + 12.0, fy + 7.0, 12.0, 0xFFFFFF, 255, true, aq_tr(d.is_zh, "Open in Forge", "在天工打开"))
+        aq_fill_rrect(base, cl_x, fy, 88.0, 30.0, 8.0, aq_sel_i(hov_c2, XU_BRAND_500, line_c), 240)
+        aq_text(base, fstack, atl, cl_x + 26.0, fy + 7.0, 12.4, aq_sel_i(hov_c2, 0xFFFFFF, fg), 255, true, aq_tr(d.is_zh, "Done", "完成"))
+    }
+
+    aq_stroke_rrect(base, f64(qx), f64(qy), f64(qw), f64(qh), 16.0, 1.0, XU_BRAND_GLOW, 145)
+}
+
+fn (d $&AqDesktop) render_spotlight(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
+    sw := 568
+    sx := (aq_w() - sw) / 2
+    sy := 136
+    hits := d.spotlight_hits()
+    sh := 58 + hits.len * 42 + 34
+
+    aq_drop_shadow(base, f64(sx), f64(sy + 10), f64(sw), f64(sh), 18.0, 22.0, 148)
+    aq_blur_rrect(base, $&d.blur_tmp, sx, sy, sw, sh, 18.0, 14)
+
+    bg := aq_sel_i(d.dark_mode, XU_DARK_SURFACE, XU_LIGHT_ELEVATED)
+    fg := aq_sel_i(d.dark_mode, XU_DARK_TEXT, XU_LIGHT_TEXT)
+    sub := aq_sel_i(d.dark_mode, XU_DARK_MUTED, XU_LIGHT_MUTED)
+    aq_fill_rrect(base, f64(sx), f64(sy), f64(sw), f64(sh), 18.0, bg, 232)
+
+    aq_blit_rgba_sprite(base, &d.xu_menu_brand, 22, 22, sx + 18, sy + 17)
+    if d.spotlight_query.len == 0 {
+        aq_text(base, fstack, atl, f64(sx + 50), f64(sy + 16), 16.6, sub, 195, false, aq_tr3(&d.locale_code, "Beacon · Search apps, settings, actions, 64*64...", "烛照 · 搜索应用、设置、快捷操作、算式...", "Beacon · アプリ・設定・操作・計算を検索..."))
+    } else {
+        qw := aq_text_width(fstack, atl, 18.0, &d.spotlight_query) + f64(d.spotlight_query.len) * 0.45
+        q_copy := d.spotlight_query + ""
+        aq_text(base, fstack, atl, f64(sx + 50), f64(sy + 16), 18.0, fg, 255, true, q_copy)
+        aq_fill_rrect(base, f64(sx + 52) + qw, f64(sy + 17), 2.2, 21.0, 1.0, XU_BRAND_GLOW, 245)
+    }
+
+    aq_fill_rrect(base, f64(sx + 16), f64(sy + 54), f64(sw - 32), 1.0, 0.0, sub, 55)
+
+    sel_idx := aq_clamp_i(d.spot_sel, 0, aq_max_i(0, hits.len - 1))
+    for i in 0:hits.len {
+        hy := sy + 60 + i * 42
+        hov := (mx >= sx + 10 && mx <= sx + sw - 10 && my >= hy && my < hy + 38) || i == sel_idx
+        if hov {
+            aq_fill_rrect_grad(base, f64(sx + 10), f64(hy), f64(sw - 20), 38.0, 9.0, XU_BRAND_GLOW, XU_BRAND_600, aq_sel_i(i == sel_idx, 245, 195))
+        }
+        h := hits[i]
+        aq_fill_rrect_grad(base, f64(sx + 20), f64(hy + 7), 24.0, 24.0, 6.0, aq_lerp_rgb(h.badge_rgb, 0xFFFFFF, 0.25), h.badge_rgb, 255)
+        t_col := aq_sel_i(hov, 0xFFFFFF, fg)
+        s_col := aq_sel_i(hov, 0xFFE4E6, sub)
+        aq_draw_text_clipped(base, fstack, atl, f64(sx + 54), f64(hy + 4), 13.2, t_col, 255, true, &h.title, sx + 52, hy, sx + sw - 16, hy + 22)
+        aq_draw_text_clipped(base, fstack, atl, f64(sx + 54), f64(hy + 21), 11.4, s_col, 240, false, &h.subtitle, sx + 52, hy + 18, sx + sw - 16, hy + 38)
+    }
+
+    // Live Kernel Status Strip at bottom of Beacon
+    st_y := sy + 60 + hits.len * 42 + 2
+    aq_fill_rrect(base, f64(sx + 16), f64(st_y), f64(sw - 32), 1.0, 0.0, sub, 50)
+    aq_fill_circle(base, f64(sx + 24), f64(st_y + 15), 3.4, XU_SUCCESS, 245)
+    live_s := aq_tr3(&d.locale_code, "RAM " + str(d.mem_used_mb) + "/" + str(d.mem_tot_mb) + " MB  ·  Up " + str(d.ticks_val / 1000) + "s  ·  Tasks " + str(d.tasks_cnt), "内存 " + str(d.mem_used_mb) + "/" + str(d.mem_tot_mb) + " MB  ·  运行 " + str(d.ticks_val / 1000) + "s  ·  任务 " + str(d.tasks_cnt), "RAM " + str(d.mem_used_mb) + "/" + str(d.mem_tot_mb) + " MB  ·  稼働 " + str(d.ticks_val / 1000) + "s  ·  タスク " + str(d.tasks_cnt))
+    aq_draw_text_clipped(base, fstack, atl, f64(sx + 34), f64(st_y + 8), 11.2, sub, 235, false, &live_s, sx + 30, st_y + 2, sx + sw - 252, st_y + 28)
+    cap_hint := aq_tr3(&d.locale_code, "↑↓ Select · Enter Run · Esc Close", "↑↓ 选择 · Enter 运行 · Esc 关闭", "↑↓ 選択 · Enter 実行 · Esc 閉じる")
+    chw := aq_text_width(fstack, atl, 10.6, &cap_hint)
+    aq_draw_text_clipped(base, fstack, atl, f64(sx + sw - 18) - chw, f64(st_y + 8), 10.6, XU_SKY, 215, false, &cap_hint, sx + sw - 248, st_y + 2, sx + sw - 12, st_y + 28)
+
+    aq_stroke_rrect(base, f64(sx), f64(sy), f64(sw), f64(sh), 18.0, 1.0, XU_BRAND_GLOW, 155)
+}
+
+fn (d &AqDesktop) calc_menubar_sig(mx int, my int) int {
+    $hov_slot := 0
+    if my < AQ_MENUBAR_H && d.menu_open < 0 {
+        hm := d.menubar_hit_menu(mx)
+        if hm >= 0 { hov_slot = 1 + hm }
+        else if mx >= aq_rx(810) && mx <= aq_rx(840) { hov_slot = 9 }
+        else if mx >= aq_rx(844) && mx <= aq_rx(920) { hov_slot = 10 }
+        else if mx >= aq_rx(924) && mx <= aq_rx(948) { hov_slot = 11 }
+        else if mx >= aq_rx(952) && mx <= aq_rx(1036) { hov_slot = 12 }
+        else if mx >= aq_rx(1040) && mx <= aq_rx(1068) { hov_slot = 13 }
+        else if mx >= aq_rx(1072) && mx <= aq_rx(1108) { hov_slot = 14 }
+    }
+    secs := aq_wall_unix_sec(d.ticks_val)
+    free_mb := d.mem_tot_mb - d.mem_used_mb
+    $acc := hov_slot + (d.menu_open + 2) * 16 + (d.active_app_id() + 2) * 256
+    acc += aq_sel_i(d.dark_mode, 2048, 0) + aq_sel_i(d.is_macos, 4096, 0)
+    acc += aq_sel_i(d.spotlight_open, 8192, 0) + aq_sel_i(d.cc_open, 16384, 0) + aq_sel_i(d.ctx_open && d.ctx_kind == 20, 65536, 0)
+    acc += (free_mb & 255) * 32768 + ((secs % 86400) * 37) + i18n_lang_idx(&d.locale_code) * 16777216
+    << acc
+}
+
+fn (d $&AqDesktop) render_menubar_strip(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int, use_cache bool) {
+    mb_sig := d.calc_menubar_sig(mx, my)
+    if use_cache && mb_sig == d.menubar_cache_sig && d.menubar_cache.len >= aq_w() * AQ_MENUBAR_H {
+        aq_copy_rows_ptr(base, aq_slice_ptr(&d.menubar_cache), 0, AQ_MENUBAR_H)
+        <<
+    }
+
+    aq_blur_rect(base, $&d.blur_tmp, 0, 0, aq_w(), AQ_MENUBAR_H, 8)
+    mb_tint := aq_sel_i(d.dark_mode, XU_DARK_CANVAS, 0xFFFFFF)
+    mb_alpha := aq_sel_i(d.dark_mode, 188, 174)
+    mb_fg := aq_sel_i(d.dark_mode, XU_DARK_TEXT, XU_LIGHT_TEXT)
+    aq_fill_rrect(base, 0.0, 0.0, f64(aq_w()), f64(AQ_MENUBAR_H), 0.0, mb_tint, mb_alpha)
+    aq_fill_rrect(base, 0.0, f64(AQ_MENUBAR_H - 1), f64(aq_w()), 1.0, 0.0, aq_sel_i(d.dark_mode, XU_BRAND_500, 0x0F172A), aq_sel_i(d.dark_mode, 72, 34))
+
+    hov_bar := my < AQ_MENUBAR_H && d.menu_open < 0
+    titles := d.menu_titles()
+    $los := []int{}
+    $his := []int{}
+    d.menubar_slot_bounds($&los, $&his)
+
+    // 0: Global XU Oracle Mark System Menu
+    if d.menu_open == 0 || (hov_bar && mx >= los[0] && mx < his[0]) {
+        aq_fill_rrect(base, 8.0, 3.0, 30.0, 22.0, 5.5, XU_BRAND_500, aq_sel_i(d.menu_open == 0, 130, 48))
+    }
+    aq_blit_rgba_sprite(base, &d.xu_menu_brand, 22, 22, 12, 3)
+
+    // 1..N-1: Active Application Responder Chain Menus
+    for si in 1:titles.len {
+        lbl := titles[si]
+        lo := los[si]
+        hi := his[si]
+        slot_w := f64(hi - lo)
+        is_app := si == 1
+        is_open := d.menu_open == si
+        is_hov := hov_bar && mx >= lo && mx < hi
+        fsize := aq_sel_f(is_app, 13.4, 13.2)
+        mw := aq_text_width(fstack, atl, fsize, &lbl) + aq_sel_f(is_app, f64(lbl.len) * 0.42, 0.0)
+        if is_open || is_hov {
+            aq_fill_rrect(base, f64(lo), 3.0, slot_w, 22.0, 5.2, XU_BRAND_500, aq_sel_i(is_open, 132, 48))
+        }
+        tx := f64(lo) + math.max(6.0, (slot_w - mw) * 0.5)
+        aq_text(base, fstack, atl, tx, 5.5, fsize, aq_sel_i(is_open, 0xFFFFFF, mb_fg), aq_sel_i(is_app, 255, 246), is_app || is_open, lbl)
+    }
+
+    tray_open := d.ctx_open && d.ctx_kind == 20
+    if tray_open || (hov_bar && mx >= aq_rx(810) && mx <= aq_rx(840)) {
+        aq_fill_rrect(base, f64(aq_rx(812)), 3.0, 26.0, 22.0, 5.5, aq_sel_i(tray_open, XU_BRAND_500, mb_fg), aq_sel_i(tray_open, 145, 36))
+    }
+    aq_fill_circle(base, f64(aq_rx(819)) + 0.5, 14.0, 1.8, aq_sel_i(tray_open, 0xFFFFFF, mb_fg), 240)
+    aq_fill_circle(base, f64(aq_rx(825)), 14.0, 1.8, aq_sel_i(tray_open, 0xFFFFFF, mb_fg), 240)
+    aq_fill_circle(base, f64(aq_rx(830)) + 0.5, 14.0, 1.8, aq_sel_i(tray_open, 0xFFFFFF, mb_fg), 240)
+
+    $abi_short := "XU·ELF64"
+    if xu_target_os() == 6 { abi_short = "XU·XUCORE" }
+    else if d.is_macos { abi_short = "XU·Mach-O" }
+    hov_abi := hov_bar && mx >= aq_rx(844) && mx <= aq_rx(920)
+    aq_fill_rrect(base, f64(aq_rx(844)), 5.0, 74.0, 18.0, 5.5, mb_fg, aq_sel_i(hov_abi, 44, 22))
+    aq_stroke_rrect(base, f64(aq_rx(844)), 5.0, 74.0, 18.0, 5.5, 1.0, mb_fg, 48)
+    aw := aq_text_width(fstack, atl, 11.0, &abi_short)
+    aq_draw_text_clipped(base, fstack, atl, f64(aq_rx(881)) - aw * 0.5, 6.5, 11.0, mb_fg, 235, true, &abi_short, 0, 0, aq_w(), AQ_MENUBAR_H)
+
+    if hov_bar && mx >= aq_rx(924) && mx <= aq_rx(948) {
+        aq_fill_rrect(base, f64(aq_rx(924)), 3.0, 24.0, 22.0, 5.5, mb_fg, 32)
+    }
+    aq_draw_wifi_icon(base, f64(aq_rx(936)), 19.2, mb_fg, 245)
+
+    if hov_bar && mx >= aq_rx(952) && mx <= aq_rx(1036) {
+        aq_fill_rrect(base, f64(aq_rx(952)), 3.0, 84.0, 22.0, 5.5, mb_fg, 28)
+    }
+    aq_stroke_rrect(base, f64(aq_rx(956)), 8.0, 24.0, 12.0, 3.2, 1.2, mb_fg, 215)
+    aq_fill_rrect(base, f64(aq_rx(958)) + 0.5, 10.2, 17.5, 7.6, 1.8, XU_SUCCESS, 245)
+    aq_fill_rrect(base, f64(aq_rx(981)), 11.5, 2.0, 5.0, 1.0, mb_fg, 200)
+    ram_lbl := str(d.mem_tot_mb - d.mem_used_mb) + " MB"
+    aq_text(base, fstack, atl, f64(aq_rx(989)), 6.0, 12.2, mb_fg, 235, false, ram_lbl)
+
+    if d.spotlight_open || (hov_bar && mx >= aq_rx(1040) && mx <= aq_rx(1068)) {
+        aq_fill_rrect(base, f64(aq_rx(1040)), 3.0, 28.0, 22.0, 5.5, mb_fg, 35)
+    }
+    mb_srch := aq_xi_icon(0xEA34)
+    aq_draw_text_clipped(base, fstack, atl, f64(aq_rx(1047)), 7.0, 14.0, mb_fg, 245, false, &mb_srch, aq_rx(1040), 0, aq_rx(1068), AQ_MENUBAR_H)
+
+    if d.cc_open || (hov_bar && mx >= aq_rx(1072) && mx <= aq_rx(1108)) {
+        aq_fill_rrect(base, f64(aq_rx(1072)), 3.0, 34.0, 22.0, 5.5, mb_fg, 35)
+    }
+    mb_cc := aq_xi_icon(0xEA4B)
+    aq_draw_text_clipped(base, fstack, atl, f64(aq_rx(1082)), 7.0, 14.0, aq_sel_i(d.cc_open, XU_BRAND_GLOW, mb_fg), 245, false, &mb_cc, aq_rx(1072), 0, aq_rx(1108), AQ_MENUBAR_H)
+
+    clk := aq_format_menubar_clock(d.ticks_val)
+    aq_text(base, fstack, atl, f64(aq_rx(1116)), 5.5, 13.0, mb_fg, 250, true, clk)
+
+    if use_cache && d.menubar_cache.len >= aq_w() * AQ_MENUBAR_H {
+        aq_copy_rows_ptr(aq_slice_ptr(&d.menubar_cache), base, 0, AQ_MENUBAR_H)
+        d.menubar_cache_sig = mb_sig
+    }
+}
+
+fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
+    acc_r := d.accent_rgb()
+    acc_b := d.accent_bright()
+    if !d.dock_is_visible() {
+        hx := 3
+        hw := 7
+        hh := 92
+        hy := AQ_MENUBAR_H + (aq_h() - AQ_MENUBAR_H - hh) / 2
+        aq_fill_rrect(base, f64(hx), f64(hy), f64(hw), f64(hh), 3.5, aq_sel_i(d.dark_mode, XU_DARK_SURFACE, 0xFFFFFF), 195)
+        aq_stroke_rrect(base, f64(hx), f64(hy), f64(hw), f64(hh), 3.5, 1.0, aq_sel_i(d.dark_mode, 0x4C4663, 0xCBD5E1), 195)
+        aq_fill_rrect(base, f64(hx + 2), f64(hy + 18), 3.0, f64(hh - 36), 1.5, acc_b, 240)
+        <<
+    }
+
+    dock_x := d.dock_bar_x()
+    dock_y := d.dock_bar_y()
+    dock_w := d.dock_bar_w()
+    dock_h := d.dock_bar_h()
+    item_sz := d.dock_item_sz()
+
+    aq_drop_shadow(base, f64(dock_x + 4), f64(dock_y + 6), f64(dock_w), f64(dock_h), 18.0, 14.0, 130)
+    aq_blur_rrect(base, $&d.blur_tmp, dock_x, dock_y, dock_w, dock_h, 18.0, 10)
+    dock_tint := aq_sel_i(d.dark_mode, XU_DARK_SURFACE, 0xFFFFFF)
+    dock_a := aq_sel_i(d.dark_mode, 198, 178)
+    aq_fill_rrect(base, f64(dock_x), f64(dock_y), f64(dock_w), f64(dock_h), 18.0, dock_tint, dock_a)
+    aq_stroke_rrect(base, f64(dock_x), f64(dock_y), f64(dock_w), f64(dock_h), 18.0, 1.0, aq_sel_i(d.dark_mode, 0x4C4663, 0xCBD5E1), 175)
+
+    sep_y := f64(dock_y + 10 + 7 * d.dock_pitch() + 3)
+    aq_fill_rrect(base, f64(dock_x + 12), sep_y, f64(dock_w - 24), 1.0, 0.5, aq_sel_i(d.dark_mode, 0xFFFFFF, 0x475569), 130)
+
+    $hov_pos := -1
+    $hov_app := -1
+    in_dock_col := mx >= dock_x - 4 && mx <= dock_x + dock_w + 8
+    top_w := d.top_win()
+    for pos in 0:AQ_NUM_DOCK {
+        $app_id := 7
+        if pos < 7 && pos < d.dock_order.len {
+            app_id = d.dock_order[pos]
+        }
+        sy := f64(d.dock_slot_y(pos))
+        center_y := sy + f64(item_sz) * 0.5
+        $scale := 1.0
+        $shift_x := 0.0
+        if in_dock_col && !d.dock_drag_active {
+            dist := math.abs(f64(my) - center_y)
+            if dist < f64(d.dock_pitch()) * 0.52 {
+                hov_pos = pos
+                hov_app = app_id
+                if d.dock_magnify {
+                    scale = 1.12
+                    shift_x = 3.0
+                }
+            }
+        }
+        isz := f64(item_sz) * scale
+        ix := f64(dock_x + 9) - (isz - f64(item_sz)) * 0.5 + shift_x
+        iy := center_y - isz * 0.5
+        if d.dock_drag_active && pos == d.dock_drag_pos {
+            aq_fill_rrect(base, f64(dock_x + 9), sy, f64(item_sz), f64(item_sz), 10.0, acc_b, 42)
+            aq_stroke_rrect(base, f64(dock_x + 9), sy, f64(item_sz), f64(item_sz), 10.0, 1.0, acc_b, 130)
+        } else {
+            aq_drop_shadow(base, ix, iy + 2.0, isz, isz, isz * 0.22, 5.0, 82)
+            aq_blit_dock_sprite_scaled(base, &d.dock_sprites, app_id, ix, iy, isz)
+        }
+
+        $w_map := -1
+        if app_id == 0 { w_map = 0 }
+        else if app_id == 1 { w_map = 5 }
+        else if app_id == 2 { w_map = 2 }
+        else if app_id == 3 { w_map = 4 }
+        else if app_id == 4 { w_map = 3 }
+        else if app_id == 5 { w_map = 1 }
+        if w_map >= 0 {
+            vs := d.wins[w_map].vis
+            if vs == 1 {
+                ind_col := aq_sel_i(w_map == top_w, acc_b, 0x94A3B8)
+                aq_fill_rrect(base, f64(dock_x + 2), center_y - 9.0, 3.2, 18.0, 1.6, ind_col, 255)
+            } else if vs == 2 {
+                aq_fill_rrect(base, f64(dock_x + 2), center_y - 6.0, 3.2, 12.0, 1.6, XU_AMBER, 245)
+            }
+        }
+    }
+
+    if d.dock_drag_active && d.dock_drag_pos >= 0 && d.dock_drag_pos < 7 {
+        ins := aq_clamp_i(d.dock_drag_insert, 0, 7)
+        $line_y := dock_y + 8
+        if ins < 7 {
+            line_y = d.dock_slot_y(ins) - 4
+        } else {
+            line_y = d.dock_slot_y(6) + item_sz + 3
+        }
+        aq_fill_rrect(base, f64(dock_x + 6), f64(line_y - 1), f64(dock_w - 12), 2.5, 1.2, acc_b, 250)
+        aq_fill_circle(base, f64(dock_x + 6), f64(line_y), 3.2, acc_b, 255)
+        aq_fill_circle(base, f64(dock_x + dock_w - 6), f64(line_y), 3.2, acc_b, 255)
+
+        drag_app := d.dock_order[d.dock_drag_pos]
+        gx := dock_x + 12
+        gy := aq_clamp_i(d.dock_drag_y - item_sz / 2, AQ_MENUBAR_H + 8, aq_h() - item_sz - 8)
+        aq_drop_shadow(base, f64(gx), f64(gy + 4), f64(item_sz + 4), f64(item_sz + 4), 12.0, 10.0, 130)
+        aq_fill_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, acc_r, 64)
+        aq_blit_dock_sprite_scaled(base, &d.dock_sprites, drag_app, f64(gx), f64(gy), f64(item_sz))
+        aq_stroke_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, 1.4, acc_b, 240)
+    } else if hov_pos >= 0 && hov_app >= 0 {
+        $lbl := d.dock_label(hov_app)
+        if hov_pos < 7 && d.dock_reorder {
+            lbl = lbl + aq_tr(d.is_zh, " · Drag Reorder", " · 拖拽重排")
+        }
+        cy_d := d.dock_slot_y(hov_pos) + item_sz / 2
+        aq_draw_tooltip_right(base, fstack, atl, dock_x + dock_w + 10, cy_d, lbl, d.dark_mode)
+    }
+}
+
+fn (d $&AqDesktop) render_workspace_bar(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
+    acc_r := d.accent_rgb()
+    acc_b := d.accent_bright()
+    if !d.ws_bar_is_visible() {
+        hw := 78
+        hh := 12
+        hx := (aq_w() - hw) / 2
+        hy := aq_h() - 15
+        aq_fill_rrect(base, f64(hx), f64(hy), f64(hw), f64(hh), 6.0, aq_sel_i(d.dark_mode, XU_DARK_SURFACE, 0xFFFFFF), 205)
+        aq_stroke_rrect(base, f64(hx), f64(hy), f64(hw), f64(hh), 6.0, 1.0, aq_sel_i(d.dark_mode, 0x4C4663, 0xCBD5E1), 195)
+        $sx_m := hx + 8
+        for wi in 0:3 {
+            cur := d.active_ws == wi
+            sw_s := aq_sel_i(cur, 28, 12)
+            sc_s := aq_sel_i(cur, acc_b, aq_sel_i(d.dark_mode, 0x64748B, 0x94A3B8))
+            aq_fill_rrect(base, f64(sx_m), f64(hy + 4), f64(sw_s), 4.0, 2.0, sc_s, aq_sel_i(cur, 255, 190))
+            sx_m += sw_s + 5
+        }
+        <<
+    }
+
+    ws_w := 284
+    ws_h := 38
+    ws_x := (aq_w() - ws_w) / 2
+    ws_y := aq_h() - 48
+    aq_drop_shadow(base, f64(ws_x), f64(ws_y + 4), f64(ws_w), f64(ws_h), 15.0, 12.0, 130)
+    aq_blur_rrect(base, $&d.blur_tmp, ws_x, ws_y, ws_w, ws_h, 15.0, 10)
+    ws_bg := aq_sel_i(d.dark_mode, XU_DARK_SURFACE, 0xFFFFFF)
+    fg := aq_sel_i(d.dark_mode, XU_DARK_TEXT, XU_LIGHT_TEXT)
+    aq_fill_rrect(base, f64(ws_x), f64(ws_y), f64(ws_w), f64(ws_h), 15.0, ws_bg, 214)
+    aq_stroke_rrect(base, f64(ws_x), f64(ws_y), f64(ws_w), f64(ws_h), 15.0, 1.0, aq_sel_i(d.dark_mode, 0x4C4663, 0xCBD5E1), 180)
+
+    ws_labels := ["1 " + aq_tr(d.is_zh, "Desk", "桌面"), "2 " + aq_tr(d.is_zh, "Dev", "开发"), "3 " + aq_tr(d.is_zh, "Files", "文件")]
+    for wi in 0:3 {
+        bx := ws_x + 8 + wi * 92
+        by := ws_y + 5
+        bw := 84
+        bh := 28
+        cur := d.active_ws == wi
+        hov := mx >= bx && mx <= bx + bw && my >= by && my <= by + bh
+        if cur {
+            aq_fill_rrect_grad(base, f64(bx), f64(by), f64(bw), f64(bh), 10.0, acc_b, acc_r, 248)
+        } else if hov {
+            aq_fill_rrect(base, f64(bx), f64(by), f64(bw), f64(bh), 10.0, acc_r, 48)
+        }
+
+        $open_cnt := 0
+        for wid in 0:AQ_NUM_WINS {
+            $vs := 0
+            if wi == d.active_ws {
+                vs = d.wins[wid].vis
+            } else {
+                off := wi * AQ_NUM_WINS + wid
+                if off >= 0 && off < d.ws_vis_saved.len { vs = d.ws_vis_saved[off] }
+            }
+            if vs == 1 || vs == 2 { open_cnt += 1 }
+        }
+
+        aq_text(base, fstack, atl, f64(bx + 10), f64(by + 6), 11.8, aq_sel_i(cur, 0xFFFFFF, fg), 255, cur, ws_labels[wi])
+        dots := aq_min_i(3, open_cnt)
+        for di in 0:dots {
+            dx := f64(bx + bw - 10 - (dots - 1 - di) * 6)
+            aq_fill_circle(base, dx, f64(by + 14), 2.1, aq_sel_i(cur, 0xFFFFFF, acc_b), 245)
+        }
+    }
+}
+
+fn (d $&AqDesktop) render_one_win(base *raw u32, wid int, fstack &font.FontStack, atl $&font.GlyphAtlas, mfstack &font.FontStack, matl $&font.GlyphAtlas, act bool, mx int, my int, fast_drag bool, cache_mode int) {
+    if wid == 0 {
+        d.render_finder(base, fstack, atl, act, mx, my, fast_drag, cache_mode)
+    } else if wid == 1 {
+        d.render_about_mac(base, fstack, atl, act, mx, my, fast_drag, cache_mode)
+    } else if wid == 2 {
+        d.render_terminal(base, fstack, atl, mfstack, matl, act, mx, my, fast_drag, cache_mode)
+    } else if wid == 3 {
+        d.render_activity_mon(base, fstack, atl, act, mx, my, fast_drag, cache_mode)
+    } else if wid == 4 {
+        d.render_xu_editor(base, fstack, atl, mfstack, matl, act, mx, my, fast_drag, cache_mode)
+    } else if wid == 5 {
+        d.render_xu_browser(base, fstack, atl, mfstack, matl, act, mx, my, fast_drag, cache_mode)
+    }
+}
+
+fn (d &AqDesktop) current_overlay_band() AqBand {
+    $y0 := aq_h()
+    $y1 := 0
+    if d.menu_open >= 0 {
+        y0 = 0
+        items := d.menu_items(d.menu_open)
+        my1 := AQ_MENUBAR_H + 34 + aq_menu_dropdown_height(&items)
+        if my1 > y1 { y1 = my1 }
+    }
+    if d.cc_open {
+        y0 = 0
+        if AQ_MENUBAR_H + 392 > y1 { y1 = AQ_MENUBAR_H + 392 }
+    }
+    if d.settings_open {
+        if d.settings_y - 24 < y0 { y0 = aq_max_i(0, d.settings_y - 24) }
+        if d.settings_y + 462 > y1 { y1 = aq_min_i(aq_h(), d.settings_y + 462) }
+    }
+    if d.switcher_open {
+        sy0 := (aq_h() - 180) / 2
+        sy1 := sy0 + 180
+        if sy0 < y0 { y0 = aq_max_i(0, sy0) }
+        if sy1 > y1 { y1 = aq_min_i(aq_h(), sy1) }
+    }
+    if d.dock_drag_active {
+        y0 = 0
+        y1 = aq_h()
+    }
+    if d.ctx_open {
+        y0 = 0
+        y1 = aq_h()
+    }
+    if d.spotlight_open {
+        if 116 < y0 { y0 = 116 }
+        if 470 > y1 { y1 = 470 }
+    }
+    if d.ql_open {
+        qy := (aq_h() - 406) / 2 - 14
+        if qy - 28 < y0 { y0 = qy - 28 }
+        if qy + 446 > y1 { y1 = qy + 446 }
+    }
+    if d.hud_ttl > 0 && d.hud_msg.len > 0 {
+        if AQ_MENUBAR_H < y0 { y0 = AQ_MENUBAR_H }
+        if AQ_MENUBAR_H + 60 > y1 { y1 = AQ_MENUBAR_H + 60 }
+    }
+    if d.marquee_active {
+        my0 := aq_max_i(0, aq_min_i(d.marquee_oy, d.marquee_cy) - 4)
+        my1 := aq_min_i(aq_h(), aq_max_i(d.marquee_oy, d.marquee_cy) + 5)
+        if my0 < y0 { y0 = my0 }
+        if my1 > y1 { y1 = my1 }
+    }
+    << AqBand{y0: y0, y1: y1}
+}
+
+fn (d $&AqDesktop) ensure_top_bg_cache() *raw u32 {
+    need := aq_w() * aq_h()
+    if d.top_bg_cache.len != need {
+        $tb := []u32{}
+        tb.reserve(need)
+        for i in 0:need {
+            tb.push(u32(0xFF0A090D))
+        }
+        d.top_bg_cache = tb
+    }
+    << aq_slice_ptr(&d.top_bg_cache)
+}
+
+pub fn (d $&AqDesktop) render(r $&xdf.SwRaster, fstack &font.FontStack, atl $&font.GlyphAtlas, mfstack &font.FontStack, matl $&font.GlyphAtlas, mx int, my int) {
+    base := r.pix_ptr()
+    wp_ptr := aq_slice_ptr(&d.wp_pixels)
+    sc_ptr := aq_slice_ptr(&d.win_scene_cache)
+    dg_ptr := aq_slice_ptr(&d.drag_bg_cache)
+    $tb_ptr := aq_slice_ptr(&d.top_bg_cache)
+
+    if d.drag_win >= 0 {
+        wid := d.drag_win
+        if d.drag_cache_wid != wid {
+            aq_copy_rows_ptr(dg_ptr, wp_ptr, 0, aq_h())
+            d.render_desktop_volumes(dg_ptr, fstack, atl, -100, -100)
+            for oi in 0:d.win_order.len {
+                bg_id := d.win_order[oi]
+                if bg_id != wid && d.wins[bg_id].vis == 1 {
+                    d.render_one_win(dg_ptr, bg_id, fstack, atl, mfstack, matl, false, -100, -100, false, 0)
+                }
+            }
+            d.drag_cache_wid = wid
+            d.prev_drag_y0 = 0
+            d.prev_drag_y1 = aq_h()
+        }
+
+        w := d.wins[wid]
+        $cur_y0 := aq_clamp_i(w.y - 20, 0, aq_h())
+        $cur_y1 := aq_clamp_i(w.y + w.h + 30, 0, aq_h())
+        if d.snap_zone > 0 {
+            cur_y0 = 0
+            cur_y1 = aq_h()
+        }
+        $u_y0 := aq_clamp_i(aq_min_i(cur_y0, d.prev_drag_y0), 0, aq_h())
+        $u_y1 := aq_clamp_i(aq_max_i(cur_y1, d.prev_drag_y1), 0, aq_h())
+        if u_y0 <= AQ_MENUBAR_H + 4 {
+            u_y0 = 0
+        }
+        $dy_lo := d.dock_bar_y() - 20
+        $dy_hi := d.dock_bar_y() + d.dock_bar_h() + 20
+        if !d.dock_is_visible() {
+            dy_lo = AQ_MENUBAR_H + (aq_h() - AQ_MENUBAR_H - 96) / 2 - 4
+            dy_hi = dy_lo + 104
+        }
+        if u_y1 > dy_lo && u_y0 < dy_hi {
+            if dy_lo < u_y0 { u_y0 = dy_lo }
+            if dy_hi > u_y1 { u_y1 = dy_hi }
+        }
+        if u_y1 >= aq_h() - 62 {
+            u_y1 = aq_h()
+        }
+
+        aq_copy_rows_ptr(base, dg_ptr, u_y0, u_y1)
+
+        if d.snap_zone > 0 {
+            wl := d.work_left()
+            wb := d.work_bottom()
+            $sx := wl
+            sy := AQ_MENUBAR_H + 8
+            $sw := (aq_w() - wl - 22) / 2
+            sh := wb - AQ_MENUBAR_H - 12
+            if d.snap_zone == 2 {
+                sx = wl + sw + 10
+            } else if d.snap_zone == 3 {
+                sx = wl
+                sw = aq_w() - wl - 12
+            }
+            aq_fill_rrect(base, f64(sx), f64(sy), f64(sw), f64(sh), 16.0, d.accent_rgb(), 62)
+            aq_stroke_rrect(base, f64(sx), f64(sy), f64(sw), f64(sh), 16.0, 2.0, d.accent_bright(), 215)
+        }
+
+        d.render_one_win(base, wid, fstack, atl, mfstack, matl, true, mx, my, true, 0)
+        if u_y0 <= AQ_MENUBAR_H + 2 {
+            d.render_menubar_strip(base, fstack, atl, mx, my, false)
+        }
+        if u_y1 > dy_lo && u_y0 < dy_hi {
+            d.render_dock_bar(base, fstack, atl, mx, my)
+        }
+        if u_y1 >= aq_h() - 62 {
+            d.render_workspace_bar(base, fstack, atl, mx, my)
+        }
+        if d.brightness < 0.96 {
+            dim_a := aq_clamp_i(int((0.96 - d.brightness) * 190.0), 0, 155)
+            if dim_a > 0 {
+                aq_fill_rrect(base, 0.0, f64(u_y0), f64(aq_w()), f64(u_y1 - u_y0), 0.0, 0x000000, dim_a)
+            }
+        }
+
+        d.prev_drag_y0 = cur_y0
+        d.prev_drag_y1 = cur_y1
+        d.scene_valid = false
+        d.menubar_cache_sig = -999999
+        d.menu_cache_sig = -999999
+        d.present_y0 = u_y0
+        d.present_y1 = u_y1
+        <<
+    }
+    if d.desk_drag_active {
+        if d.drag_cache_wid != -2 {
+            aq_copy_rows_ptr(dg_ptr, wp_ptr, 0, aq_h())
+            d.drag_cache_wid = -2
+            d.prev_drag_y0 = 0
+            d.prev_drag_y1 = aq_h()
+        }
+        $vx0 := 0
+        $vy0 := 0
+        $vx1 := aq_w()
+        $vy1 := aq_h()
+        d.desk_icons_bounds($&vx0, $&vy0, $&vx1, $&vy1)
+        $uy0 := aq_clamp_i(aq_min_i(vy0 - 8, d.prev_drag_y0), 0, aq_h())
+        $uy1 := aq_clamp_i(aq_max_i(vy1 + 8, d.prev_drag_y1), 0, aq_h())
+        if uy0 <= AQ_MENUBAR_H + 4 { uy0 = 0 }
+        if uy1 >= aq_h() - 62 { uy1 = aq_h() }
+
+        aq_copy_rows_ptr(base, dg_ptr, uy0, uy1)
+        d.render_desktop_volumes(base, fstack, atl, mx, my)
+        top_wd := d.top_win()
+        for oi in 0:d.win_order.len {
+            wid_d := d.win_order[oi]
+            if d.wins[wid_d].vis == 1 {
+                w_d := d.wins[wid_d]
+                if w_d.y + w_d.h + 24 >= uy0 && w_d.y - 16 <= uy1 {
+                    d.render_one_win(base, wid_d, fstack, atl, mfstack, matl, wid_d == top_wd, mx, my, true, 0)
+                }
+            }
+        }
+        if uy0 <= AQ_MENUBAR_H + 2 {
+            d.render_menubar_strip(base, fstack, atl, mx, my, false)
+        }
+        $dy_lo2 := d.dock_bar_y() - 20
+        $dy_hi2 := d.dock_bar_y() + d.dock_bar_h() + 20
+        if !d.dock_is_visible() {
+            dy_lo2 = AQ_MENUBAR_H + (aq_h() - AQ_MENUBAR_H - 96) / 2 - 4
+            dy_hi2 = dy_lo2 + 104
+        }
+        if uy1 > dy_lo2 && uy0 < dy_hi2 {
+            d.render_dock_bar(base, fstack, atl, mx, my)
+        }
+        if uy1 >= aq_h() - 62 {
+            d.render_workspace_bar(base, fstack, atl, mx, my)
+        }
+        d.prev_drag_y0 = vy0 - 8
+        d.prev_drag_y1 = vy1 + 8
+        d.scene_valid = false
+        d.present_y0 = uy0
+        d.present_y1 = uy1
+        <<
+    }
+    d.drag_cache_wid = -1
+
+    // Fast path 1: Cached dropdown menu item-to-item hover (`< 0.6 ms`)
+    if d.scene_valid && d.menu_open >= 0 && d.win_dirty_mask == 0 && !d.vol_dirty && !d.resize_dirty &&
+       !d.ql_open && !d.cc_open && !d.ctx_open && !d.spotlight_open && d.hud_ttl == 0 && d.brightness >= 0.96 {
+        skey := d.dropdown_sig_key()
+        if skey > 0 && d.menu_cache_sig == skey && d.dirty_y0 >= AQ_MENUBAR_H {
+            items := d.menu_items(d.menu_open)
+            dh := aq_menu_dropdown_height(&items)
+            d.render_menubar_dropdown(base, fstack, atl, mx, my)
+            ov := d.current_overlay_band()
+            d.prev_ov_y0 = ov.y0
+            d.prev_ov_y1 = ov.y1
+            d.dirty_y0 = aq_h()
+            d.dirty_y1 = 0
+            d.present_y0 = AQ_MENUBAR_H
+            d.present_y1 = aq_clamp_i(AQ_MENUBAR_H + dh + 28, 0, aq_h())
+            <<
+        }
+    }
+
+    // Fast path 2: Live window resize using cached `top_bg_cache` (`< 3.5 ms`)
+    if d.scene_valid && d.resize_dirty && d.resize_win >= 0 {
+        rwid := d.resize_win
+        if rwid == d.top_win() && d.top_bg_wid == rwid && d.top_bg_cache.len == aq_w() * aq_h() {
+            rw_cur := d.wins[rwid]
+            cur_ry0 := aq_clamp_i(rw_cur.y - 22, 0, aq_h())
+            cur_ry1 := aq_clamp_i(rw_cur.y + rw_cur.h + 32, 0, aq_h())
+            uy0 := aq_clamp_i(aq_min_i(cur_ry0, d.prev_rsz_y0), 0, aq_h())
+            uy1 := aq_clamp_i(aq_max_i(cur_ry1, d.prev_rsz_y1), 0, aq_h())
+            aq_copy_rows_ptr(sc_ptr, tb_ptr, uy0, uy1)
+            d.render_one_win(sc_ptr, rwid, fstack, atl, mfstack, matl, true, mx, my, true, 0)
+            d.win_glass_valid[rwid] = false
+            d.prev_rsz_y0 = cur_ry0
+            d.prev_rsz_y1 = cur_ry1
+            if uy0 < d.dirty_y0 { d.dirty_y0 = uy0 }
+            if uy1 > d.dirty_y1 { d.dirty_y1 = uy1 }
+            d.resize_dirty = false
+            d.win_dirty_mask = 0
+            d.menubar_cache_sig = -999999
+        } else {
+            d.scene_valid = false
+        }
+    }
+
+    // Fast path 3: Localized window hover / Finder row / Terminal key / Desktop icon hover (`< 1.2 ms`)
+    if d.scene_valid && (d.win_dirty_mask != 0 || d.vol_dirty) {
+        $can_fast := true
+        $vx0 := 0
+        $vy0 := 0
+        $vx1 := 0
+        $vy1 := 0
+        if d.vol_dirty {
+            d.desk_icons_bounds($&vx0, $&vy0, $&vx1, $&vy1)
+            if !d.is_rect_unoccluded(vx0, vy0, vx1, vy1) {
+                can_fast = false
+            }
+        }
+        if can_fast && d.win_dirty_mask != 0 {
+            for wi in 0:AQ_NUM_WINS {
+                if (d.win_dirty_mask & (1 << wi)) != 0 {
+                    if !d.win_glass_valid[wi] || !d.is_win_unoccluded(wi) {
+                        can_fast = false
+                    }
+                }
+            }
+        }
+        if can_fast {
+            if d.vol_dirty {
+                if vx1 > vx0 && vy1 > vy0 {
+                    aq_copy_subrect_ptr(sc_ptr, wp_ptr, vx0, vy0, vx1 - vx0, vy1 - vy0)
+                }
+                d.render_desktop_volumes(sc_ptr, fstack, atl, mx, my)
+                d.vol_dirty = false
+            }
+            if d.win_dirty_mask != 0 {
+                top_w := d.top_win()
+                for wi in 0:AQ_NUM_WINS {
+                    if (d.win_dirty_mask & (1 << wi)) != 0 && d.wins[wi].vis == 1 {
+                        act := wi == top_w && !d.ql_open && !d.spotlight_open
+                        d.render_one_win(sc_ptr, wi, fstack, atl, mfstack, matl, act, mx, my, false, 2)
+                    }
+                }
+                d.win_dirty_mask = 0
+            }
+            if d.dirty_y0 <= AQ_MENUBAR_H {
+                d.menubar_cache_sig = -999999
+            }
+            d.menu_cache_sig = -999999
+        } else {
+            keep_y0 := d.dirty_y0
+            keep_y1 := d.dirty_y1
+            aq_copy_rows_ptr(sc_ptr, wp_ptr, 0, aq_h())
+            d.render_desktop_volumes(sc_ptr, fstack, atl, mx, my)
+            top_w := d.top_win()
+            d.top_bg_wid = -1
+            for oi in 0:d.win_order.len {
+                wid := d.win_order[oi]
+                if d.wins[wid].vis == 1 {
+                    if wid == top_w && d.resize_win >= 0 {
+                        tb_ptr = d.ensure_top_bg_cache()
+                        aq_copy_rows_ptr(tb_ptr, sc_ptr, 0, aq_h())
+                        d.top_bg_wid = top_w
+                    }
+                    act := wid == top_w && !d.ql_open && !d.spotlight_open
+                    d.render_one_win(sc_ptr, wid, fstack, atl, mfstack, matl, act, mx, my, false, 1)
+                }
+            }
+            d.vol_dirty = false
+            d.win_dirty_mask = 0
+            d.menubar_cache_sig = -999999
+            d.menu_cache_sig = -999999
+            d.dirty_y0 = keep_y0
+            d.dirty_y1 = keep_y1
+        }
+    }
+
+    $full_rebuild := !d.scene_valid
+    if full_rebuild {
+        for wi in 0:AQ_NUM_WINS { d.win_glass_valid[wi] = false }
+        aq_copy_rows_ptr(sc_ptr, wp_ptr, 0, aq_h())
+        d.render_desktop_volumes(sc_ptr, fstack, atl, mx, my)
+        top_w := d.top_win()
+        d.top_bg_wid = -1
+        fast_rsz := d.resize_win >= 0
+        cmode := aq_sel_i(fast_rsz, 0, 1)
+        for oi in 0:d.win_order.len {
+            wid := d.win_order[oi]
+            if d.wins[wid].vis == 1 {
+                if wid == top_w && fast_rsz {
+                    tb_ptr = d.ensure_top_bg_cache()
+                    aq_copy_rows_ptr(tb_ptr, sc_ptr, 0, aq_h())
+                    d.top_bg_wid = top_w
+                }
+                act := wid == top_w && !d.ql_open && !d.spotlight_open
+                d.render_one_win(sc_ptr, wid, fstack, atl, mfstack, matl, act, mx, my, fast_rsz, cmode)
+            }
+        }
+        d.scene_valid = true
+        d.win_dirty_mask = 0
+        d.vol_dirty = false
+        d.resize_dirty = false
+        d.menubar_cache_sig = -999999
+        d.menu_cache_sig = -999999
+        d.dirty_y0 = 0
+        d.dirty_y1 = aq_h()
+    }
+
+    ov := d.current_overlay_band()
+    $py0 := d.dirty_y0
+    $py1 := d.dirty_y1
+    ov_changed := ov.y0 != d.prev_ov_y0 || ov.y1 != d.prev_ov_y1
+    if ov_changed {
+        if ov.y0 < py0 { py0 = ov.y0 }
+        if ov.y1 > py1 { py1 = ov.y1 }
+        if d.prev_ov_y0 < py0 { py0 = d.prev_ov_y0 }
+        if d.prev_ov_y1 > py1 { py1 = d.prev_ov_y1 }
+    } else if ov.y0 < ov.y1 && py0 < ov.y1 && py1 > ov.y0 {
+        if ov.y0 < py0 { py0 = ov.y0 }
+        if ov.y1 > py1 { py1 = ov.y1 }
+    }
+    if d.brightness < 0.96 && d.cc_drag_slider == 1 {
+        py0 = 0
+        py1 = aq_h()
+    }
+    py0 = aq_clamp_i(py0, 0, aq_h())
+    py1 = aq_clamp_i(py1, 0, aq_h())
+    if py0 >= py1 {
+        py0 = 0
+        py1 = aq_h()
+    }
+
+    $dk_y0 := d.dock_bar_y() - 22
+    $dk_y1 := d.dock_bar_y() + d.dock_bar_h() + 22
+    if !d.dock_is_visible() {
+        dk_y0 = AQ_MENUBAR_H + (aq_h() - AQ_MENUBAR_H - 96) / 2 - 4
+        dk_y1 = dk_y0 + 104
+    }
+    draw_dock := py1 > dk_y0 && py0 < dk_y1
+    if draw_dock {
+        if dk_y0 < py0 { py0 = aq_max_i(0, dk_y0) }
+        if dk_y1 > py1 { py1 = aq_min_i(aq_h(), dk_y1) }
+    }
+    if py0 < AQ_MENUBAR_H { py0 = 0 }
+    if py1 >= aq_h() - 62 { py1 = aq_h() }
+
+    aq_copy_rows_ptr(base, sc_ptr, py0, py1)
+
+    if d.marquee_active {
+        aq_draw_marquee_box(base, d.marquee_ox, d.marquee_oy, d.marquee_cx, d.marquee_cy)
+    }
+
+    if py0 < AQ_MENUBAR_H {
+        d.render_menubar_strip(base, fstack, atl, mx, my, true)
+    }
+    if my < AQ_MENUBAR_H && d.menu_open < 0 && !d.cc_open && !d.spotlight_open && !d.ctx_open && py1 > AQ_MENUBAR_H + 4 {
+        if mx >= aq_rx(844) && mx <= aq_rx(918) {
+            aq_draw_tooltip(base, fstack, atl, aq_rx(881), AQ_MENUBAR_H + 4, aq_tr(d.is_zh, "Active XUCORE / Guest ABI", "当前执行 ABI 架构"), 10, aq_w() - 10, d.dark_mode)
+        } else if mx >= aq_rx(924) && mx <= aq_rx(948) {
+            mb_net_tip := aq_sel_s(d.net_ready, d.net_drv + " en0 · " + d.net_ip + " (gw " + d.net_gw + ")", "en0 · No Link")
+            aq_draw_tooltip(base, fstack, atl, aq_rx(936), AQ_MENUBAR_H + 4, mb_net_tip, 10, aq_w() - 10, d.dark_mode)
+        } else if mx >= aq_rx(952) && mx <= aq_rx(1036) {
+            aq_draw_tooltip(base, fstack, atl, aq_rx(994), AQ_MENUBAR_H + 4, aq_tr(d.is_zh, "Physical Memory & Power", "物理内存与电源状态"), 10, aq_w() - 10, d.dark_mode)
+        } else if mx >= aq_rx(1040) && mx <= aq_rx(1068) {
+            aq_draw_tooltip(base, fstack, atl, aq_rx(1054), AQ_MENUBAR_H + 4, aq_tr(d.is_zh, "Spotlight Search (Cmd+Space)", "聚焦搜索 (Cmd+Space)"), 10, aq_w() - 10, d.dark_mode)
+        } else if mx >= aq_rx(1072) && mx <= aq_rx(1108) {
+            aq_draw_tooltip(base, fstack, atl, aq_rx(1090), AQ_MENUBAR_H + 4, aq_tr(d.is_zh, "Control Center", "控制中心"), 10, aq_w() - 10, d.dark_mode)
+        }
+    }
+    if draw_dock {
+        d.render_dock_bar(base, fstack, atl, mx, my)
+    }
+    if py1 >= aq_h() - 62 {
+        d.render_workspace_bar(base, fstack, atl, mx, my)
+    }
+    if d.settings_open && py0 < d.settings_y + 462 && py1 > d.settings_y - 24 {
+        d.render_settings_window(base, fstack, atl, mx, my)
+    }
+    if d.switcher_open {
+        d.render_window_switcher(base, fstack, atl, mx, my)
+    }
+
+    if d.ql_open && py0 < 640 && py1 > 140 {
+        d.render_quicklook(base, fstack, atl, mfstack, matl, mx, my)
+    }
+    if d.menu_open >= 0 && py0 < AQ_MENUBAR_H + 340 {
+        d.render_menubar_dropdown(base, fstack, atl, mx, my)
+    }
+    if d.cc_open && py0 < AQ_MENUBAR_H + 392 {
+        d.render_control_center(base, fstack, atl, mx, my)
+    }
+    if d.ctx_open {
+        d.render_context_menu(base, fstack, atl, mx, my)
+    }
+    if d.spotlight_open && py0 < 476 && py1 > 110 {
+        d.render_spotlight(base, fstack, atl, mx, my)
+    }
+
+    if d.hud_ttl > 0 && d.hud_msg.len > 0 && py0 < AQ_MENUBAR_H + 64 && py1 > AQ_MENUBAR_H {
+        hw_t := aq_text_width(fstack, atl, 12.6, &d.hud_msg) + 46.0
+        hx := f64(aq_w()) * 0.5 - hw_t * 0.5
+        hy := f64(AQ_MENUBAR_H + 10)
+        aq_drop_shadow(base, hx, hy + 4.0, hw_t, 30.0, 15.0, 10.0, 95)
+        aq_fill_rrect(base, hx, hy, hw_t, 30.0, 15.0, XU_DARK_SURFACE, 228)
+        aq_stroke_rrect(base, hx, hy, hw_t, 30.0, 15.0, 1.0, XU_BRAND_GLOW, 155)
+        aq_fill_circle(base, hx + 14.0, hy + 15.0, 4.2, XU_BRAND_GLOW, 255)
+        hm := d.hud_msg + ""
+        aq_text(base, fstack, atl, hx + 24.0, hy + 7.0, 12.6, 0xFFFFFF, 255, true, hm)
+    }
+
+    if d.drag_file_active && d.drag_file_path.len > 0 {
+        px := aq_clamp_i(d.drag_file_x + 14, 8, aq_w() - 220)
+        py := aq_clamp_i(d.drag_file_y - 14, AQ_MENUBAR_H + 4, aq_h() - 34)
+        if py + 30 >= py0 && py <= py1 {
+            lbl := "FILE  " + d.drag_file_path
+            pw := aq_clamp_i(int(aq_text_width(fstack, atl, 11.5, &lbl)) + 26, 96, 260)
+            aq_drop_shadow(base, f64(px), f64(py + 3), f64(pw), 26.0, 13.0, 10.0, 105)
+            aq_fill_rrect(base, f64(px), f64(py), f64(pw), 26.0, 13.0, aq_sel_i(d.dark_mode, 0x1E1B2E, 0xF8FAFC), 228)
+            aq_stroke_rrect(base, f64(px), f64(py), f64(pw), 26.0, 13.0, 1.2, XU_BRAND_GLOW, 215)
+            aq_fill_rrect(base, f64(px + 6), f64(py + 5), 34.0, 16.0, 6.0, XU_BRAND_500, 230)
+            ftag := "FILE"
+            aq_draw_text_clipped(base, fstack, atl, f64(px + 10), f64(py + 6), 9.5, 0xFFFFFF, 255, true, &ftag, px + 6, py + 4, px + 40, py + 22)
+            fp_lbl := d.drag_file_path + ""
+            aq_draw_text_clipped(base, fstack, atl, f64(px + 46), f64(py + 5), 11.5, aq_sel_i(d.dark_mode, 0xF8FAFC, 0x0F172A), 255, true, &fp_lbl, px + 44, py + 2, px + pw - 8, py + 24)
+        }
+    }
+
+    if d.brightness < 0.96 {
+        dim_a := aq_clamp_i(int((0.96 - d.brightness) * 190.0), 0, 155)
+        if dim_a > 0 {
+            aq_fill_rrect(base, 0.0, f64(py0), f64(aq_w()), f64(py1 - py0), 0.0, 0x000000, dim_a)
+        }
+    }
+
+    if d.auth_modal_mode != 0 {
+        d.render_auth_modal(base, fstack, atl, mx, my)
+    }
+    if d.auth_locked {
+        d.render_lock_screen(base, fstack, atl, mx, my)
+    }
+
+    d.prev_ov_y0 = ov.y0
+    d.prev_ov_y1 = ov.y1
+    d.dirty_y0 = aq_h()
+    d.dirty_y1 = 0
+    d.present_y0 = py0
+    d.present_y1 = py1
+}

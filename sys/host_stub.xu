@@ -1,0 +1,808 @@
+@xuos/sys
+$!xuos
+
+// Complete host-target stubs for `#xuos/sys` (mirrors `sys/xuos.xu` & `sys/ring.xu`).
+// `xu_target_os()` stays in `sys/host_{linux,macos,windows}.xu`.
+
+pub fn fb_zerocopy_map() u64 {
+    << u64(0)
+}
+
+pub fn fb_zerocopy_present(y0 int, y1 int) bool {
+    _ := y0
+    _ := y1
+    << false
+}
+
+pub fn fb_native_set_cursor(shape int) bool {
+    _ := shape
+    << false
+}
+
+pub fn input_native_poll(buf_ptr u64, max_len int) int {
+    _ := buf_ptr
+    _ := max_len
+    << -5
+}
+
+pub fn input_ctl_acquire() int {
+    << -5
+}
+
+pub fn input_ctl_release() int {
+    << -5
+}
+
+pub fn input_ctl_query(out_info $&XuInputInfo) int {
+    _ := out_info
+    << -5
+}
+
+pub fn input_ctl_inject(ev &XuInputEvent) int {
+    _ := ev
+    << -5
+}
+
+pub fn locale_native_get() string {
+    << "en-US"
+}
+
+pub fn locale_native_set(tag &string) bool {
+    _ := tag
+    << false
+}
+
+pub fn sys_native_power_ctrl(op int) bool {
+    _ := op
+    << false
+}
+
+pub fn sys_native_exec_subapp(cmdline &string) bool {
+    _ := cmdline
+    << false
+}
+
+pub fn sys_native_diag_run(diag_id int) bool {
+    _ := diag_id
+    << false
+}
+
+pub fn sys_native_vfs_sync() bool {
+    << false
+}
+
+pub fn xapp_native_list() string {
+    << ""
+}
+
+pub fn sys_native_telemetry(kind int) string {
+    _ := kind
+    << ""
+}
+
+pub fn bootstrap_chan_handle() int {
+    << -1
+}
+
+pub fn chan_wait_readable(ep_h int, timeout_ms u64) bool {
+    _ := ep_h
+    _ := timeout_ms
+    << false
+}
+
+pub fn bootstrap_native_recv(out_tag $&u64) string {
+    *out_tag = u64(0)
+    << ""
+}
+
+pub fn bootstrap_native_send(msg &string) bool {
+    _ := msg
+    << false
+}
+
+pub fn net_native_tcp_close() bool {
+    << false
+}
+
+pub fn net_native_tcp_read(max_len int, out $&string) int {
+    _ := max_len
+    *out = ""
+    << -5
+}
+
+pub fn net_native_tcp_write(data &string) int {
+    _ := data
+    << -5
+}
+
+pub fn net_native_tcp_handle() int {
+    << -5
+}
+
+pub fn sys_profile_telemetry() string {
+    << ""
+}
+
+pub fn sys_clock_now() u64 {
+    << u64(0)
+}
+
+pub fn vnode_open(path &string, oflags u64, req_rights u64) int {
+    _ := path
+    _ := oflags
+    _ := req_rights
+    << -1
+}
+
+pub fn vnode_stat(vh int, out_size $&u64, out_mode $&u32, out_ino $&u64) bool {
+    _ := vh
+    *out_size = u64(0)
+    *out_mode = u32(0)
+    *out_ino = u64(0)
+    << false
+}
+
+pub fn vnode_read(vh int, off u64, max_len int) string {
+    _ := vh
+    _ := off
+    _ := max_len
+    << ""
+}
+
+pub fn vnode_write_try(vh int, off u64, data &string) int {
+    _ := vh
+    _ := off
+    _ := data
+    << -1
+}
+
+pub fn vnode_read_bytes(vh int, off u64, dst_ptr u64, max_len int) int {
+    _ := vh
+    _ := off
+    _ := dst_ptr
+    _ := max_len
+    << -1
+}
+
+pub fn vnode_write_bytes(vh int, off u64, src_ptr u64, total_len int) int {
+    _ := vh
+    _ := off
+    _ := src_ptr
+    _ := total_len
+    << -1
+}
+
+pub fn vnode_unlink(path &string) int {
+    _ := path
+    << -1
+}
+
+pub fn handle_dup(h int, rights_mask int) int {
+    _ := h
+    _ := rights_mask
+    << -1
+}
+
+pub fn handle_close(h int) int {
+    _ := h
+    << -1
+}
+
+pub fn chan_create(out_a $&int, out_b $&int) bool {
+    *out_a = 0
+    *out_b = 0
+    << false
+}
+
+pub fn chan_send(ep_h int, tag int, msg &string, attach_h int) bool {
+    _ := ep_h
+    _ := tag
+    _ := msg
+    _ := attach_h
+    << false
+}
+
+pub fn chan_recv(ep_h int, out_tag $&int, out_cap_h $&int) string {
+    _ := ep_h
+    *out_tag = 0
+    *out_cap_h = 0
+    << ""
+}
+
+pub fn sleep_tick() {
+}
+
+pub fn proc_spawn(path &string, flags_and_caps u64, boot_chan_h int) int {
+    _ := path
+    _ := flags_and_caps
+    _ := boot_chan_h
+    << -11
+}
+
+pub fn proc_wait(proc_h int, out_exit $&i64, timeout_ticks u64) int {
+    _ := proc_h
+    *out_exit = i64(0)
+    _ := timeout_ticks
+    << -11
+}
+
+pub fn proc_kill(proc_h int, exit_code i64) int {
+    _ := proc_h
+    _ := exit_code
+    << -11
+}
+
+pub fn proc_info(proc_h int, out_info $&ProcStatusInfo) int {
+    _ := proc_h
+    _ := out_info
+    << -11
+}
+
+pub fn waitset_create() int {
+    << -11
+}
+
+pub fn waitset_bind(ws_h int, obj_h int, interest u32, key u64) int {
+    _ := ws_h
+    _ := obj_h
+    _ := interest
+    _ := key
+    << -11
+}
+
+pub fn waitset_wait(ws_h int, out_ev $&WaitEvent, timeout_ticks u64) int {
+    _ := ws_h
+    _ := out_ev
+    _ := timeout_ticks
+    << -11
+}
+
+pub fn chan_recv_try(ep_h int, out_tag $&int, out_cap_h $&int, out_msg $&string) int {
+    _ := ep_h
+    *out_tag = 0
+    *out_cap_h = 0
+    *out_msg = ""
+    << -11
+}
+
+pub fn chan_send_bytes(ep_h int, tag int, src_ptr u64, len int) bool {
+    _ := ep_h
+    _ := tag
+    _ := src_ptr
+    _ := len
+    << false
+}
+
+pub fn chan_send_bytes_cap(ep_h int, tag int, src_ptr u64, len int, attach_h int) bool {
+    _ := ep_h
+    _ := tag
+    _ := src_ptr
+    _ := len
+    _ := attach_h
+    << false
+}
+
+pub fn vmo_create(pages int) int {
+    _ := pages
+    << -1
+}
+
+pub fn vmo_map_range(vmo_h int, start_page int, page_count int, rights u64) u64 {
+    _ := vmo_h
+    _ := start_page
+    _ := page_count
+    _ := rights
+    << u64(0)
+}
+
+pub fn vmar_free(va u64, bytes u64) bool {
+    _ := va
+    _ := bytes
+    << false
+}
+
+pub fn chan_recv_bytes(ep_h int, out_tag $&int, out_cap_h $&int, dst_ptr u64, cap int, out_len $&int) int {
+    _ := ep_h
+    *out_tag = 0
+    *out_cap_h = 0
+    _ := dst_ptr
+    _ := cap
+    *out_len = 0
+    << -1
+}
+
+pub fn svc_register(name &string, profile_mask u32, req_caps u32) int {
+    _ := name
+    _ := profile_mask
+    _ := req_caps
+    << -11
+}
+
+pub fn svc_connect(name &string, tag u32) int {
+    _ := name
+    _ := tag
+    << -11
+}
+
+pub fn svc_unregister(name &string) int {
+    _ := name
+    << -11
+}
+
+pub fn svc_query(name &string, out_info $&XuSvcInfo) int {
+    _ := name
+    _ := out_info
+    << -11
+}
+
+pub fn fence_create(init_seq u64) int {
+    _ := init_seq
+    << -11
+}
+
+pub fn fence_signal(fence_h int, seq u64, err_code i32) int {
+    _ := fence_h
+    _ := seq
+    _ := err_code
+    << -11
+}
+
+pub fn fence_query(fence_h int, out_info $&XuFenceInfo) int {
+    _ := fence_h
+    _ := out_info
+    << -11
+}
+
+pub fn disp_ctl_acquire() int {
+    << -5
+}
+
+pub fn disp_ctl_release() int {
+    << -5
+}
+
+pub fn disp_ctl_query(out_info $&XuDisplayInfo) int {
+    _ := out_info
+    << -5
+}
+
+pub fn disp_query_screen_size(out_w $&int, out_h $&int) bool {
+    *out_w = 0
+    *out_h = 0
+    << false
+}
+
+pub fn crash_count() i64 {
+    << i64(0)
+}
+
+pub fn crash_read_latest(out_rec $&XuCrashRecord) int {
+    _ := out_rec
+    << -5
+}
+
+pub fn crash_read_by_pid(pid u32, out_rec $&XuCrashRecord) int {
+    _ := pid
+    _ := out_rec
+    << -5
+}
+
+pub fn crash_clear() int {
+    << -5
+}
+
+pub fn net_ctl_acquire() int {
+    << -11
+}
+
+pub fn net_ctl_release() int {
+    << -11
+}
+
+pub fn net_ctl_query(out_info $&XuNetInfo) int {
+    _ := out_info
+    << -11
+}
+
+pub fn net_ctl_tx_frame(frame_ptr u64, frame_len int) int {
+    _ := frame_ptr
+    _ := frame_len
+    << -11
+}
+
+pub fn net_ctl_rx_frame(buf_ptr u64, cap int) int {
+    _ := buf_ptr
+    _ := cap
+    << -11
+}
+
+pub fn aud_ctl_acquire() int {
+    << -5
+}
+
+pub fn aud_ctl_release() int {
+    << -5
+}
+
+pub fn aud_ctl_query(out_info $&XuAudioInfo) int {
+    _ := out_info
+    << -5
+}
+
+pub fn aud_ctl_write_pcm(buf_ptr u64, byte_len int) int {
+    _ := buf_ptr
+    _ := byte_len
+    << -5
+}
+
+pub fn aud_ctl_hw_ctl(cmd int, arg int) int {
+    _ := cmd
+    _ := arg
+    << -5
+}
+
+pub fn audio_native_write_raw_try(buf_ptr u64, byte_len int) int {
+    _ := buf_ptr
+    _ := byte_len
+    << -5
+}
+
+pub fn audio_native_ctl_try(cmd int, arg int) int {
+    _ := cmd
+    _ := arg
+    << -5
+}
+
+pub fn install_ctl_query_env(out $&XuInstallEnvInfo) int {
+    _ := out
+    << -5
+}
+
+pub fn install_ctl_list_disks(out_buf *raw XuInstallDiskRec, max_cnt int) int {
+    _ := out_buf
+    _ := max_cnt
+    << -5
+}
+
+pub fn install_ctl_list_parts(disk_idx int, out_buf *raw XuInstallPartRec, max_cnt int) int {
+    _ := disk_idx
+    _ := out_buf
+    _ := max_cnt
+    << -5
+}
+
+pub fn install_ctl_partition(disk_idx int, esp_mib u64, root_mib u64) int {
+    _ := disk_idx
+    _ := esp_mib
+    _ := root_mib
+    << -5
+}
+
+pub fn install_ctl_mkfs(disk_idx int, part_num int, fs_kind int) int {
+    _ := disk_idx
+    _ := part_num
+    _ := fs_kind
+    << -5
+}
+
+pub fn install_ctl_run_full(disk_idx int, boot_mode int, esp_mib u64) int {
+    _ := disk_idx
+    _ := boot_mode
+    _ := esp_mib
+    << -5
+}
+
+pub fn install_ctl_status(out $&XuInstallStatus) int {
+    _ := out
+    << -5
+}
+
+pub fn exec_guard_status(out $&XuExecGuardStatus) int {
+    _ := out
+    << -5
+}
+
+pub fn exec_guard_list(out_buf *raw XuExecGuardEntryInfo, max_cnt int) int {
+    _ := out_buf
+    _ := max_cnt
+    << -5
+}
+
+pub fn exec_guard_approve(path &string) int {
+    _ := path
+    << -5
+}
+
+pub fn exec_guard_deny(path &string) int {
+    _ := path
+    << -5
+}
+
+pub fn exec_guard_revoke(path &string) int {
+    _ := path
+    << -5
+}
+
+pub fn exec_guard_approve_caps(path &string, grant_caps u32) int {
+    _ := path
+    _ := grant_caps
+    << -5
+}
+
+pub fn perm_self_info(out $&XuPermSelfInfo) int {
+    _ := out
+    << -5
+}
+
+pub fn perm_drop_self_caps(drop_mask u32) u32 {
+    _ := drop_mask
+    << u32(0)
+}
+
+pub fn perm_status(out $&XuPermStatus) int {
+    _ := out
+    << -5
+}
+
+pub fn perm_list(out_buf *raw XuPermEntryInfo, max_cnt int) int {
+    _ := out_buf
+    _ := max_cnt
+    << -5
+}
+
+pub fn perm_grant_cap(subj &string, caps u32) int {
+    _ := subj
+    _ := caps
+    << -5
+}
+
+pub fn perm_revoke_cap(subj &string, caps u32) int {
+    _ := subj
+    _ := caps
+    << -5
+}
+
+pub fn perm_reset_app(subj &string) int {
+    _ := subj
+    << -5
+}
+
+pub fn auth_status(out $&XuAuthStatus) int {
+    _ := out
+    << -5
+}
+
+pub fn auth_list_users(out_buf *raw XuAuthUserInfo, max_cnt int) int {
+    _ := out_buf
+    _ := max_cnt
+    << -5
+}
+
+pub fn auth_login(user &string, pass &string) int {
+    _ := user
+    _ := pass
+    << -5
+}
+
+pub fn auth_lock() int {
+    << -5
+}
+
+pub fn auth_unlock(user &string, pass &string) int {
+    _ := user
+    _ := pass
+    << -5
+}
+
+pub fn auth_passwd(target &string, old_pass &string, new_pass &string) int {
+    _ := target
+    _ := old_pass
+    _ := new_pass
+    << -5
+}
+
+pub fn auth_useradd(user &string, role u8, pass &string) int {
+    _ := user
+    _ := role
+    _ := pass
+    << -5
+}
+
+pub fn auth_userdel(user &string) int {
+    _ := user
+    << -5
+}
+
+pub fn auth_set_role(user &string, role u8) int {
+    _ := user
+    _ := role
+    << -5
+}
+
+pub fn auth_elevate(admin_user &string, admin_pass &string) int {
+    _ := admin_user
+    _ := admin_pass
+    << -5
+}
+
+pub fn auth_verify(user &string, pass &string) int {
+    _ := user
+    _ := pass
+    << -5
+}
+
+pub fn chan_last_cred(out $&XuSenderCred) int {
+    _ := out
+    << -5
+}
+
+pub fn proc_set_quota(proc_h int, max_handles u32, max_children u32, max_vmo_pages u32) int {
+    _ := proc_h
+    _ := max_handles
+    _ := max_children
+    _ := max_vmo_pages
+    << -5
+}
+
+pub fn audit_status(out $&XuAuditStatus) int {
+    _ := out
+    << -5
+}
+
+pub fn audit_read(out_buf *raw XuAuditEntry, max_cnt int) int {
+    _ := out_buf
+    _ := max_cnt
+    << -5
+}
+
+pub fn ring_enter_syscalls_total() u64 {
+    << u64(0)
+}
+
+pub fn ring_completed_cqes_total() u64 {
+    << u64(0)
+}
+
+pub fn ring_submit_batch(sqes &[]AppSqe, out_cqes $&[]AppCqe) int {
+    _ := sqes
+    _ := out_cqes
+    << -11
+}
+
+pub fn ring_sqe_vfs_read(path_off int, path_len int, file_off u64, dst_addr u64, max_len u32, flags u8, user_data u64) AppSqe {
+    _ := path_off
+    _ := path_len
+    _ := file_off
+    _ := dst_addr
+    _ := max_len
+    _ := flags
+    _ := user_data
+    << AppSqe{opcode: u8(0), flags: u8(0), pad0: u16(0), handle: i32(0), arg0: u64(0), addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(0)}
+}
+
+pub fn ring_sqe_vfs_write(path_off int, path_len int, file_off u64, src_addr u64, write_len u32, flags u8, user_data u64) AppSqe {
+    _ := path_off
+    _ := path_len
+    _ := file_off
+    _ := src_addr
+    _ := write_len
+    _ := flags
+    _ := user_data
+    << AppSqe{opcode: u8(0), flags: u8(0), pad0: u16(0), handle: i32(0), arg0: u64(0), addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(0)}
+}
+
+pub fn ring_sqe_vfs_fsync(path_off int, path_len int, user_data u64) AppSqe {
+    _ := path_off
+    _ := path_len
+    _ := user_data
+    << AppSqe{opcode: u8(0), flags: u8(0), pad0: u16(0), handle: i32(0), arg0: u64(0), addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(0)}
+}
+
+pub fn ring_sqe_waitset_poll(ws_h int, max_ev int, out_addr u64, flags u8, user_data u64) AppSqe {
+    _ := ws_h
+    _ := max_ev
+    _ := out_addr
+    _ := flags
+    _ := user_data
+    << AppSqe{opcode: u8(0), flags: u8(0), pad0: u16(0), handle: i32(0), arg0: u64(0), addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(0)}
+}
+
+pub fn ring_vfs_fsync(path &string) bool {
+    _ := path
+    << false
+}
+
+pub fn ring_waitset_poll_key(ws_h int, max_ev int, out_key $&u64) int {
+    _ := ws_h
+    _ := max_ev
+    *out_key = u64(0)
+    << -11
+}
+
+pub fn ring_fb_map() u64 {
+    << u64(0)
+}
+
+pub fn ring_fb_present(y0 int, y1 int) bool {
+    _ := y0
+    _ := y1
+    << false
+}
+
+pub fn ring_input_poll(buf_ptr u64, max_bytes int) int {
+    _ := buf_ptr
+    _ := max_bytes
+    << -5
+}
+
+pub fn vfs_native_read_vmo(path &string) string {
+    _ := path
+    << ""
+}
+
+pub fn ring_tcp_open(host_port &string, out_ip $&u32) int {
+    _ := host_port
+    *out_ip = u32(0)
+    << -11
+}
+
+pub fn ring_tcp_close() bool {
+    << false
+}
+
+pub fn ring_tcp_read(max_len int, out_data $&string) int {
+    _ := max_len
+    *out_data = ""
+    << -11
+}
+
+pub fn ring_tcp_write(data &string) int {
+    _ := data
+    << -11
+}
+
+pub fn ring_tcp_handle() int {
+    << -11
+}
+
+pub fn xapp_native_spawn(bundle &string) int {
+    _ := bundle
+    << -5
+}
+
+pub fn xapp_native_spawn_cap(bundle &string) int {
+    _ := bundle
+    << -5
+}
+
+pub fn xapp_native_spawn_msg(bundle &string, msg &string) int {
+    _ := bundle
+    _ := msg
+    << -5
+}
+
+pub fn xapp_native_last_reply() string {
+    << ""
+}
+
+pub fn sys_native_kworker_spawn() bool {
+    << false
+}
+
+pub fn audio_native_is_ready() bool {
+    << false
+}
+
+pub fn audio_native_write_pcm16(samples &[]i16, offset int, count int) int {
+    _ := samples
+    _ := offset
+    _ := count
+    << -5
+}
+
+pub fn audio_native_ctl(cmd int, arg int) int {
+    _ := cmd
+    _ := arg
+    << -5
+}
+

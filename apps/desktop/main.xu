@@ -991,6 +991,897 @@ fn build_extra_tabs(s $&widgets.Screen, fs_lines &[]string, motd_txt &string,
     << true
 }
 
+struct DesktopOverviewRefs {
+    ov_left int
+    ov_title int
+    lbl_ticks int
+    lbl_mem int
+    prog_mem int
+    lbl_heap int
+    prog_heap int
+    lbl_status int
+    btn_spawn int
+    btn_persist int
+    ov_right int
+    ch_lbl int
+    chart_id int
+    ov_bot int
+    lbl_arch1 int
+    lbl_arch2 int
+    lbl_arch3 int
+    lbl_arch4 int
+    lbl_arch5 int
+    lbl_arch6 int
+    ov_right2 int
+    lbl_snap_hdr int
+    lbl_motd int
+    lbl_files_cnt int
+    lbl_bins int
+    lbl_tip1 int
+    lbl_tip2 int
+}
+
+fn desktop_build_overview_tab(
+    s $&widgets.Screen,
+    tmr_hdr &string,
+    motd_txt &string,
+    fs_len int,
+    out $&DesktopOverviewRefs
+) bool {
+    // === Tab 0: System Overview (`y = 140..786`) ===
+    ov_left := s.card() >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(ov_left, 14.0, 140.0, 618.0, 330.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    ov_title := s.label("Kernel Subsystems (Live /proc/stat)", 15.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(ov_title, 30.0, 154.0, 586.0, 26.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_ticks := s.label(tmr_hdr + "0   Tasks: 0   Demand #PF: 0", 13.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_ticks, 30.0, 190.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_mem := s.label("Physical RAM Free:", 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_mem, 30.0, 224.0, 586.0, 22.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    prog_mem := s.progress(0.85) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(prog_mem, 30.0, 250.0, 586.0, 16.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_heap := s.label("Kernel Heap Used:", 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_heap, 30.0, 280.0, 586.0, 22.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    prog_heap := s.progress(0.10) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(prog_heap, 30.0, 306.0, 586.0, 16.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    st_init_lbl := aq_sel_s(aq_is_arm64(), "Ready — XuOS v0.65.0 Cyber-Oracle AArch64 EL0 .xex/.xapp active.", "Ready — XuOS v0.65.0 Cyber-Oracle Dual-ABI ELF64 & Mach-O active.")
+    lbl_status := s.label(st_init_lbl, 13.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_status, 30.0, 342.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    btn_spawn := s.button("Spawn Kernel Worker") >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(btn_spawn, 30.0, 396.0, 280.0, 42.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    btn_persist := s.button("Save /tmp/ui_note.txt") >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(btn_persist, 336.0, 396.0, 280.0, 42.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    ov_right := s.card() >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(ov_right, 648.0, 140.0, 618.0, 330.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    ch_lbl := s.label("Live Memory & Tick Chart (#ui/chart)", 15.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(ch_lbl, 664.0, 154.0, 586.0, 26.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    chart_id := s.chart() >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(chart_id, 664.0, 186.0, 586.0, 268.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    ov_bot := s.card() >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(ov_bot, 14.0, 484.0, 618.0, 302.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+        lbl_arch1 := s.label("Dual-ABI Runtime & Zero-Copy XUUI Pipeline", 15.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_arch1, 30.0, 500.0, 586.0, 28.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_arch2 := s.label("Pipeline: Screen.export_xdf() -> Dirty XDF1 -> pwrite(/dev/fb0)", 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_arch2, 30.0, 538.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_arch3 := s.label(aq_sel_s(aq_is_arm64(), "Guests: Signed AArch64 .xex & Least-Privilege .xapp Bundles", "Guests: Unmodified Linux ELF64 + macOS x86_64 Mach-O"), 13.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_arch3, 30.0, 574.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_arch4 := s.label("Brand VI: Official XU Oracle Totem + VI_MANUAL v2.6.0", 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_arch4, 30.0, 610.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_arch5 := s.label(aq_sel_s(aq_is_arm64(), "Isolation: Per-Process TTBR0_EL1, W^X+PXN/UXN & Demand Paging", "Isolation: Per-Process CR3, W^X+NX & #PF Demand Paging"), 13.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_arch5, 30.0, 646.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_arch6 := s.label(aq_sel_s(aq_is_arm64(), "Pointer: VirtIO-Input Tablet+Kbd + ARM Generic Timer 1000Hz", "Pointer: IRQ12 Zero-Latency Single Cursor + PIT 1000Hz"), 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_arch6, 30.0, 682.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    ov_right2 := s.card() >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(ov_right2, 648.0, 484.0, 618.0, 302.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_snap_hdr := s.label("Environment & XUOS Storage", 15.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_snap_hdr, 664.0, 500.0, 586.0, 28.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_motd := s.label("MOTD (/etc/motd): " + strings.trim_space(motd_txt), 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_motd, 664.0, 538.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+        lbl_files_cnt := s.label("Mounted Files: " + str(fs_len) + " inodes on VirtIO-Blk (16 MiB)", 13.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_files_cnt, 664.0, 574.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_bins := s.label("Binaries: /bin/desktop_linux + /bin/desktop_macos", 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_bins, 664.0, 610.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_tip1 := s.label("Tip: Use Top Menu Bar (XU / Tabs / Theme / Verify) or Buttons", 13.0, false) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_tip1, 664.0, 646.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+    lbl_tip2 := s.label("Tip: Press Esc or click <- XUOS Desktop to return to desktop", 13.0, true) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+    s.place(lbl_tip2, 664.0, 682.0, 586.0, 24.0) >>> (err) {
+        println("[UI-DESKTOP] widget err: " + err.msg())
+        << false
+    }
+
+
+    out.ov_left = ov_left
+    out.ov_title = ov_title
+    out.lbl_ticks = lbl_ticks
+    out.lbl_mem = lbl_mem
+    out.prog_mem = prog_mem
+    out.lbl_heap = lbl_heap
+    out.prog_heap = prog_heap
+    out.lbl_status = lbl_status
+    out.btn_spawn = btn_spawn
+    out.btn_persist = btn_persist
+    out.ov_right = ov_right
+    out.ch_lbl = ch_lbl
+    out.chart_id = chart_id
+    out.ov_bot = ov_bot
+    out.lbl_arch1 = lbl_arch1
+    out.lbl_arch2 = lbl_arch2
+    out.lbl_arch3 = lbl_arch3
+    out.lbl_arch4 = lbl_arch4
+    out.lbl_arch5 = lbl_arch5
+    out.lbl_arch6 = lbl_arch6
+    out.ov_right2 = ov_right2
+    out.lbl_snap_hdr = lbl_snap_hdr
+    out.lbl_motd = lbl_motd
+    out.lbl_files_cnt = lbl_files_cnt
+    out.lbl_bins = lbl_bins
+    out.lbl_tip1 = lbl_tip1
+    out.lbl_tip2 = lbl_tip2
+    << true
+}
+
+fn desktop_run_smoke(
+    s $&widgets.Screen,
+    raster $&xdf.SwRaster,
+    fstack &font.FontStack,
+    fatlas $&font.GlyphAtlas,
+    fb_files $&[]os.File,
+    xu_studio_logo &[]u32,
+    theme_sw int,
+    is_xuos bool,
+    is_macos bool,
+    abi_name &string,
+    xuui_free_mb int,
+    t_init int,
+    xuui_locale &string
+) int {
+    smoke_brand := aq_bake_xu_menu_brand(22)
+    xdf1 := s.export_xdf() >>> (err) {
+        println("[UI-DESKTOP] export_xdf err: " + err.msg())
+        << 6
+    }
+    raster.render_xdf(&xdf1, fstack, fatlas)
+    aq_blit_rgba_sprite(raster.pix_ptr(), xu_studio_logo, 34, 34, 22, 44)
+    render_xuui_menubar_strip(raster.pix_ptr(), &smoke_brand, fstack, fatlas, is_macos, true, -1, xuui_free_mb, t_init, xuui_locale, 660, 60)
+    raster.draw_cursor(660, 60)
+    present_rows_any(raster, fb_files, 0, aq_h())
+    h1 := raster.pixel_sample_hash()
+
+    ev_mv := make_ptr_ev(ui.EV_POINTER_MOVE, 660.0, 60.0, 0, 0, 0)
+    ev_dn := make_ptr_ev(ui.EV_POINTER_DOWN, 660.0, 60.0, ui.BUTTON_LEFT, 1, 1)
+    ev_up := make_ptr_ev(ui.EV_POINTER_UP, 660.0, 60.0, ui.BUTTON_LEFT, 0, 1)
+    _ := try_handle_input(s, &ev_mv)
+    _ := try_handle_input(s, &ev_dn)
+    acts := try_handle_input(s, &ev_up)
+    for a in acts {
+        if a.id == theme_sw && a.kind == widgets.ACTION_CHANGE {
+            lst := xu_stone_light_styles()
+            try_set_styles(s, &lst)
+        }
+    }
+    xdf2 := s.export_xdf() >>> (err) { << 7 }
+    raster.render_xdf(&xdf2, fstack, fatlas)
+    aq_blit_rgba_sprite(raster.pix_ptr(), xu_studio_logo, 34, 34, 22, 44)
+    render_xuui_menubar_strip(raster.pix_ptr(), &smoke_brand, fstack, fatlas, is_macos, false, -1, xuui_free_mb, t_init, xuui_locale, 660, 60)
+    raster.draw_cursor(660, 60)
+    present_rows_any(raster, fb_files, 0, aq_h())
+    h2 := raster.pixel_sample_hash()
+
+    if xdf1.len < 200 || h1 == 0 || h1 == h2 {
+        println("[UI-DESKTOP] smoke validation failed xdf1=" + str(xdf1.len) + " h1=" + str(h1) + " h2=" + str(h2))
+        << 8
+    }
+    $nspawn := "0"
+    $nloc := "0"
+    $npwr := "0"
+    $nxlist := "0"
+    $nnet := "0"
+    $ntel := "0"
+    if is_xuos {
+        child_bundle := "/apps/XuHosted.xapp"
+        forge_bundle := "/apps/XuForge.xapp"
+        forge_msg := "theme=light;path=/tmp/hello.xu"
+        prompt_bundle := "/apps/XuPrompt.xapp"
+        prompt_msg := "theme=light;cwd=/etc"
+        folio_bundle := "/apps/XuFolio.xapp"
+        folio_msg := "theme=light;sect=2"
+        atelier_bundle := "/apps/XuAtelier.xapp"
+        atelier_msg := "theme=light;tab=1"
+        hallmark_bundle := "/apps/XuHallmark.xapp"
+        hallmark_msg := "theme=light;wp=2"
+        if xapp_native_spawn(&child_bundle) == 0 && xapp_native_spawn_msg(&forge_bundle, &forge_msg) == 0 {
+            fg_reply := xapp_native_last_reply()
+            if strings.contains(&fg_reply, "path=/tmp/hello.xu") && strings.contains(&fg_reply, "theme=dark") &&
+               xapp_native_spawn_msg(&prompt_bundle, &prompt_msg) == 0 {
+                pm_reply := xapp_native_last_reply()
+                if strings.contains(&pm_reply, "cwd=/etc") && strings.contains(&pm_reply, "theme=dark") &&
+                   xapp_native_spawn_msg(&folio_bundle, &folio_msg) == 0 {
+                    fl_reply := xapp_native_last_reply()
+                    if strings.contains(&fl_reply, "sect=2") && strings.contains(&fl_reply, "theme=dark") &&
+                       xapp_native_spawn_msg(&atelier_bundle, &atelier_msg) == 0 {
+                        at_reply := xapp_native_last_reply()
+                        if strings.contains(&at_reply, "tab=1") && strings.contains(&at_reply, "theme=dark") &&
+                           xapp_native_spawn_msg(&hallmark_bundle, &hallmark_msg) == 0 {
+                            hm_reply := xapp_native_last_reply()
+                            if strings.contains(&hm_reply, "wp=2") && strings.contains(&hm_reply, "theme=dark") && strings.contains(&hm_reply, "locale=en-US") {
+                                nspawn = "1"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        xl := xapp_native_list()
+        has_br := strings.contains(&xl, "/apps/XuBrowser.xapp")
+        loc0 := locale_native_get()
+        zh := "zh-CN"
+        ja := "ja-JP"
+        en := "en-US"
+        fr := "fr-FR"
+        if loc0 == "en-US" && locale_native_set(&zh) {
+            loc1 := locale_native_get()
+            if loc1 == "zh-CN" && locale_native_set(&ja) {
+                loc2 := locale_native_get()
+                if loc2 == "ja-JP" && locale_native_set(&en) {
+                    loc3 := locale_native_get()
+                    br_zh := aq_xapp_display_name("/apps/XuBrowser.xapp", true, "")
+                    br_ja := aq_xapp_display_name_loc("/apps/XuBrowser.xapp", &ja, "")
+                    br_loc_ok := !has_br || (br_zh == "观澜" && br_ja == "Horizon")
+                    sc_zh := aq_xapp_display_name("/apps/XuScope.xapp", true, "")
+                    fg_zh := aq_xapp_display_name("/apps/XuForge.xapp", true, "")
+                    pm_zh := aq_xapp_display_name("/apps/XuPrompt.xapp", true, "")
+                    fl_zh := aq_xapp_display_name("/apps/XuFolio.xapp", true, "")
+                    at_zh := aq_xapp_display_name("/apps/XuAtelier.xapp", true, "")
+                    hm_zh := aq_xapp_display_name("/apps/XuHallmark.xapp", true, "")
+                    ja_menu := xuui_menu_items(4, is_macos, true, 0, &ja)
+                    if loc3 == "en-US" && br_loc_ok && sc_zh == "观象" && fg_zh == "天工" && pm_zh == "令台" && fl_zh == "归藏" && at_zh == "营造" && hm_zh == "器铭" &&
+                       i18n_tr(&zh, "xuui.mb.app") == "营造" &&
+                       i18n_tr(&zh, "xuui.mb.theme") == "主题" &&
+                       i18n_tr(&ja, "xuui.mb.theme") == "テーマ" &&
+                       i18n_tr(&fr, "xuui.mb.theme") == "Theme" &&
+                       i18n_tr(&zh, "finder.quick_look") == "览微" &&
+                       i18n_tr(&ja, "finder.favorites") == "よく使う項目" &&
+                       i18n_tr(&zh, "act.title") == "观象" &&
+                       i18n_tr(&ja, "act.title") == "Scope" &&
+                       i18n_tr(&ja, "cc.theme_sub") == "Helm · XU テーマ" &&
+                       i18n_tr(&fr, "finder.favorites") == "Favorites" &&
+                       ja_menu.len == 7 {
+                        nloc = "1"
+                    }
+                }
+            }
+        }
+        hello_p := "/bin/hello.elf"
+        if sys_native_exec_subapp(&hello_p) && fb_zerocopy_present(0, 1) && sys_native_power_ctrl(0) {
+            npwr = "1"
+        }
+        br_list_ok := !has_br || (strings.contains(&xl, "/apps/XuBrowser.xapp") && strings.contains(&xl, "观澜") && strings.contains(&xl, "Horizon"))
+        if strings.contains(&xl, "/apps/XuDesktop.xapp") &&
+           br_list_ok &&
+           strings.contains(&xl, "/apps/XuScope.xapp") &&
+           strings.contains(&xl, "/apps/XuForge.xapp") &&
+           strings.contains(&xl, "/apps/XuPrompt.xapp") &&
+           strings.contains(&xl, "/apps/XuFolio.xapp") &&
+           strings.contains(&xl, "/apps/XuAtelier.xapp") &&
+           strings.contains(&xl, "/apps/XuHallmark.xapp") &&
+           strings.contains(&xl, "/apps/XuHosted.xapp") &&
+           strings.contains(&xl, "/apps/XuNative.xapp") &&
+           strings.contains(&xl, "观象") &&
+           strings.contains(&xl, "天工") &&
+           strings.contains(&xl, "令台") &&
+           strings.contains(&xl, "归藏") &&
+           strings.contains(&xl, "营造") &&
+           strings.contains(&xl, "器铭") &&
+           strings.contains(&xl, "轩窗") &&
+           strings.contains(&xl, "ja-JP") {
+            nxlist = "1"
+        }
+        $tcp_probe := ""
+        tcp_w_probe := "GET /"
+        r_rc := net_native_tcp_read(16, $&tcp_probe)
+        w_rc := net_native_tcp_write(&tcp_w_probe)
+        h_rc := net_native_tcp_handle()
+        c_ok := net_native_tcp_close()
+        legacy_tcp_retired := try_read_raw("/dev/tcp", "__RETIRED__") == "__RETIRED__"
+        raw_allowed := c_ok && r_rc == 0 && w_rc != -4 && w_rc < 0 && h_rc >= 0
+        master_gated := !c_ok && r_rc == -4 && w_rc == -4 && h_rc == -4
+        if (raw_allowed || master_gated) && legacy_tcp_retired {
+            nnet = "1"
+        }
+        t_stat := sys_native_telemetry(0)
+        t_files := sys_native_telemetry(1)
+        t_mode := sys_native_telemetry(6)
+        legacy_cmd_retired := try_read_raw("/dev/cmd", "__RETIRED__") == "__RETIRED__"
+        legacy_proc_retired := try_read_raw("/proc/stat", "__RETIRED__") == "__RETIRED__"
+        if strings.contains(&t_stat, "abi=xuos") &&
+           parse_stat_field(&t_stat, "max_inodes") >= 1024 &&
+           parse_stat_field(&t_stat, "free_sectors") > 0 &&
+           parse_stat_field(&t_stat, "data_sectors") > 0 &&
+           strings.contains(&t_files, "/apps/XuDesktop.xapp") &&
+           strings.contains(&t_mode, "smoke") &&
+           legacy_cmd_retired && legacy_proc_retired {
+            ntel = "1"
+        }
+    }
+    $inp_buf := [32]u8{}
+    $ninp := "0"
+    unsafe {
+        if input_native_poll((($&inp_buf[0]) as *raw u8) as u64, 32) >= 0 {
+            if !is_xuos || try_read("/dev/input", "__RETIRED__") == "__RETIRED__" {
+                ninp = "1"
+            }
+        }
+    }
+    $zcfb := "0"
+    if raster.fb_va != u64(0) {
+        if !is_xuos || try_read("/dev/fb0", "__RETIRED__") == "__RETIRED__" {
+            zcfb = "1"
+        }
+    }
+    if is_xuos {
+        ins := compositor.desktop_insets()
+        wa := compositor.compute_work_area(1280, 800, ins, 0)
+        $dt_d := compositor.damage_new()
+        compositor.damage_mark($&dt_d, wa, 1280, 800)
+        app_id_d := "org.xulang.lattice"
+        snap_d := compositor.snapshot_seal(u8(3), u8(2), &app_id_d, u16(0), i32(0), true)
+        $bad_snap_d := snap_d
+        bad_snap_d.crc32c = bad_snap_d.crc32c ^ u32(1)
+        snap_ok_d := compositor.snapshot_verify(&snap_d) && compositor.damage_pixels(&dt_d) == wa.w * wa.h
+        tamper_ok_d := !compositor.snapshot_verify(&bad_snap_d)
+        s_ok_s := compositor.flag_str(snap_ok_d, "OK", "FAIL")
+        t_ok_s := compositor.flag_str(tamper_ok_d, "OK", "FAIL")
+        println("[DESKTOP-COMP] work_area=" + str(wa.w) + "x" + str(wa.h) + " insets=" + str(ins.top) + "/" + str(ins.bottom) + " snap_crc=" + s_ok_s + " tamper_reject=" + t_ok_s + " OK")
+    }
+    println("[UI-DESKTOP] ABI=" + *abi_name + " xdf_bytes=" + str(xdf1.len) + " h1=" + str(h1) + " h2=" + str(h2) + " zcfb=" + zcfb + " ninp=" + ninp + " nspawn=" + nspawn + " nloc=" + nloc + " npwr=" + npwr + " nxlist=" + nxlist + " nnet=" + nnet + " ntel=" + ntel + " OK")
+    close_files_any(fb_files)
+    << 0
+}
+
+fn desktop_exec_xuui_menu(
+    s $&widgets.Screen,
+    aqua $&AqDesktop,
+    xuui_exec_mid int,
+    xuui_exec_idx int,
+    abi_badge_txt &string,
+    toast_id int,
+    lbl_status int,
+    lbl_fs_sel int,
+    lbl_out_1 int,
+    lbl_out_2 int,
+    lbl_out_3 int,
+    lbl_mach_stat int,
+    lbl_xnu_out int,
+    lbl_slider int,
+    sld_demo int,
+    stp_demo int,
+    prog_demo int,
+    tabs_id int,
+    theme_sw int,
+    title_lbl int,
+    shell_btn int,
+    power_btn int,
+    btn_spawn int,
+    btn_persist int,
+    t0_ids &[]int,
+    t1_ids &[]int,
+    t2_ids &[]int,
+    t3_ids &[]int,
+    in_widgets_mode $&bool,
+    aqua_dirty $&bool,
+    last_stat_ticks $&int,
+    cur_tab $&int,
+    xuui_dark $&bool,
+    xuui_locale $&string,
+    xuui_ov_dirty $&bool,
+    xuui_bar_dirty $&bool
+) {
+    // Execute selected `XUUI STUDIO` Top Dropdown Menu action
+    if xuui_exec_mid >= 0 {
+        if xuui_exec_mid == 0 {
+            if xuui_exec_idx == 0 {
+                try_show_toast(s, toast_id, "Atelier (XUUI Studio) v2.6 — Official XU Sub-Brand (#ui/widgets) on " + *abi_badge_txt, time.duration(3 * time.second()))
+            } else if xuui_exec_idx == 1 {
+                *in_widgets_mode = false
+                aqua.invalidate_scene()
+                *aqua_dirty = true
+            } else if xuui_exec_idx == 2 {
+                aqua.request_swap = true
+            } else if xuui_exec_idx == 3 {
+                aqua.request_exit = true
+            } else if xuui_exec_idx == 4 {
+                write_cmd("poweroff")
+            }
+        } else if xuui_exec_mid == 1 {
+            if xuui_exec_idx == 0 {
+                try_show_toast(s, toast_id, "XUUI running natively on " + *abi_badge_txt + "!", time.duration(3 * time.second()))
+            } else if xuui_exec_idx == 1 {
+                write_cmd("spawn")
+                try_set_text(s, lbl_status, "Spawned dyn_worker kernel task via Top Menu!")
+                *last_stat_ticks = -10000
+            } else if xuui_exec_idx == 2 {
+                write_cmd("persist")
+                try_set_text(s, lbl_status, "Persisted /tmp/ui_note.txt to XUFS!")
+            } else if xuui_exec_idx == 3 {
+                *in_widgets_mode = false
+                aqua.invalidate_scene()
+                *aqua_dirty = true
+            }
+        } else if xuui_exec_mid == 2 {
+            if xuui_exec_idx == 0 {
+                write_cmd("persist")
+                try_set_text(s, lbl_status, "Persisted /tmp/ui_note.txt to XUFS!")
+                try_set_text(s, lbl_fs_sel, "Saved /tmp/ui_note.txt -> reboot-safe XUFS")
+            } else if xuui_exec_idx == 1 {
+                *cur_tab = 1
+                try_set_selected(s, tabs_id, 1)
+                set_tab_visibility(s, 1, t0_ids, t1_ids, t2_ids, t3_ids)
+                write_cmd("run_linux")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if xuui_exec_idx == 2 {
+                *cur_tab = 1
+                try_set_selected(s, tabs_id, 1)
+                set_tab_visibility(s, 1, t0_ids, t1_ids, t2_ids, t3_ids)
+                write_cmd("run_macos")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if xuui_exec_idx == 3 {
+                *cur_tab = 2
+                try_set_selected(s, tabs_id, 2)
+                set_tab_visibility(s, 2, t0_ids, t1_ids, t2_ids, t3_ids)
+                write_cmd("run_xnu")
+                out_s := strings.trim_space(&try_read("/proc/app_out", "exit=-1"))
+                m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
+                try_set_text(s, lbl_mach_stat, m_now)
+                try_set_text(s, lbl_xnu_out, "Darwin XNU Ring 3 Result: " + out_s + " (CommPage+Mach OOL CoW+kqueue64 OK)")
+            } else if xuui_exec_idx == 4 {
+                *cur_tab = 1
+                try_set_selected(s, tabs_id, 1)
+                set_tab_visibility(s, 1, t0_ids, t1_ids, t2_ids, t3_ids)
+            }
+        } else if xuui_exec_mid == 3 {
+            if xuui_exec_idx >= 0 && xuui_exec_idx <= 3 {
+                *cur_tab = xuui_exec_idx
+                try_set_selected(s, tabs_id, *cur_tab)
+                set_tab_visibility(s, *cur_tab, t0_ids, t1_ids, t2_ids, t3_ids)
+                if *cur_tab == 0 {
+                    *last_stat_ticks = -10000
+                } else if *cur_tab == 2 {
+                    m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
+                    try_set_text(s, lbl_mach_stat, m_now)
+                }
+            }
+        } else if xuui_exec_mid == 4 {
+            if xuui_exec_idx == 0 {
+                *xuui_dark = true
+                try_set_toggle(s, theme_sw, true)
+                dst := xu_cyber_dark_styles()
+                try_set_styles(s, &dst)
+            } else if xuui_exec_idx == 1 {
+                *xuui_dark = false
+                try_set_toggle(s, theme_sw, false)
+                lst := xu_stone_light_styles()
+                try_set_styles(s, &lst)
+            } else if xuui_exec_idx == 2 || xuui_exec_idx == 3 || xuui_exec_idx == 4 {
+                $new_loc := "en-US"
+                if xuui_exec_idx == 3 { new_loc = "zh-CN" }
+                else if xuui_exec_idx == 4 { new_loc = "ja-JP" }
+                _ := locale_native_set(&new_loc)
+                *xuui_locale = new_loc + ""
+                aqua.locale_code = new_loc + ""
+                aqua.is_zh = new_loc == "zh-CN"
+                aqua.invalidate_scene()
+                try_set_locale(s, xuui_locale)
+                apply_xuui_locale_labels(s, xuui_locale, title_lbl, shell_btn, power_btn, btn_spawn, btn_persist, lbl_status)
+                *xuui_ov_dirty = true
+                *xuui_bar_dirty = true
+            } else if xuui_exec_idx == 5 {
+                *cur_tab = 3
+                try_set_selected(s, tabs_id, 3)
+                set_tab_visibility(s, 3, t0_ids, t1_ids, t2_ids, t3_ids)
+                try_set_num(s, sld_demo, 25.0)
+                try_set_num(s, stp_demo, 25.0)
+                try_set_num(s, prog_demo, 0.25)
+                try_set_text(s, lbl_slider, "Interactive Value: 25%")
+            } else if xuui_exec_idx == 6 {
+                *cur_tab = 3
+                try_set_selected(s, tabs_id, 3)
+                set_tab_visibility(s, 3, t0_ids, t1_ids, t2_ids, t3_ids)
+                try_set_num(s, sld_demo, 85.0)
+                try_set_num(s, stp_demo, 85.0)
+                try_set_num(s, prog_demo, 0.85)
+                try_set_text(s, lbl_slider, "Interactive Value: 85%")
+            }
+        } else if xuui_exec_mid == 5 {
+            if xuui_exec_idx == 0 {
+                *cur_tab = 2
+                try_set_selected(s, tabs_id, 2)
+                set_tab_visibility(s, 2, t0_ids, t1_ids, t2_ids, t3_ids)
+                write_cmd("run_xnu")
+                out_s := strings.trim_space(&try_read("/proc/app_out", "exit=-1"))
+                m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
+                try_set_text(s, lbl_mach_stat, m_now)
+                try_set_text(s, lbl_xnu_out, "Darwin XNU Ring 3 Result: " + out_s + " (CommPage+Mach OOL CoW+kqueue64 OK)")
+            } else if xuui_exec_idx == 1 {
+                *cur_tab = 1
+                try_set_selected(s, tabs_id, 1)
+                set_tab_visibility(s, 1, t0_ids, t1_ids, t2_ids, t3_ids)
+                write_cmd("run_linux")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if xuui_exec_idx == 2 {
+                *cur_tab = 1
+                try_set_selected(s, tabs_id, 1)
+                set_tab_visibility(s, 1, t0_ids, t1_ids, t2_ids, t3_ids)
+                write_cmd("run_macos")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if xuui_exec_idx == 3 {
+                *cur_tab = 2
+                try_set_selected(s, tabs_id, 2)
+                set_tab_visibility(s, 2, t0_ids, t1_ids, t2_ids, t3_ids)
+            }
+        } else if xuui_exec_mid == 6 {
+            if xuui_exec_idx == 0 {
+                *in_widgets_mode = false
+                aqua.invalidate_scene()
+                *aqua_dirty = true
+            } else if xuui_exec_idx == 1 {
+                aqua.request_swap = true
+            } else if xuui_exec_idx == 2 {
+                aqua.request_exit = true
+            }
+        }
+    }
+
+}
+
+fn desktop_handle_xuui_actions(
+    s $&widgets.Screen,
+    aqua $&AqDesktop,
+    pending_actions &[]widgets.Action,
+    is_macos bool,
+    abi_badge_txt &string,
+    tabs_id int,
+    theme_sw int,
+    swap_btn int,
+    shell_btn int,
+    power_btn int,
+    btn_spawn int,
+    btn_persist int,
+    btn_fs_note int,
+    fs_list int,
+    btn_fs_run int,
+    btn_run_lnx int,
+    btn_run_mac int,
+    btn_run_xnu int,
+    sld_demo int,
+    stp_demo int,
+    prog_demo int,
+    lbl_slider int,
+    lbl_status int,
+    lbl_fs_sel int,
+    lbl_out_1 int,
+    lbl_out_2 int,
+    lbl_out_3 int,
+    lbl_mach_stat int,
+    lbl_xnu_out int,
+    btn_toast int,
+    toast_id int,
+    fs_lines &[]string,
+    fs_paths &[]string,
+    t0_ids &[]int,
+    t1_ids &[]int,
+    t2_ids &[]int,
+    t3_ids &[]int,
+    in_widgets_mode $&bool,
+    aqua_dirty $&bool,
+    last_stat_ticks $&int,
+    cur_tab $&int,
+    xuui_dark $&bool,
+    xuui_ov_dirty $&bool,
+    xuui_bar_dirty $&bool,
+    sel_fs_idx $&int
+) int {
+    for a in pending_actions {
+        if a.id == tabs_id && a.kind == widgets.ACTION_CHANGE {
+            ntab := try_selected(s, tabs_id)
+            if ntab != *cur_tab {
+                *cur_tab = ntab
+                set_tab_visibility(s, *cur_tab, t0_ids, t1_ids, t2_ids, t3_ids)
+                if *cur_tab == 0 {
+                    *last_stat_ticks = -10000
+                } else if *cur_tab == 2 {
+                    m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
+                    try_set_text(s, lbl_mach_stat, m_now)
+                }
+            }
+        } else if a.id == theme_sw && a.kind == widgets.ACTION_CHANGE {
+            is_dark := try_toggle(s, theme_sw)
+            *xuui_dark = is_dark
+            *xuui_ov_dirty = true
+            *xuui_bar_dirty = true
+            if is_dark {
+                dst := xu_cyber_dark_styles()
+                try_set_styles(s, &dst)
+            } else {
+                lst := xu_stone_light_styles()
+                try_set_styles(s, &lst)
+            }
+        } else if a.id == swap_btn && a.kind == widgets.ACTION_ACTIVATE {
+            if is_macos { << 71 }
+            << 72
+        } else if a.id == shell_btn && a.kind == widgets.ACTION_ACTIVATE {
+            *in_widgets_mode = false
+            aqua.invalidate_scene()
+            *aqua_dirty = true
+        } else if a.id == power_btn && a.kind == widgets.ACTION_ACTIVATE {
+            write_cmd("poweroff")
+        } else if a.id == btn_spawn && a.kind == widgets.ACTION_ACTIVATE {
+            write_cmd("spawn")
+            try_set_text(s, lbl_status, "Spawned dyn_worker kernel task!")
+            *last_stat_ticks = -10000
+        } else if (a.id == btn_persist || a.id == btn_fs_note) && a.kind == widgets.ACTION_ACTIVATE {
+            write_cmd("persist")
+            try_set_text(s, lbl_status, "Persisted /tmp/ui_note.txt to XUFS!")
+            try_set_text(s, lbl_fs_sel, "Saved /tmp/ui_note.txt -> reboot-safe XUFS")
+        } else if a.id == fs_list && a.kind == widgets.ACTION_CHANGE {
+            sel := try_selected(s, fs_list)
+            if sel >= 0 && sel < fs_lines.len {
+                *sel_fs_idx = sel
+                try_set_text(s, lbl_fs_sel, "Inode: " + fs_lines[sel])
+            }
+        } else if a.id == btn_fs_run && a.kind == widgets.ACTION_ACTIVATE {
+            $sel_p := ""
+            if *sel_fs_idx >= 0 && *sel_fs_idx < fs_paths.len {
+                sel_p = fs_paths[*sel_fs_idx]
+            }
+            if sel_p == "/bin/desktop_linux" {
+                << 71
+            } else if sel_p == "/bin/desktop_macos" {
+                << 72
+            } else if sel_p == "/bin/linux_app" {
+                write_cmd("run_linux")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if sel_p == "/bin/macos_app" {
+                write_cmd("run_macos")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if sel_p == "/bin/hello.elf" {
+                write_cmd("run_hello")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if sel_p == "/bin/darwin_xnu.elf" {
+                write_cmd("run_xnu")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if sel_p == "/bin/fault.elf" {
+                write_cmd("run_fault")
+                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+            } else if sel_p == "/etc/motd" {
+                m := try_read("/etc/motd", "")
+                show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &m)
+            } else {
+                try_set_text(s, lbl_out_1, "Selected asset: " + sel_p)
+                try_set_text(s, lbl_out_2, "Not directly executable; pick /bin/*")
+                try_set_text(s, lbl_out_3, "")
+            }
+        } else if a.id == btn_run_lnx && a.kind == widgets.ACTION_ACTIVATE {
+            write_cmd("run_linux")
+            out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+            show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+        } else if a.id == btn_run_mac && a.kind == widgets.ACTION_ACTIVATE {
+            write_cmd("run_macos")
+            out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
+            show_app_output(s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
+        } else if a.id == btn_run_xnu && a.kind == widgets.ACTION_ACTIVATE {
+            write_cmd("run_xnu")
+            out_s := strings.trim_space(&try_read("/proc/app_out", "exit=-1"))
+            m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
+            try_set_text(s, lbl_mach_stat, m_now)
+            try_set_text(s, lbl_xnu_out, "Darwin XNU Ring 3 Result: " + out_s + " (CommPage+Mach OOL CoW+kqueue64 OK)")
+        } else if a.id == sld_demo && (a.kind == widgets.ACTION_CHANGE || a.kind == widgets.ACTION_COMMIT) {
+            v := try_number(s, sld_demo, 50.0)
+            try_set_num(s, stp_demo, v)
+            try_set_num(s, prog_demo, v / 100.0)
+            try_set_text(s, lbl_slider, "Interactive Value: " + str(int(v)) + "%")
+        } else if a.id == stp_demo && a.kind == widgets.ACTION_CHANGE {
+            v := try_number(s, stp_demo, 50.0)
+            try_set_num(s, sld_demo, v)
+            try_set_num(s, prog_demo, v / 100.0)
+            try_set_text(s, lbl_slider, "Interactive Value: " + str(int(v)) + "%")
+        } else if a.id == btn_toast && a.kind == widgets.ACTION_ACTIVATE {
+            try_show_toast(s, toast_id, "XUUI running natively on " + *abi_badge_txt + "!", time.duration(3 * time.second()))
+        }
+    }
+    << 0
+}
+
 fn main() int {
     is_xuos := xu_target_os() == 6
     is_macos := xu_target_os() == 0
@@ -1113,251 +2004,46 @@ fn main() int {
         << 4
     }
 
-    // === Tab 0: System Overview (`y = 140..786`) ===
-    ov_left := s.card() >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(ov_left, 14.0, 140.0, 618.0, 330.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    ov_title := s.label("Kernel Subsystems (Live /proc/stat)", 15.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(ov_title, 30.0, 154.0, 586.0, 26.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
     tmr_hdr := aq_sel_s(aq_is_arm64(), "Generic Timer 1000Hz Ticks: ", "PIT 1000Hz Ticks: ")
-    lbl_ticks := s.label(tmr_hdr + "0   Tasks: 0   Demand #PF: 0", 13.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_ticks, 30.0, 190.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_mem := s.label("Physical RAM Free:", 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_mem, 30.0, 224.0, 586.0, 22.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    prog_mem := s.progress(0.85) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(prog_mem, 30.0, 250.0, 586.0, 16.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_heap := s.label("Kernel Heap Used:", 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_heap, 30.0, 280.0, 586.0, 22.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    prog_heap := s.progress(0.10) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(prog_heap, 30.0, 306.0, 586.0, 16.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    st_init_lbl := aq_sel_s(aq_is_arm64(), "Ready — XuOS v0.65.0 Cyber-Oracle AArch64 EL0 .xex/.xapp active.", "Ready — XuOS v0.65.0 Cyber-Oracle Dual-ABI ELF64 & Mach-O active.")
-    lbl_status := s.label(st_init_lbl, 13.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_status, 30.0, 342.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    btn_spawn := s.button("Spawn Kernel Worker") >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(btn_spawn, 30.0, 396.0, 280.0, 42.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    btn_persist := s.button("Save /tmp/ui_note.txt") >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(btn_persist, 336.0, 396.0, 280.0, 42.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    ov_right := s.card() >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(ov_right, 648.0, 140.0, 618.0, 330.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    ch_lbl := s.label("Live Memory & Tick Chart (#ui/chart)", 15.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(ch_lbl, 664.0, 154.0, 586.0, 26.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    chart_id := s.chart() >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(chart_id, 664.0, 186.0, 586.0, 268.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    ov_bot := s.card() >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(ov_bot, 14.0, 484.0, 618.0, 302.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
     motd_txt := try_read("/etc/motd", "Welcome to Xu OS!")
-    lbl_arch1 := s.label("Dual-ABI Runtime & Zero-Copy XUUI Pipeline", 15.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_arch1, 30.0, 500.0, 586.0, 28.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_arch2 := s.label("Pipeline: Screen.export_xdf() -> Dirty XDF1 -> pwrite(/dev/fb0)", 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_arch2, 30.0, 538.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_arch3 := s.label(aq_sel_s(aq_is_arm64(), "Guests: Signed AArch64 .xex & Least-Privilege .xapp Bundles", "Guests: Unmodified Linux ELF64 + macOS x86_64 Mach-O"), 13.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_arch3, 30.0, 574.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_arch4 := s.label("Brand VI: Official XU Oracle Totem + VI_MANUAL v2.6.0", 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_arch4, 30.0, 610.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_arch5 := s.label(aq_sel_s(aq_is_arm64(), "Isolation: Per-Process TTBR0_EL1, W^X+PXN/UXN & Demand Paging", "Isolation: Per-Process CR3, W^X+NX & #PF Demand Paging"), 13.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_arch5, 30.0, 646.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_arch6 := s.label(aq_sel_s(aq_is_arm64(), "Pointer: VirtIO-Input Tablet+Kbd + ARM Generic Timer 1000Hz", "Pointer: IRQ12 Zero-Latency Single Cursor + PIT 1000Hz"), 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_arch6, 30.0, 682.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    ov_right2 := s.card() >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(ov_right2, 648.0, 484.0, 618.0, 302.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_snap_hdr := s.label("Environment & XUOS Storage", 15.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_snap_hdr, 664.0, 500.0, 586.0, 28.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_motd := s.label("MOTD (/etc/motd): " + strings.trim_space(&motd_txt), 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_motd, 664.0, 538.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
     $fs_lines := load_xufs_lines()
-    lbl_files_cnt := s.label("Mounted Files: " + str(fs_lines.len) + " inodes on VirtIO-Blk (16 MiB)", 13.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
+    $ovr := DesktopOverviewRefs{
+        ov_left: 0, ov_title: 0, lbl_ticks: 0, lbl_mem: 0, prog_mem: 0, lbl_heap: 0,
+        prog_heap: 0, lbl_status: 0, btn_spawn: 0, btn_persist: 0, ov_right: 0, ch_lbl: 0,
+        chart_id: 0, ov_bot: 0, lbl_arch1: 0, lbl_arch2: 0, lbl_arch3: 0, lbl_arch4: 0,
+        lbl_arch5: 0, lbl_arch6: 0, ov_right2: 0, lbl_snap_hdr: 0, lbl_motd: 0,
+        lbl_files_cnt: 0, lbl_bins: 0, lbl_tip1: 0, lbl_tip2: 0
+    }
+    if !desktop_build_overview_tab($&s, &tmr_hdr, &motd_txt, fs_lines.len, $&ovr) {
         << 4
     }
-    s.place(lbl_files_cnt, 664.0, 574.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_bins := s.label("Binaries: /bin/desktop_linux + /bin/desktop_macos", 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_bins, 664.0, 610.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_tip1 := s.label("Tip: Use Top Menu Bar (XU / Tabs / Theme / Verify) or Buttons", 13.0, false) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_tip1, 664.0, 646.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-
-    lbl_tip2 := s.label("Tip: Press Esc or click <- XUOS Desktop to return to desktop", 13.0, true) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
-    s.place(lbl_tip2, 664.0, 682.0, 586.0, 24.0) >>> (err) {
-        println("[UI-DESKTOP] widget err: " + err.msg())
-        << 4
-    }
+    ov_left := ovr.ov_left
+    ov_title := ovr.ov_title
+    lbl_ticks := ovr.lbl_ticks
+    lbl_mem := ovr.lbl_mem
+    prog_mem := ovr.prog_mem
+    lbl_heap := ovr.lbl_heap
+    prog_heap := ovr.prog_heap
+    lbl_status := ovr.lbl_status
+    btn_spawn := ovr.btn_spawn
+    btn_persist := ovr.btn_persist
+    ov_right := ovr.ov_right
+    ch_lbl := ovr.ch_lbl
+    chart_id := ovr.chart_id
+    ov_bot := ovr.ov_bot
+    lbl_arch1 := ovr.lbl_arch1
+    lbl_arch2 := ovr.lbl_arch2
+    lbl_arch3 := ovr.lbl_arch3
+    lbl_arch4 := ovr.lbl_arch4
+    lbl_arch5 := ovr.lbl_arch5
+    lbl_arch6 := ovr.lbl_arch6
+    ov_right2 := ovr.ov_right2
+    lbl_snap_hdr := ovr.lbl_snap_hdr
+    lbl_motd := ovr.lbl_motd
+    lbl_files_cnt := ovr.lbl_files_cnt
+    lbl_bins := ovr.lbl_bins
+    lbl_tip1 := ovr.lbl_tip1
+    lbl_tip2 := ovr.lbl_tip2
 
     fs_paths := load_xufs_paths()
     $t1_ids := []int{}
@@ -1433,207 +2119,10 @@ fn main() int {
     xu_studio_logo := aq_bake_xu_logo_sprite(34)
 
     if is_smoke {
-        smoke_brand := aq_bake_xu_menu_brand(22)
-        xdf1 := s.export_xdf() >>> (err) {
-            println("[UI-DESKTOP] export_xdf err: " + err.msg())
-            << 6
-        }
-        raster.render_xdf(&xdf1, &fstack, $&fatlas)
-        aq_blit_rgba_sprite(raster.pix_ptr(), &xu_studio_logo, 34, 34, 22, 44)
-        render_xuui_menubar_strip(raster.pix_ptr(), &smoke_brand, &fstack, $&fatlas, is_macos, true, -1, xuui_free_mb, t_init, &xuui_locale, 660, 60)
-        raster.draw_cursor(660, 60)
-        present_rows_any($&raster, &fb_files, 0, aq_h())
-        h1 := raster.pixel_sample_hash()
-
-        ev_mv := make_ptr_ev(ui.EV_POINTER_MOVE, 660.0, 60.0, 0, 0, 0)
-        ev_dn := make_ptr_ev(ui.EV_POINTER_DOWN, 660.0, 60.0, ui.BUTTON_LEFT, 1, 1)
-        ev_up := make_ptr_ev(ui.EV_POINTER_UP, 660.0, 60.0, ui.BUTTON_LEFT, 0, 1)
-        _ := try_handle_input($&s, &ev_mv)
-        _ := try_handle_input($&s, &ev_dn)
-        acts := try_handle_input($&s, &ev_up)
-        for a in acts {
-            if a.id == theme_sw && a.kind == widgets.ACTION_CHANGE {
-                lst := xu_stone_light_styles()
-                try_set_styles($&s, &lst)
-            }
-        }
-        xdf2 := s.export_xdf() >>> (err) { << 7 }
-        raster.render_xdf(&xdf2, &fstack, $&fatlas)
-        aq_blit_rgba_sprite(raster.pix_ptr(), &xu_studio_logo, 34, 34, 22, 44)
-        render_xuui_menubar_strip(raster.pix_ptr(), &smoke_brand, &fstack, $&fatlas, is_macos, false, -1, xuui_free_mb, t_init, &xuui_locale, 660, 60)
-        raster.draw_cursor(660, 60)
-        present_rows_any($&raster, &fb_files, 0, aq_h())
-        h2 := raster.pixel_sample_hash()
-
-        if xdf1.len < 200 || h1 == 0 || h1 == h2 {
-            println("[UI-DESKTOP] smoke validation failed xdf1=" + str(xdf1.len) + " h1=" + str(h1) + " h2=" + str(h2))
-            << 8
-        }
-        $nspawn := "0"
-        $nloc := "0"
-        $npwr := "0"
-        $nxlist := "0"
-        $nnet := "0"
-        $ntel := "0"
-        if is_xuos {
-            child_bundle := "/apps/XuHosted.xapp"
-            forge_bundle := "/apps/XuForge.xapp"
-            forge_msg := "theme=light;path=/tmp/hello.xu"
-            prompt_bundle := "/apps/XuPrompt.xapp"
-            prompt_msg := "theme=light;cwd=/etc"
-            folio_bundle := "/apps/XuFolio.xapp"
-            folio_msg := "theme=light;sect=2"
-            atelier_bundle := "/apps/XuAtelier.xapp"
-            atelier_msg := "theme=light;tab=1"
-            hallmark_bundle := "/apps/XuHallmark.xapp"
-            hallmark_msg := "theme=light;wp=2"
-            if xapp_native_spawn(&child_bundle) == 0 && xapp_native_spawn_msg(&forge_bundle, &forge_msg) == 0 {
-                fg_reply := xapp_native_last_reply()
-                if strings.contains(&fg_reply, "path=/tmp/hello.xu") && strings.contains(&fg_reply, "theme=dark") &&
-                   xapp_native_spawn_msg(&prompt_bundle, &prompt_msg) == 0 {
-                    pm_reply := xapp_native_last_reply()
-                    if strings.contains(&pm_reply, "cwd=/etc") && strings.contains(&pm_reply, "theme=dark") &&
-                       xapp_native_spawn_msg(&folio_bundle, &folio_msg) == 0 {
-                        fl_reply := xapp_native_last_reply()
-                        if strings.contains(&fl_reply, "sect=2") && strings.contains(&fl_reply, "theme=dark") &&
-                           xapp_native_spawn_msg(&atelier_bundle, &atelier_msg) == 0 {
-                            at_reply := xapp_native_last_reply()
-                            if strings.contains(&at_reply, "tab=1") && strings.contains(&at_reply, "theme=dark") &&
-                               xapp_native_spawn_msg(&hallmark_bundle, &hallmark_msg) == 0 {
-                                hm_reply := xapp_native_last_reply()
-                                if strings.contains(&hm_reply, "wp=2") && strings.contains(&hm_reply, "theme=dark") && strings.contains(&hm_reply, "locale=en-US") {
-                                    nspawn = "1"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            xl := xapp_native_list()
-            has_br := strings.contains(&xl, "/apps/XuBrowser.xapp")
-            loc0 := locale_native_get()
-            zh := "zh-CN"
-            ja := "ja-JP"
-            en := "en-US"
-            fr := "fr-FR"
-            if loc0 == "en-US" && locale_native_set(&zh) {
-                loc1 := locale_native_get()
-                if loc1 == "zh-CN" && locale_native_set(&ja) {
-                    loc2 := locale_native_get()
-                    if loc2 == "ja-JP" && locale_native_set(&en) {
-                        loc3 := locale_native_get()
-                        br_zh := aq_xapp_display_name("/apps/XuBrowser.xapp", true, "")
-                        br_ja := aq_xapp_display_name_loc("/apps/XuBrowser.xapp", &ja, "")
-                        br_loc_ok := !has_br || (br_zh == "观澜" && br_ja == "Horizon")
-                        sc_zh := aq_xapp_display_name("/apps/XuScope.xapp", true, "")
-                        fg_zh := aq_xapp_display_name("/apps/XuForge.xapp", true, "")
-                        pm_zh := aq_xapp_display_name("/apps/XuPrompt.xapp", true, "")
-                        fl_zh := aq_xapp_display_name("/apps/XuFolio.xapp", true, "")
-                        at_zh := aq_xapp_display_name("/apps/XuAtelier.xapp", true, "")
-                        hm_zh := aq_xapp_display_name("/apps/XuHallmark.xapp", true, "")
-                        ja_menu := xuui_menu_items(4, is_macos, true, 0, &ja)
-                        if loc3 == "en-US" && br_loc_ok && sc_zh == "观象" && fg_zh == "天工" && pm_zh == "令台" && fl_zh == "归藏" && at_zh == "营造" && hm_zh == "器铭" &&
-                           i18n_tr(&zh, "xuui.mb.app") == "营造" &&
-                           i18n_tr(&zh, "xuui.mb.theme") == "主题" &&
-                           i18n_tr(&ja, "xuui.mb.theme") == "テーマ" &&
-                           i18n_tr(&fr, "xuui.mb.theme") == "Theme" &&
-                           i18n_tr(&zh, "finder.quick_look") == "览微" &&
-                           i18n_tr(&ja, "finder.favorites") == "よく使う項目" &&
-                           i18n_tr(&zh, "act.title") == "观象" &&
-                           i18n_tr(&ja, "act.title") == "Scope" &&
-                           i18n_tr(&ja, "cc.theme_sub") == "Helm · XU テーマ" &&
-                           i18n_tr(&fr, "finder.favorites") == "Favorites" &&
-                           ja_menu.len == 7 {
-                            nloc = "1"
-                        }
-                    }
-                }
-            }
-            hello_p := "/bin/hello.elf"
-            if sys_native_exec_subapp(&hello_p) && fb_zerocopy_present(0, 1) && sys_native_power_ctrl(0) {
-                npwr = "1"
-            }
-            br_list_ok := !has_br || (strings.contains(&xl, "/apps/XuBrowser.xapp") && strings.contains(&xl, "观澜") && strings.contains(&xl, "Horizon"))
-            if strings.contains(&xl, "/apps/XuDesktop.xapp") &&
-               br_list_ok &&
-               strings.contains(&xl, "/apps/XuScope.xapp") &&
-               strings.contains(&xl, "/apps/XuForge.xapp") &&
-               strings.contains(&xl, "/apps/XuPrompt.xapp") &&
-               strings.contains(&xl, "/apps/XuFolio.xapp") &&
-               strings.contains(&xl, "/apps/XuAtelier.xapp") &&
-               strings.contains(&xl, "/apps/XuHallmark.xapp") &&
-               strings.contains(&xl, "/apps/XuHosted.xapp") &&
-               strings.contains(&xl, "/apps/XuNative.xapp") &&
-               strings.contains(&xl, "观象") &&
-               strings.contains(&xl, "天工") &&
-               strings.contains(&xl, "令台") &&
-               strings.contains(&xl, "归藏") &&
-               strings.contains(&xl, "营造") &&
-               strings.contains(&xl, "器铭") &&
-               strings.contains(&xl, "轩窗") &&
-               strings.contains(&xl, "ja-JP") {
-                nxlist = "1"
-            }
-            $tcp_probe := ""
-            tcp_w_probe := "GET /"
-            r_rc := net_native_tcp_read(16, $&tcp_probe)
-            w_rc := net_native_tcp_write(&tcp_w_probe)
-            h_rc := net_native_tcp_handle()
-            c_ok := net_native_tcp_close()
-            legacy_tcp_retired := try_read_raw("/dev/tcp", "__RETIRED__") == "__RETIRED__"
-            raw_allowed := c_ok && r_rc == 0 && w_rc != -4 && w_rc < 0 && h_rc >= 0
-            master_gated := !c_ok && r_rc == -4 && w_rc == -4 && h_rc == -4
-            if (raw_allowed || master_gated) && legacy_tcp_retired {
-                nnet = "1"
-            }
-            t_stat := sys_native_telemetry(0)
-            t_files := sys_native_telemetry(1)
-            t_mode := sys_native_telemetry(6)
-            legacy_cmd_retired := try_read_raw("/dev/cmd", "__RETIRED__") == "__RETIRED__"
-            legacy_proc_retired := try_read_raw("/proc/stat", "__RETIRED__") == "__RETIRED__"
-            if strings.contains(&t_stat, "abi=xuos") &&
-               parse_stat_field(&t_stat, "max_inodes") >= 1024 &&
-               parse_stat_field(&t_stat, "free_sectors") > 0 &&
-               parse_stat_field(&t_stat, "data_sectors") > 0 &&
-               strings.contains(&t_files, "/apps/XuDesktop.xapp") &&
-               strings.contains(&t_mode, "smoke") &&
-               legacy_cmd_retired && legacy_proc_retired {
-                ntel = "1"
-            }
-        }
-        $inp_buf := [32]u8{}
-        $ninp := "0"
-        unsafe {
-            if input_native_poll((($&inp_buf[0]) as *raw u8) as u64, 32) >= 0 {
-                if !is_xuos || try_read("/dev/input", "__RETIRED__") == "__RETIRED__" {
-                    ninp = "1"
-                }
-            }
-        }
-        $zcfb := "0"
-        if raster.fb_va != u64(0) {
-            if !is_xuos || try_read("/dev/fb0", "__RETIRED__") == "__RETIRED__" {
-                zcfb = "1"
-            }
-        }
-        if is_xuos {
-            ins := compositor.desktop_insets()
-            wa := compositor.compute_work_area(1280, 800, ins, 0)
-            $dt_d := compositor.damage_new()
-            compositor.damage_mark($&dt_d, wa, 1280, 800)
-            app_id_d := "org.xulang.lattice"
-            snap_d := compositor.snapshot_seal(u8(3), u8(2), &app_id_d, u16(0), i32(0), true)
-            $bad_snap_d := snap_d
-            bad_snap_d.crc32c = bad_snap_d.crc32c ^ u32(1)
-            snap_ok_d := compositor.snapshot_verify(&snap_d) && compositor.damage_pixels(&dt_d) == wa.w * wa.h
-            tamper_ok_d := !compositor.snapshot_verify(&bad_snap_d)
-            s_ok_s := compositor.flag_str(snap_ok_d, "OK", "FAIL")
-            t_ok_s := compositor.flag_str(tamper_ok_d, "OK", "FAIL")
-            println("[DESKTOP-COMP] work_area=" + str(wa.w) + "x" + str(wa.h) + " insets=" + str(ins.top) + "/" + str(ins.bottom) + " snap_crc=" + s_ok_s + " tamper_reject=" + t_ok_s + " OK")
-        }
-        println("[UI-DESKTOP] ABI=" + abi_name + " xdf_bytes=" + str(xdf1.len) + " h1=" + str(h1) + " h2=" + str(h2) + " zcfb=" + zcfb + " ninp=" + ninp + " nspawn=" + nspawn + " nloc=" + nloc + " npwr=" + npwr + " nxlist=" + nxlist + " nnet=" + nnet + " ntel=" + ntel + " OK")
-        close_files_any($&fb_files)
-        << 0
+        << desktop_run_smoke(
+            $&s, $&raster, &fstack, $&fatlas, $&fb_files, &xu_studio_logo,
+            theme_sw, is_xuos, is_macos, &abi_name, xuui_free_mb, t_init, &xuui_locale
+        )
     }
 
     $in_files := []os.File{}
@@ -1922,165 +2411,15 @@ fn main() int {
             }
         }
 
-        // Execute selected `XUUI STUDIO` Top Dropdown Menu action
-        if xuui_exec_mid >= 0 {
-            if xuui_exec_mid == 0 {
-                if xuui_exec_idx == 0 {
-                    try_show_toast($&s, toast_id, "Atelier (XUUI Studio) v2.6 — Official XU Sub-Brand (#ui/widgets) on " + abi_badge_txt, time.duration(3 * time.second()))
-                } else if xuui_exec_idx == 1 {
-                    in_widgets_mode = false
-                    aqua.invalidate_scene()
-                    aqua_dirty = true
-                } else if xuui_exec_idx == 2 {
-                    aqua.request_swap = true
-                } else if xuui_exec_idx == 3 {
-                    aqua.request_exit = true
-                } else if xuui_exec_idx == 4 {
-                    write_cmd("poweroff")
-                }
-            } else if xuui_exec_mid == 1 {
-                if xuui_exec_idx == 0 {
-                    try_show_toast($&s, toast_id, "XUUI running natively on " + abi_badge_txt + "!", time.duration(3 * time.second()))
-                } else if xuui_exec_idx == 1 {
-                    write_cmd("spawn")
-                    try_set_text($&s, lbl_status, "Spawned dyn_worker kernel task via Top Menu!")
-                    last_stat_ticks = -10000
-                } else if xuui_exec_idx == 2 {
-                    write_cmd("persist")
-                    try_set_text($&s, lbl_status, "Persisted /tmp/ui_note.txt to XUFS!")
-                } else if xuui_exec_idx == 3 {
-                    in_widgets_mode = false
-                    aqua.invalidate_scene()
-                    aqua_dirty = true
-                }
-            } else if xuui_exec_mid == 2 {
-                if xuui_exec_idx == 0 {
-                    write_cmd("persist")
-                    try_set_text($&s, lbl_status, "Persisted /tmp/ui_note.txt to XUFS!")
-                    try_set_text($&s, lbl_fs_sel, "Saved /tmp/ui_note.txt -> reboot-safe XUFS")
-                } else if xuui_exec_idx == 1 {
-                    cur_tab = 1
-                    try_set_selected($&s, tabs_id, 1)
-                    set_tab_visibility($&s, 1, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    write_cmd("run_linux")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if xuui_exec_idx == 2 {
-                    cur_tab = 1
-                    try_set_selected($&s, tabs_id, 1)
-                    set_tab_visibility($&s, 1, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    write_cmd("run_macos")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if xuui_exec_idx == 3 {
-                    cur_tab = 2
-                    try_set_selected($&s, tabs_id, 2)
-                    set_tab_visibility($&s, 2, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    write_cmd("run_xnu")
-                    out_s := strings.trim_space(&try_read("/proc/app_out", "exit=-1"))
-                    m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
-                    try_set_text($&s, lbl_mach_stat, m_now)
-                    try_set_text($&s, lbl_xnu_out, "Darwin XNU Ring 3 Result: " + out_s + " (CommPage+Mach OOL CoW+kqueue64 OK)")
-                } else if xuui_exec_idx == 4 {
-                    cur_tab = 1
-                    try_set_selected($&s, tabs_id, 1)
-                    set_tab_visibility($&s, 1, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                }
-            } else if xuui_exec_mid == 3 {
-                if xuui_exec_idx >= 0 && xuui_exec_idx <= 3 {
-                    cur_tab = xuui_exec_idx
-                    try_set_selected($&s, tabs_id, cur_tab)
-                    set_tab_visibility($&s, cur_tab, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    if cur_tab == 0 {
-                        last_stat_ticks = -10000
-                    } else if cur_tab == 2 {
-                        m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
-                        try_set_text($&s, lbl_mach_stat, m_now)
-                    }
-                }
-            } else if xuui_exec_mid == 4 {
-                if xuui_exec_idx == 0 {
-                    xuui_dark = true
-                    try_set_toggle($&s, theme_sw, true)
-                    dst := xu_cyber_dark_styles()
-                    try_set_styles($&s, &dst)
-                } else if xuui_exec_idx == 1 {
-                    xuui_dark = false
-                    try_set_toggle($&s, theme_sw, false)
-                    lst := xu_stone_light_styles()
-                    try_set_styles($&s, &lst)
-                } else if xuui_exec_idx == 2 || xuui_exec_idx == 3 || xuui_exec_idx == 4 {
-                    $new_loc := "en-US"
-                    if xuui_exec_idx == 3 { new_loc = "zh-CN" }
-                    else if xuui_exec_idx == 4 { new_loc = "ja-JP" }
-                    _ := locale_native_set(&new_loc)
-                    xuui_locale = new_loc + ""
-                    aqua.locale_code = new_loc + ""
-                    aqua.is_zh = new_loc == "zh-CN"
-                    aqua.invalidate_scene()
-                    try_set_locale($&s, &xuui_locale)
-                    apply_xuui_locale_labels($&s, &xuui_locale, title_lbl, shell_btn, power_btn, btn_spawn, btn_persist, lbl_status)
-                    xuui_ov_dirty = true
-                    xuui_bar_dirty = true
-                } else if xuui_exec_idx == 5 {
-                    cur_tab = 3
-                    try_set_selected($&s, tabs_id, 3)
-                    set_tab_visibility($&s, 3, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    try_set_num($&s, sld_demo, 25.0)
-                    try_set_num($&s, stp_demo, 25.0)
-                    try_set_num($&s, prog_demo, 0.25)
-                    try_set_text($&s, lbl_slider, "Interactive Value: 25%")
-                } else if xuui_exec_idx == 6 {
-                    cur_tab = 3
-                    try_set_selected($&s, tabs_id, 3)
-                    set_tab_visibility($&s, 3, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    try_set_num($&s, sld_demo, 85.0)
-                    try_set_num($&s, stp_demo, 85.0)
-                    try_set_num($&s, prog_demo, 0.85)
-                    try_set_text($&s, lbl_slider, "Interactive Value: 85%")
-                }
-            } else if xuui_exec_mid == 5 {
-                if xuui_exec_idx == 0 {
-                    cur_tab = 2
-                    try_set_selected($&s, tabs_id, 2)
-                    set_tab_visibility($&s, 2, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    write_cmd("run_xnu")
-                    out_s := strings.trim_space(&try_read("/proc/app_out", "exit=-1"))
-                    m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
-                    try_set_text($&s, lbl_mach_stat, m_now)
-                    try_set_text($&s, lbl_xnu_out, "Darwin XNU Ring 3 Result: " + out_s + " (CommPage+Mach OOL CoW+kqueue64 OK)")
-                } else if xuui_exec_idx == 1 {
-                    cur_tab = 1
-                    try_set_selected($&s, tabs_id, 1)
-                    set_tab_visibility($&s, 1, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    write_cmd("run_linux")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if xuui_exec_idx == 2 {
-                    cur_tab = 1
-                    try_set_selected($&s, tabs_id, 1)
-                    set_tab_visibility($&s, 1, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    write_cmd("run_macos")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if xuui_exec_idx == 3 {
-                    cur_tab = 2
-                    try_set_selected($&s, tabs_id, 2)
-                    set_tab_visibility($&s, 2, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                }
-            } else if xuui_exec_mid == 6 {
-                if xuui_exec_idx == 0 {
-                    in_widgets_mode = false
-                    aqua.invalidate_scene()
-                    aqua_dirty = true
-                } else if xuui_exec_idx == 1 {
-                    aqua.request_swap = true
-                } else if xuui_exec_idx == 2 {
-                    aqua.request_exit = true
-                }
-            }
-        }
-
+        desktop_exec_xuui_menu(
+            $&s, $&aqua, xuui_exec_mid, xuui_exec_idx, &abi_badge_txt,
+            toast_id, lbl_status, lbl_fs_sel, lbl_out_1, lbl_out_2, lbl_out_3,
+            lbl_mach_stat, lbl_xnu_out, lbl_slider, sld_demo, stp_demo, prog_demo,
+            tabs_id, theme_sw, title_lbl, shell_btn, power_btn, btn_spawn, btn_persist,
+            &t0_ids, &t1_ids, &t2_ids, &t3_ids,
+            $&in_widgets_mode, $&aqua_dirty, $&last_stat_ticks, $&cur_tab,
+            $&xuui_dark, $&xuui_locale, $&xuui_ov_dirty, $&xuui_bar_dirty
+        )
         if aqua.locale_changed {
             aqua.locale_changed = false
             xuui_locale = aqua.locale_code + ""
@@ -2167,124 +2506,20 @@ fn main() int {
         timed := s.take_actions()
         for a in timed { pending_actions.push(a) }
 
-        for a in pending_actions {
-            if a.id == tabs_id && a.kind == widgets.ACTION_CHANGE {
-                ntab := try_selected($&s, tabs_id)
-                if ntab != cur_tab {
-                    cur_tab = ntab
-                    set_tab_visibility($&s, cur_tab, &t0_ids, &t1_ids, &t2_ids, &t3_ids)
-                    if cur_tab == 0 {
-                        last_stat_ticks = -10000
-                    } else if cur_tab == 2 {
-                        m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
-                        try_set_text($&s, lbl_mach_stat, m_now)
-                    }
-                }
-            } else if a.id == theme_sw && a.kind == widgets.ACTION_CHANGE {
-                is_dark := try_toggle($&s, theme_sw)
-                xuui_dark = is_dark
-                xuui_ov_dirty = true
-                xuui_bar_dirty = true
-                if is_dark {
-                    dst := xu_cyber_dark_styles()
-                    try_set_styles($&s, &dst)
-                } else {
-                    lst := xu_stone_light_styles()
-                    try_set_styles($&s, &lst)
-                }
-            } else if a.id == swap_btn && a.kind == widgets.ACTION_ACTIVATE {
-                close_files_any($&in_files)
-                close_files_any($&fb_files)
-                if is_macos { << 71 }
-                << 72
-            } else if a.id == shell_btn && a.kind == widgets.ACTION_ACTIVATE {
-                in_widgets_mode = false
-                aqua.invalidate_scene()
-                aqua_dirty = true
-            } else if a.id == power_btn && a.kind == widgets.ACTION_ACTIVATE {
-                write_cmd("poweroff")
-            } else if a.id == btn_spawn && a.kind == widgets.ACTION_ACTIVATE {
-                write_cmd("spawn")
-                try_set_text($&s, lbl_status, "Spawned dyn_worker kernel task!")
-                last_stat_ticks = -10000
-            } else if (a.id == btn_persist || a.id == btn_fs_note) && a.kind == widgets.ACTION_ACTIVATE {
-                write_cmd("persist")
-                try_set_text($&s, lbl_status, "Persisted /tmp/ui_note.txt to XUFS!")
-                try_set_text($&s, lbl_fs_sel, "Saved /tmp/ui_note.txt -> reboot-safe XUFS")
-            } else if a.id == fs_list && a.kind == widgets.ACTION_CHANGE {
-                sel := try_selected($&s, fs_list)
-                if sel >= 0 && sel < fs_lines.len {
-                    sel_fs_idx = sel
-                    try_set_text($&s, lbl_fs_sel, "Inode: " + fs_lines[sel])
-                }
-            } else if a.id == btn_fs_run && a.kind == widgets.ACTION_ACTIVATE {
-                $sel_p := ""
-                if sel_fs_idx >= 0 && sel_fs_idx < fs_paths.len {
-                    sel_p = fs_paths[sel_fs_idx]
-                }
-                if sel_p == "/bin/desktop_linux" {
-                    close_files_any($&in_files)
-                    close_files_any($&fb_files)
-                    << 71
-                } else if sel_p == "/bin/desktop_macos" {
-                    close_files_any($&in_files)
-                    close_files_any($&fb_files)
-                    << 72
-                } else if sel_p == "/bin/linux_app" {
-                    write_cmd("run_linux")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if sel_p == "/bin/macos_app" {
-                    write_cmd("run_macos")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if sel_p == "/bin/hello.elf" {
-                    write_cmd("run_hello")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if sel_p == "/bin/darwin_xnu.elf" {
-                    write_cmd("run_xnu")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if sel_p == "/bin/fault.elf" {
-                    write_cmd("run_fault")
-                    out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-                } else if sel_p == "/etc/motd" {
-                    m := try_read("/etc/motd", "")
-                    show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &m)
-                } else {
-                    try_set_text($&s, lbl_out_1, "Selected asset: " + sel_p)
-                    try_set_text($&s, lbl_out_2, "Not directly executable; pick /bin/*")
-                    try_set_text($&s, lbl_out_3, "")
-                }
-            } else if a.id == btn_run_lnx && a.kind == widgets.ACTION_ACTIVATE {
-                write_cmd("run_linux")
-                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-            } else if a.id == btn_run_mac && a.kind == widgets.ACTION_ACTIVATE {
-                write_cmd("run_macos")
-                out_s := try_read("/proc/app_out", "exit=-1\n(no output)")
-                show_app_output($&s, lbl_out_1, lbl_out_2, lbl_out_3, &out_s)
-            } else if a.id == btn_run_xnu && a.kind == widgets.ACTION_ACTIVATE {
-                write_cmd("run_xnu")
-                out_s := strings.trim_space(&try_read("/proc/app_out", "exit=-1"))
-                m_now := strings.trim_space(&try_read("/proc/mach", "kernel=XNU-Hybrid-24.0.0"))
-                try_set_text($&s, lbl_mach_stat, m_now)
-                try_set_text($&s, lbl_xnu_out, "Darwin XNU Ring 3 Result: " + out_s + " (CommPage+Mach OOL CoW+kqueue64 OK)")
-            } else if a.id == sld_demo && (a.kind == widgets.ACTION_CHANGE || a.kind == widgets.ACTION_COMMIT) {
-                v := try_number($&s, sld_demo, 50.0)
-                try_set_num($&s, stp_demo, v)
-                try_set_num($&s, prog_demo, v / 100.0)
-                try_set_text($&s, lbl_slider, "Interactive Value: " + str(int(v)) + "%")
-            } else if a.id == stp_demo && a.kind == widgets.ACTION_CHANGE {
-                v := try_number($&s, stp_demo, 50.0)
-                try_set_num($&s, sld_demo, v)
-                try_set_num($&s, prog_demo, v / 100.0)
-                try_set_text($&s, lbl_slider, "Interactive Value: " + str(int(v)) + "%")
-            } else if a.id == btn_toast && a.kind == widgets.ACTION_ACTIVATE {
-                try_show_toast($&s, toast_id, "XUUI running natively on " + abi_badge_txt + "!", time.duration(3 * time.second()))
-            }
+        act_rc := desktop_handle_xuui_actions(
+            $&s, $&aqua, &pending_actions, is_macos, &abi_badge_txt,
+            tabs_id, theme_sw, swap_btn, shell_btn, power_btn, btn_spawn, btn_persist,
+            btn_fs_note, fs_list, btn_fs_run, btn_run_lnx, btn_run_mac, btn_run_xnu,
+            sld_demo, stp_demo, prog_demo, lbl_slider, lbl_status, lbl_fs_sel,
+            lbl_out_1, lbl_out_2, lbl_out_3, lbl_mach_stat, lbl_xnu_out, btn_toast, toast_id,
+            &fs_lines, &fs_paths, &t0_ids, &t1_ids, &t2_ids, &t3_ids,
+            $&in_widgets_mode, $&aqua_dirty, $&last_stat_ticks, $&cur_tab,
+            $&xuui_dark, $&xuui_ov_dirty, $&xuui_bar_dirty, $&sel_fs_idx
+        )
+        if act_rc != 0 {
+            close_files_any($&in_files)
+            close_files_any($&fb_files)
+            << act_rc
         }
 
         if !in_widgets_mode {

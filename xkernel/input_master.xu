@@ -81,27 +81,30 @@ pub fn input_master_configure(backend u32) {
     }
 }
 
+fn input_master_clear_ring_locked() {
+    unsafe {
+        g_im_head = 0
+        g_im_tail = 0
+        g_im_count = 0
+        g_im_info.ring_count = u32(0)
+    }
+}
+
 pub fn input_master_acquire(ht_id u32, pid u32) int {
     if ht_id == u32(0) {
         << KERR_INVALID_ARG
     }
     unsafe {
         _g := g_im_lock.acquire()
-        if g_im_info.owner_ht_id != u32(0) {
-            if g_im_info.owner_ht_id == ht_id {
-                << KERR_OK
-            }
-            << KERR_ALREADY_EXISTS
+        $fresh := false
+        rc := master_acquire_locked(($&g_im_info.owner_pid) as *raw u32, ($&g_im_info.owner_ht_id) as *raw u32, pid, ht_id, ($&fresh) as *raw bool)
+        if rc != KERR_OK { << rc }
+        if fresh {
+            g_im_info.poll_count = u64(0)
+            g_im_info.denied_count = u64(0)
+            g_im_info.injected_count = u64(0)
+            input_master_clear_ring_locked()
         }
-        g_im_info.owner_pid = pid
-        g_im_info.owner_ht_id = ht_id
-        g_im_info.poll_count = u64(0)
-        g_im_info.denied_count = u64(0)
-        g_im_info.injected_count = u64(0)
-        g_im_head = 0
-        g_im_tail = 0
-        g_im_count = 0
-        g_im_info.ring_count = u32(0)
     }
     << KERR_OK
 }
@@ -109,22 +112,12 @@ pub fn input_master_acquire(ht_id u32, pid u32) int {
 pub fn input_master_release(ht_id u32, pid u32) int {
     unsafe {
         _g := g_im_lock.acquire()
-        if g_im_info.owner_ht_id == u32(0) {
-            << KERR_ACCESS_DENIED
+        rc := master_release_locked(($&g_im_info.owner_pid) as *raw u32, ($&g_im_info.owner_ht_id) as *raw u32, pid, ht_id)
+        if rc == KERR_OK {
+            input_master_clear_ring_locked()
         }
-        ht_match := g_im_info.owner_ht_id == ht_id && ht_id != u32(0)
-        pid_match := pid != u32(0) && g_im_info.owner_pid == pid
-        if !ht_match && !pid_match {
-            << KERR_ACCESS_DENIED
-        }
-        g_im_info.owner_pid = u32(0)
-        g_im_info.owner_ht_id = u32(0)
-        g_im_head = 0
-        g_im_tail = 0
-        g_im_count = 0
-        g_im_info.ring_count = u32(0)
+        << rc
     }
-    << KERR_OK
 }
 
 pub fn input_master_release_by_ht(ht_id u32) {
@@ -133,13 +126,8 @@ pub fn input_master_release_by_ht(ht_id u32) {
     }
     unsafe {
         _g := g_im_lock.acquire()
-        if g_im_info.owner_ht_id == ht_id {
-            g_im_info.owner_pid = u32(0)
-            g_im_info.owner_ht_id = u32(0)
-            g_im_head = 0
-            g_im_tail = 0
-            g_im_count = 0
-            g_im_info.ring_count = u32(0)
+        if master_release_by_ht_locked(($&g_im_info.owner_pid) as *raw u32, ($&g_im_info.owner_ht_id) as *raw u32, ht_id) {
+            input_master_clear_ring_locked()
         }
     }
 }
@@ -150,13 +138,8 @@ pub fn input_master_release_by_pid(pid u32) {
     }
     unsafe {
         _g := g_im_lock.acquire()
-        if g_im_info.owner_pid == pid {
-            g_im_info.owner_pid = u32(0)
-            g_im_info.owner_ht_id = u32(0)
-            g_im_head = 0
-            g_im_tail = 0
-            g_im_count = 0
-            g_im_info.ring_count = u32(0)
+        if master_release_by_pid_locked(($&g_im_info.owner_pid) as *raw u32, ($&g_im_info.owner_ht_id) as *raw u32, pid) {
+            input_master_clear_ring_locked()
         }
     }
 }
@@ -164,10 +147,7 @@ pub fn input_master_release_by_pid(pid u32) {
 pub fn input_master_allows_ht(ht_id u32) bool {
     unsafe {
         _g := g_im_lock.acquire()
-        if g_im_info.owner_ht_id == u32(0) || g_im_info.owner_ht_id == ht_id {
-            << true
-        }
-        << false
+        << master_allows_ht_val(g_im_info.owner_ht_id, ht_id)
     }
 }
 

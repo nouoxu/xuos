@@ -904,47 +904,31 @@ fn netd_serve_loop() int {
     }
 
     svc_name := netstack.NETD_SVC_NAME
-    acc_h := netstack.rt_svc_register(&svc_name, sys.XAPP_SURF_ALL, sys.XAPP_CAP_NET)
-    if acc_h <= 0 {
+    $dh := sysd.daemon_empty()
+    drc := sysd.daemon_open(&svc_name, sys.XAPP_SURF_ALL, sys.XAPP_CAP_NET, u64(5), u64(5), $&dh)
+    if drc != 0 {
         _ := netstack.rt_net_ctl_release()
-        << 12
-    }
-    ws_h := sysd.rt_waitset_create()
-    if ws_h <= 0 {
-        _ := netstack.rt_svc_unregister(&svc_name)
-        _ := netstack.rt_handle_close(acc_h)
-        _ := netstack.rt_net_ctl_release()
-        << 13
-    }
-    _ := sysd.rt_waitset_bind(ws_h, acc_h, sys.SIG_READABLE, u64(1))
-    boot_h := sys.bootstrap_chan_handle()
-    if boot_h > 0 {
-        _ := sysd.rt_waitset_bind(ws_h, boot_h, sys.SIG_READABLE | sys.SIG_PEER_CLOSED, u64(0xB007))
+        << drc + 2
     }
 
     own_pid := ninfo.master_pid
     $running := true
     while running {
-        $bt := u64(0)
-        bcmd := sysd.rt_bootstrap_recv($&bt)
-        if bcmd == "STOP" { <- }
-
         $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
-        wrc := sysd.rt_waitset_wait(ws_h, $&ev, u64(5))
-        if wrc == sys.KERR_CANCELED { <- }
-        if wrc > 0 && ev.key == u64(0xB007) { -> }
-        if wrc == 0 && st.backend != sys.NET_BACKEND_NONE {
+        $wrc := 0
+        step := sysd.daemon_poll_step(&dh, $&ev, $&wrc)
+        if step == sysd.DAEMON_STEP_STOP { <- }
+        if step == sysd.DAEMON_STEP_CONTINUE { -> }
+        if step == sysd.DAEMON_STEP_IDLE && st.backend != sys.NET_BACKEND_NONE {
             unsafe {
                 ptx_bg := (($&g_netd_tx[0]) as *raw u8) as u64
                 prx_bg := (($&g_netd_rx[0]) as *raw u8) as u64
                 netd_poll_and_demux_rx($&st, ptx_bg, prx_bg, 16)
             }
         }
-        if wrc > 0 {
-            $ctag := 0
+        if step == sysd.DAEMON_STEP_EVENT {
             $cli_h := 0
-            $cid := ""
-            if sysd.rt_chan_recv_try(acc_h, $&ctag, $&cli_h, $&cid) == 0 && cli_h > 0 {
+            if sysd.daemon_accept_client(dh.acc_h, $&cli_h) {
                 $rx_buf := [128]u8{}
                 $tx_buf := [128]u8{}
                 $pay_tx := [96]u8{}
@@ -1207,9 +1191,7 @@ fn netd_serve_loop() int {
         }
     }
 
-    _ := netstack.rt_svc_unregister(&svc_name)
-    _ := netstack.rt_handle_close(acc_h)
-    _ := netstack.rt_handle_close(ws_h)
+    sysd.daemon_close($&dh)
     _ := netstack.rt_net_ctl_release()
     << 0
 }

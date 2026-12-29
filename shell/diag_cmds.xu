@@ -3263,11 +3263,77 @@ pub fn shell_diag_prepare() {
 }
 
 pub fn shell_diag_print_help() {
+    x64.serial_puts("[Diagnostics — tip: 'help <keyword>' to filter]\n")
     for idx in 0:NUM_DIAG_SHELL_CMDS {
         unsafe {
             shell_print_cmd_line((&shell_diag_cmds[idx].name[0]) as *raw u8, shell_diag_cmds[idx].desc)
         }
     }
+}
+
+pub fn shell_diag_print_help_filter(kw *raw u8, kw_len int) int {
+    $hits := 0
+    for idx in 0:NUM_DIAG_SHELL_CMDS {
+        unsafe {
+            np := (&shell_diag_cmds[idx].name[0]) as *raw u8
+            nl := sh_cstr_len_max(np, 16)
+            dl := sh_cstr_len_max(shell_diag_cmds[idx].desc, 96)
+            if sh_bytes_contains_ci(np, nl, kw, kw_len) || sh_bytes_contains_ci(shell_diag_cmds[idx].desc, dl, kw, kw_len) {
+                shell_print_cmd_line(np, shell_diag_cmds[idx].desc)
+                hits += 1
+            }
+        }
+    }
+    << hits
+}
+
+pub fn shell_diag_tab_complete(prefix *raw u8, plen int, out_buf *raw u8, out_cap int, out_len *raw int, out_matches *raw int) int {
+    $m := 0
+    $first_l := 0
+    print_mode := (out_buf as usize) == usize(0)
+    for idx in 0:NUM_DIAG_SHELL_CMDS {
+        unsafe {
+            np := (&shell_diag_cmds[idx].name[0]) as *raw u8
+            nl := sh_cstr_len_max(np, 16)
+            if sh_cmd_is_prefix_ci(np, nl, prefix, plen) {
+                if print_mode {
+                    x64.serial_puts("  ")
+                    x64.serial_put_buf(np, nl)
+                } else if m == 0 {
+                    $cp := nl
+                    if cp > out_cap { cp = out_cap }
+                    for ci in 0:cp {
+                        *(((out_buf as usize) + usize(ci)) as *raw u8) = *(((np as usize) + usize(ci)) as *raw u8)
+                    }
+                    first_l = cp
+                }
+                m += 1
+            }
+        }
+    }
+    unsafe {
+        if (out_len as usize) != usize(0) { *out_len = first_l }
+        if (out_matches as usize) != usize(0) { *out_matches = m }
+    }
+    << m
+}
+
+pub fn shell_diag_suggest(tok *raw u8, tlen int, out_buf *raw u8, out_cap int) int {
+    for idx in 0:NUM_DIAG_SHELL_CMDS {
+        unsafe {
+            np := (&shell_diag_cmds[idx].name[0]) as *raw u8
+            nl := sh_cstr_len_max(np, 16)
+            if (tlen >= 2 && sh_cmd_is_prefix_ci(np, nl, tok, tlen)) || sh_edit_dist_le1(np, nl, tok, tlen) {
+                $cp := nl
+                if cp > out_cap { cp = out_cap }
+                for ci in 0:cp {
+                    *(((out_buf as usize) + usize(ci)) as *raw u8) = *(((np as usize) + usize(ci)) as *raw u8)
+                }
+                << cp
+            }
+        }
+    }
+    << 0
 }
 
 static $g_svcd_dd_ep u32 = u32(0)

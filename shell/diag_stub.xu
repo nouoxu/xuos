@@ -13,6 +13,32 @@ pub fn shell_diag_prepare() {}
 
 pub fn shell_diag_print_help() {}
 
+pub fn shell_diag_print_help_filter(kw *raw u8, kw_len int) int {
+    _ := kw
+    _ := kw_len
+    << 0
+}
+
+pub fn shell_diag_tab_complete(prefix *raw u8, plen int, out_buf *raw u8, out_cap int, out_len *raw int, out_matches *raw int) int {
+    _ := prefix
+    _ := plen
+    _ := out_buf
+    _ := out_cap
+    unsafe {
+        if (out_len as usize) != usize(0) { *out_len = 0 }
+        if (out_matches as usize) != usize(0) { *out_matches = 0 }
+    }
+    << 0
+}
+
+pub fn shell_diag_suggest(tok *raw u8, tlen int, out_buf *raw u8, out_cap int) int {
+    _ := tok
+    _ := tlen
+    _ := out_buf
+    _ := out_cap
+    << 0
+}
+
 pub fn shell_diag_dispatch(buf *raw u8, len int, coop_ok bool) bool {
     _ := coop_ok
     $tok_len := 0

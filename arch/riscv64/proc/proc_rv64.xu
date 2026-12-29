@@ -1510,7 +1510,10 @@ fn rv64_spawn_xapp_async_ex(bundle_ptr *raw u8, bundle_len int, boot_chan_ep u32
     if online_h > 1 {
         unsafe {
             sidx := arch.atomic_fetch_add_u32(($&g_rv64_spawn_cpu) as *raw u32, u32(1))
-            aff = int(sidx % u32(online_h))
+            oh_u := u32(online_h)
+            if oh_u > u32(0) {
+                aff = int(sidx % oh_u)
+            }
         }
     }
     tid := rv64_sched_spawn("xapp-u", aff, rv64_aproc_worker, u64(slot))

@@ -145,12 +145,6 @@ fn clone_state(s &SwState) SwState {
     }
 }
 
-fn clamp_i(v int, lo int, hi int) int {
-    if v < lo { << lo }
-    if v > hi { << hi }
-    << v
-}
-
 fn blend_px(base *raw u32, idx int, sr int, sg int, sb int, a int) {
     if a <= 0 { << }
     unsafe {

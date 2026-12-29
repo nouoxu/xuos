@@ -126,43 +126,16 @@ fn wd_ensure_init() {
     }
 }
 
-fn wd_rd_u16(p *raw u8, off usize) u16 {
-    unsafe { << *(((p as usize) + off) as *raw u16) }
-}
-
-fn wd_rd_u32(p *raw u8, off usize) u32 {
-    unsafe { << *(((p as usize) + off) as *raw u32) }
-}
-
-fn wd_rd_u64(p *raw u8, off usize) u64 {
-    unsafe { << *(((p as usize) + off) as *raw u64) }
-}
-
-fn wd_wr_u8(p *raw u8, off usize, v u8) {
-    unsafe { *(((p as usize) + off) as *raw u8) = v }
-}
-
-fn wd_wr_u16(p *raw u8, off usize, v u16) {
-    unsafe { *(((p as usize) + off) as *raw u16) = v }
-}
-
-fn wd_wr_u32(p *raw u8, off usize, v u32) {
-    unsafe { *(((p as usize) + off) as *raw u32) = v }
-}
-
-fn wd_wr_u64(p *raw u8, off usize, v u64) {
-    unsafe { *(((p as usize) + off) as *raw u64) = v }
-}
+fn wd_rd_u16(p *raw u8, off usize) u16 { << kproc.fdrv_rd_u16(p, off) }
+fn wd_rd_u32(p *raw u8, off usize) u32 { << kproc.fdrv_rd_u32(p, off) }
+fn wd_rd_u64(p *raw u8, off usize) u64 { << kproc.fdrv_rd_u64(p, off) }
+fn wd_wr_u8(p *raw u8, off usize, v u8) { kproc.fdrv_wr_u8(p, off, v) }
+fn wd_wr_u16(p *raw u8, off usize, v u16) { kproc.fdrv_wr_u16(p, off, v) }
+fn wd_wr_u32(p *raw u8, off usize, v u32) { kproc.fdrv_wr_u32(p, off, v) }
+fn wd_wr_u64(p *raw u8, off usize, v u64) { kproc.fdrv_wr_u64(p, off, v) }
 
 fn wd_cstr_eq(p *raw u8, max_len int, lit &string) bool {
-    if (p as usize) == usize(0) || max_len <= lit.len { << false }
-    unsafe {
-        for i in 0:lit.len {
-            b := *(((p as usize) + usize(i)) as *raw u8)
-            if b != u8(lit[i] & 255) { << false }
-        }
-        << *(((p as usize) + usize(lit.len)) as *raw u8) == u8(0)
-    }
+    << kproc.fdrv_cstr_eq(p, max_len, lit)
 }
 
 fn wd_rva_to_off(bin_buf *raw u8, sec_off int, nsec int, rva u32, bin_size int) int {
@@ -604,49 +577,37 @@ fn wd_read_unicode_utf8(us_uptr u64, dst_u8 *raw u8, cap int) int {
 }
 
 fn wd_active_ctx(out_sl *raw kproc.ForeignResidentSlot) bool {
-    $idx := -1
-    unsafe { idx = kproc.fdrv_cur_slot_lookup(out_sl) }
-    if idx >= 0 { << true }
     unsafe {
         st := wd_state_ptr()
-        if (out_sl as usize) != usize(0) {
-            *out_sl = kproc.fdrv_empty_resident_slot()
-            (*out_sl).host_id = (*st).active_host_id
-            (*out_sl).dev_id = (*st).active_dev_id
-            (*out_sl).host_h = (*st).active_host_h
-            (*out_sl).dev_kind = kproc.FDRV_DEV_RNG
-            $dn := drivers.empty_device_node()
-            if drivers.global_devmgr_get_device_by_id((*st).active_dev_id, $&dn) {
-                (*out_sl).pci_bdf = dn.bus_addr
-                (*out_sl).bar_phys = dn.res_base
-                (*out_sl).bar_size = dn.res_size
-                $vec := dn.irq_line
-                if vec == u16(0) { vec = u16(0x52) }
-                (*out_sl).irq_vec = vec
-                (*out_sl).vendor_id = u16(0x1AF4)
-                (*out_sl).device_id = u16(0x1044)
-            }
+        $bdf := u32(0)
+        $bar_p := u64(0)
+        $bar_s := u64(0)
+        $vec := u16(0)
+        $vid := u16(0)
+        $did := u16(0)
+        $dn := drivers.empty_device_node()
+        if drivers.global_devmgr_get_device_by_id((*st).active_dev_id, $&dn) {
+            bdf = dn.bus_addr
+            bar_p = dn.res_base
+            bar_s = dn.res_size
+            vec = dn.irq_line
+            if vec == u16(0) { vec = u16(0x52) }
+            vid = u16(0x1AF4)
+            did = u16(0x1044)
         }
+        << kproc.fdrv_active_ctx_fill(
+            (*st).active_host_id, (*st).active_dev_id, (*st).active_host_h,
+            bdf, vid, did, vec, bar_p, bar_s, out_sl
+        )
     }
-    << false
 }
 
 fn wd_trk_add(is_res bool, kind int, hh i32, pml4 u64, va u64, len u64, iova u64) bool {
-    if is_res { << kproc.fdrv_res_track_add(kind, hh, pml4, va, len, iova) }
-    unsafe {
-        if kind == 0 { << kproc.fdrv_track_add(($&g_wd_trk.pool[0]) as *raw kproc.ForeignTrackEntry, hh, pml4, va, len, iova) }
-        if kind == 1 { << kproc.fdrv_track_add(($&g_wd_trk.dma[0]) as *raw kproc.ForeignTrackEntry, hh, pml4, va, len, iova) }
-        << kproc.fdrv_track_add(($&g_wd_trk.mmio[0]) as *raw kproc.ForeignTrackEntry, hh, pml4, va, len, iova)
-    }
+    unsafe { << kproc.fdrv_trk_add_ex(is_res, ($&g_wd_trk) as *raw kproc.ForeignTrackTable, kind, hh, pml4, va, len, iova) }
 }
 
 fn wd_trk_take(is_res bool, kind int, pml4 u64, va u64, out_len *raw u64) bool {
-    if is_res { << kproc.fdrv_res_track_take(kind, pml4, va, out_len) }
-    unsafe {
-        if kind == 0 { << kproc.fdrv_track_take_va(($&g_wd_trk.pool[0]) as *raw kproc.ForeignTrackEntry, pml4, va, out_len) }
-        if kind == 1 { << kproc.fdrv_track_take_va(($&g_wd_trk.dma[0]) as *raw kproc.ForeignTrackEntry, pml4, va, out_len) }
-        << kproc.fdrv_track_take_va(($&g_wd_trk.mmio[0]) as *raw kproc.ForeignTrackEntry, pml4, va, out_len)
-    }
+    unsafe { << kproc.fdrv_trk_take_ex(is_res, ($&g_wd_trk) as *raw kproc.ForeignTrackTable, kind, pml4, va, out_len) }
 }
 
 pub fn windrv_syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {

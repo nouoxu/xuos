@@ -1,9 +1,13 @@
 @xuos/xkernel
 $freestanding
-$riscv64
+$!riscv32
+$!arm32
+$!xtensa
+$!wasm32
 
-// On RISC-V 64, xkernel.xucore_bind_pool_storage() binds a contiguous PMM boot arena
-// before xkernel.init(), scaling kernel capacities with zero static .bss growth.
+// On 64-bit targets (x86_64, AArch64, RISC-V 64), xkernel.xucore_bind_pool_storage()
+// binds a contiguous PMM boot arena before xkernel.init(), scaling kernel capacities
+// with zero static .bss growth.
 
 pub const CHAN_MAX_PAIRS = 96
 pub const VMO_MAX = 256

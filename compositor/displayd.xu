@@ -1,5 +1,6 @@
 @xuos/compositor
-$xuos
+
+// Unified Host/XuOS DisplayD Client & Compositor Runtime (`#xuos/compositor`).
 
 #xuos/sys
 
@@ -14,6 +15,7 @@ pub struct DisplaySession {
 }
 
 pub fn display_open(width int, height int, scanout_mode u32) DisplaySession {
+    if sys.xu_target_os() != 6 { << DisplaySession{fb_va: u64(0), width: width, height: height, scanout_mode: scanout_mode, presents: 0, strips_sent: 0, dirty_pixels_total: 0} }
     fb := sys.ring_fb_map()
     << DisplaySession{
         fb_va: fb,
@@ -27,6 +29,7 @@ pub fn display_open(width int, height int, scanout_mode u32) DisplaySession {
 }
 
 pub fn display_open_master(width int, height int, scanout_mode u32) DisplaySession {
+    if sys.xu_target_os() != 6 { << display_open(width, height, scanout_mode) }
     fb := sys.fb_zerocopy_map()
     << DisplaySession{
         fb_va: fb,
@@ -40,6 +43,11 @@ pub fn display_open_master(width int, height int, scanout_mode u32) DisplaySessi
 }
 
 pub fn display_commit_direct(ds $&DisplaySession, dt $&DamageTracker) bool {
+    if sys.xu_target_os() != 6 {
+        _ := ds
+        damage_reset(dt)
+        << false
+    }
     if ds.fb_va == u64(0) {
         << false
     }
@@ -59,6 +67,12 @@ pub fn display_commit_direct(ds $&DisplaySession, dt $&DamageTracker) bool {
 }
 
 pub fn display_commit(ds $&DisplaySession, dt $&DamageTracker, strip_rows int) bool {
+    if sys.xu_target_os() != 6 {
+        _ := ds
+        _ := strip_rows
+        damage_reset(dt)
+        << false
+    }
     if ds.fb_va == u64(0) {
         << false
     }
@@ -94,30 +108,40 @@ pub fn display_commit(ds $&DisplaySession, dt $&DamageTracker, strip_rows int) b
 }
 
 pub fn display_mode_str() string {
+    if sys.xu_target_os() != 6 { << "host" }
     << sys.sys_native_telemetry(6)
 }
 
 pub fn display_send_reply(reply &string) {
+    if sys.xu_target_os() != 6 { << }
     _ := sys.bootstrap_native_send(reply)
 }
 
 pub fn display_poll_input(buf_ptr u64, max_bytes int) int {
+    if sys.xu_target_os() != 6 { << 0 }
     << sys.ring_input_poll(buf_ptr, max_bytes)
 }
 
 pub fn display_bootstrap_recv(out_tag $&u64) string {
+    if sys.xu_target_os() != 6 {
+        *out_tag = u64(0)
+        << ""
+    }
     << sys.bootstrap_native_recv(out_tag)
 }
 
 pub fn display_svc_register(name &string, profile_mask u32, req_caps u32) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.svc_register(name, profile_mask, req_caps)
 }
 
 pub fn display_svc_unregister(name &string) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.svc_unregister(name)
 }
 
 pub fn display_svc_query_pid(name &string) u32 {
+    if sys.xu_target_os() != 6 { << u32(0) }
     $info := sys.XuSvcInfo{
         owner_pid: u32(0), profile_mask: u32(0), req_caps: u32(0), connects: u32(0),
         state: u8(0), pad0: u8(0), pad1: u16(0), reserved: u32(0)
@@ -129,14 +153,20 @@ pub fn display_svc_query_pid(name &string) u32 {
 }
 
 pub fn display_waitset_create() int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.waitset_create()
 }
 
 pub fn display_waitset_bind(ws_h int, obj_h int, interest u32, key u64) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.waitset_bind(ws_h, obj_h, interest, key)
 }
 
 pub fn display_waitset_wait(ws_h int, out_key $&u64, timeout_ticks u64) int {
+    if sys.xu_target_os() != 6 {
+        *out_key = u64(0)
+        << -11
+    }
     *out_key = u64(0)
     $ev := sys.WaitEvent{key: u64(0), signals: u32(0), pending: u32(0)}
     rc := sys.waitset_wait(ws_h, $&ev, timeout_ticks)
@@ -147,14 +177,22 @@ pub fn display_waitset_wait(ws_h int, out_key $&u64, timeout_ticks u64) int {
 }
 
 pub fn display_chan_recv_try(ep_h int, out_tag $&int, out_cap_h $&int, out_msg $&string) int {
+    if sys.xu_target_os() != 6 {
+        *out_tag = 0
+        *out_cap_h = 0
+        *out_msg = ""
+        << -11
+    }
     << sys.chan_recv_try(ep_h, out_tag, out_cap_h, out_msg)
 }
 
 pub fn display_handle_close(h int) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.handle_close(h)
 }
 
 pub fn display_commit_send(ep_h int, tag int, msg &SurfaceCommitMsg) bool {
+    if sys.xu_target_os() != 6 { << false }
     $pkt := commit_msg_encode(msg)
     unsafe {
         << sys.chan_send_bytes(ep_h, tag, (($&pkt.bytes[0]) as *raw u8) as u64, 48)
@@ -162,6 +200,10 @@ pub fn display_commit_send(ep_h int, tag int, msg &SurfaceCommitMsg) bool {
 }
 
 pub fn display_commit_recv(ep_h int, out_tag $&int, out_msg $&SurfaceCommitMsg, wait_ticks int) bool {
+    if sys.xu_target_os() != 6 {
+        *out_tag = 0
+        << false
+    }
     $cap_h := 0
     ok := display_commit_recv_cap(ep_h, out_tag, $&cap_h, out_msg, wait_ticks)
     if cap_h > 0 {
@@ -171,6 +213,7 @@ pub fn display_commit_recv(ep_h int, out_tag $&int, out_msg $&SurfaceCommitMsg, 
 }
 
 pub fn display_commit_send_cap(ep_h int, tag int, msg &SurfaceCommitMsg, attach_h int) bool {
+    if sys.xu_target_os() != 6 { << false }
     $pkt := commit_msg_encode(msg)
     unsafe {
         << sys.chan_send_bytes_cap(ep_h, tag, (($&pkt.bytes[0]) as *raw u8) as u64, 48, attach_h)
@@ -178,6 +221,11 @@ pub fn display_commit_send_cap(ep_h int, tag int, msg &SurfaceCommitMsg, attach_
 }
 
 pub fn display_commit_recv_cap(ep_h int, out_tag $&int, out_cap_h $&int, out_msg $&SurfaceCommitMsg, wait_ticks int) bool {
+    if sys.xu_target_os() != 6 {
+        *out_tag = 0
+        *out_cap_h = 0
+        << false
+    }
     *out_cap_h = 0
     $pkt := WirePacket48{bytes: [48]u8{}, len: 0}
     $cap_h := 0
@@ -211,6 +259,11 @@ pub fn display_commit_recv_cap(ep_h int, out_tag $&int, out_cap_h $&int, out_msg
 }
 
 pub fn display_commit_try_recv_cap(ep_h int, out_tag $&int, out_cap_h $&int, out_msg $&SurfaceCommitMsg) int {
+    if sys.xu_target_os() != 6 {
+        *out_tag = 0
+        *out_cap_h = 0
+        << -11
+    }
     *out_cap_h = 0
     $pkt := WirePacket48{bytes: [48]u8{}, len: 0}
     $cap_h := 0
@@ -234,18 +287,28 @@ pub fn display_commit_try_recv_cap(ep_h int, out_tag $&int, out_cap_h $&int, out
 }
 
 pub fn display_sleep_tick() {
+    if sys.xu_target_os() != 6 { << }
     sys.sleep_tick()
 }
 
 pub fn display_master_acquire() int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.disp_ctl_acquire()
 }
 
 pub fn display_master_release() int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.disp_ctl_release()
 }
 
 pub fn display_master_query(out_master_pid $&u32, out_master_ht $&u32, out_presents $&u64, out_hash $&u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_master_pid = u32(0)
+        *out_master_ht = u32(0)
+        *out_presents = u64(0)
+        *out_hash = u64(0)
+        << false
+    }
     $info := sys.XuDisplayInfo{
         master_pid: u32(0), master_ht: u32(0), width: u32(0), height: u32(0),
         pitch: u32(0), backend: u32(0), presents: u64(0), dirty_rows: u64(0), scanout_hash: u64(0)
@@ -261,10 +324,12 @@ pub fn display_master_query(out_master_pid $&u32, out_master_ht $&u32, out_prese
 }
 
 pub fn display_vmo_create(pages int) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.vmo_create(pages)
 }
 
 pub fn display_vmo_map(vmo_h int, pages int, writable bool) u64 {
+    if sys.xu_target_os() != 6 { << u64(0) }
     $rights := sys.RIGHT_READ | sys.RIGHT_MAP
     if writable {
         rights = rights | sys.RIGHT_WRITE
@@ -273,22 +338,32 @@ pub fn display_vmo_map(vmo_h int, pages int, writable bool) u64 {
 }
 
 pub fn display_vmar_free(va u64, bytes u64) bool {
+    if sys.xu_target_os() != 6 { << false }
     << sys.vmar_free(va, bytes)
 }
 
 pub fn display_handle_dup(h int, rights u64) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.handle_dup(h, int(rights))
 }
 
 pub fn display_fence_create(init_seq u64) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.fence_create(init_seq)
 }
 
 pub fn display_fence_signal(fence_h int, seq u64, err_code i32) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.fence_signal(fence_h, seq, err_code)
 }
 
 pub fn display_fence_query(fence_h int, out_state $&int, out_err $&int, out_seq $&u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_state = 0
+        *out_err = -11
+        *out_seq = u64(0)
+        << false
+    }
     $fi := sys.XuFenceInfo{
         state: sys.FENCE_UNSIGNALED, pad0: u8(0), pad1: u16(0),
         error_code: i32(0), seq: u64(0), signaled_tick: u64(0), owner_pid: u32(0), pad2: u32(0)
@@ -303,6 +378,12 @@ pub fn display_fence_query(fence_h int, out_state $&int, out_err $&int, out_seq 
 }
 
 pub fn display_fence_wait(fence_h int, timeout_ticks u64, out_state $&int, out_err $&int, out_seq $&u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_state = 0
+        *out_err = -11
+        *out_seq = u64(0)
+        << false
+    }
     if !display_fence_query(fence_h, out_state, out_err, out_seq) {
         << false
     }
@@ -325,26 +406,39 @@ pub fn display_fence_wait(fence_h int, timeout_ticks u64, out_state $&int, out_e
 }
 
 pub fn display_svc_connect(name &string, tag u32) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.svc_connect(name, tag)
 }
 
 pub fn display_direct_fb_map_try() u64 {
+    if sys.xu_target_os() != 6 { << u64(0) }
     << sys.fb_zerocopy_map()
 }
 
 pub fn display_direct_fb_present_try(y0 int, y1 int) bool {
+    if sys.xu_target_os() != 6 { << false }
     << sys.fb_zerocopy_present(y0, y1)
 }
 
 pub fn display_input_master_acquire() int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.input_ctl_acquire()
 }
 
 pub fn display_input_master_release() int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.input_ctl_release()
 }
 
 pub fn display_input_master_query(out_pid $&u32, out_ht $&u32, out_injected $&u64, out_polls $&u64, out_denied $&u64) bool {
+    if sys.xu_target_os() != 6 {
+        *out_pid = u32(0)
+        *out_ht = u32(0)
+        *out_injected = u64(0)
+        *out_polls = u64(0)
+        *out_denied = u64(0)
+        << false
+    }
     $info := sys.XuInputInfo{
         owner_pid: u32(0), owner_ht_id: u32(0), backend: u32(0), ring_count: u32(0),
         injected_count: u64(0), poll_count: u64(0), denied_count: u64(0), reserved: u64(0)
@@ -361,15 +455,18 @@ pub fn display_input_master_query(out_pid $&u32, out_ht $&u32, out_injected $&u6
 }
 
 pub fn display_input_master_inject(kind i32, x i32, y i32, val i32) int {
+    if sys.xu_target_os() != 6 { << -11 }
     ev := sys.XuInputEvent{kind: kind, x: x, y: y, val: val}
     << sys.input_ctl_inject(&ev)
 }
 
 pub fn display_poll_raw_input(buf_ptr u64, max_bytes int) int {
+    if sys.xu_target_os() != 6 { << -11 }
     << sys.input_native_poll(buf_ptr, max_bytes)
 }
 
 pub fn display_input_direct_poll_try() int {
+    if sys.xu_target_os() != 6 { << -11 }
     $buf := [32]u8{}
     unsafe {
         << sys.input_native_poll((($&buf[0]) as *raw u8) as u64, 32)
@@ -377,6 +474,7 @@ pub fn display_input_direct_poll_try() int {
 }
 
 pub fn display_input_ring_poll_try() int {
+    if sys.xu_target_os() != 6 { << -11 }
     $buf := [32]u8{}
     unsafe {
         << sys.ring_input_poll((($&buf[0]) as *raw u8) as u64, 32)
@@ -384,10 +482,16 @@ pub fn display_input_ring_poll_try() int {
 }
 
 pub fn display_input_chan_create(out_a $&int, out_b $&int) bool {
+    if sys.xu_target_os() != 6 {
+        *out_a = 0
+        *out_b = 0
+        << false
+    }
     << sys.chan_create(out_a, out_b)
 }
 
 pub fn display_input_send_sealed(ep_h int, tag int, msg &InputEventMsg, key u64) bool {
+    if sys.xu_target_os() != 6 { << false }
     $pkt := input_msg_seal(msg, key)
     unsafe {
         << sys.chan_send_bytes(ep_h, tag, (($&pkt.bytes[0]) as *raw u8) as u64, 48)
@@ -395,6 +499,7 @@ pub fn display_input_send_sealed(ep_h int, tag int, msg &InputEventMsg, key u64)
 }
 
 pub fn display_input_send_sealed_key32(ep_h int, tag int, msg &InputEventMsg, key32 &[32]u8) bool {
+    if sys.xu_target_os() != 6 { << false }
     $pkt := input_msg_seal_key32(msg, key32)
     unsafe {
         << sys.chan_send_bytes(ep_h, tag, (($&pkt.bytes[0]) as *raw u8) as u64, 48)
@@ -402,6 +507,10 @@ pub fn display_input_send_sealed_key32(ep_h int, tag int, msg &InputEventMsg, ke
 }
 
 pub fn display_input_try_recv_raw(ep_h int, out_tag $&int, out_pkt $&WirePacket48) int {
+    if sys.xu_target_os() != 6 {
+        *out_tag = 0
+        << -11
+    }
     $cap_h := 0
     $rlen := 0
     unsafe {
@@ -422,6 +531,10 @@ pub fn display_input_try_recv_raw(ep_h int, out_tag $&int, out_pkt $&WirePacket4
 }
 
 pub fn display_input_recv_raw(ep_h int, out_tag $&int, out_pkt $&WirePacket48, wait_ticks int) bool {
+    if sys.xu_target_os() != 6 {
+        *out_tag = 0
+        << false
+    }
     $iter := 0
     while iter <= wait_ticks {
         trc := display_input_try_recv_raw(ep_h, out_tag, out_pkt)
@@ -431,240 +544,4 @@ pub fn display_input_recv_raw(ep_h int, out_tag $&int, out_pkt $&WirePacket48, w
         iter += 1
     }
     << false
-}
-
-// ===== High-level Transparent XuDisplayD Client Adapter =====
-
-static $g_cc_active bool = false
-static $g_cc_ep_h int = 0
-static $g_cc_vmo_h int = 0
-static $g_cc_vmo_va u64 = u64(0)
-static $g_cc_vmo_pages int = 0
-static $g_cc_w int = 0
-static $g_cc_h int = 0
-static $g_cc_sid u32 = u32(0)
-static $g_cc_role u32 = u32(0)
-static $g_cc_seq u32 = u32(0)
-static $g_cc_in_rx_h int = 0
-static $g_cc_in_key u64 = u64(0)
-static $g_cc_in_key32 [32]u8
-static $g_cc_in_min_seq u32 = u32(1)
-
-pub fn comp_client_is_active() bool {
-    unsafe { << g_cc_active }
-}
-
-pub fn comp_client_close() {
-    unsafe {
-        if !g_cc_active { << }
-        if g_cc_ep_h > 0 {
-            dmsg := commit_msg_new(COMP_OP_DESTROY, g_cc_sid, g_cc_role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(0), i32(0), u32(0), g_cc_seq)
-            if display_commit_send(g_cc_ep_h, 99, &dmsg) {
-                $rt := 0
-                $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
-                _ := display_commit_recv(g_cc_ep_h, $&rt, $&rep, 100)
-            }
-        }
-        if g_cc_in_rx_h > 0 { _ := sys.handle_close(g_cc_in_rx_h) }
-        if g_cc_vmo_va != u64(0) && g_cc_vmo_pages > 0 {
-            _ := display_vmar_free(g_cc_vmo_va, u64(g_cc_vmo_pages * 4096))
-        }
-        if g_cc_vmo_h > 0 { _ := sys.handle_close(g_cc_vmo_h) }
-        if g_cc_ep_h > 0 { _ := sys.handle_close(g_cc_ep_h) }
-        g_cc_active = false
-        g_cc_ep_h = 0
-        g_cc_vmo_h = 0
-        g_cc_vmo_va = u64(0)
-        g_cc_vmo_pages = 0
-        g_cc_w = 0
-        g_cc_h = 0
-        g_cc_sid = u32(0)
-        g_cc_role = u32(0)
-        g_cc_seq = u32(0)
-        g_cc_in_rx_h = 0
-        g_cc_in_key = u64(0)
-        g_cc_in_min_seq = u32(1)
-    }
-}
-
-pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&u64) bool {
-    *out_va = u64(0)
-    if w <= 0 || h <= 0 { << false }
-    unsafe {
-        if g_cc_active {
-            comp_client_close()
-        }
-    }
-    svc := "org.xulang.displayd"
-    ep := display_svc_connect(&svc, surface_id)
-    if ep <= 0 { << false }
-
-    pages := ((w * h * 4) + 4095) / 4096
-    if pages <= 0 || pages > 8192 {
-        _ := sys.handle_close(ep)
-        << false
-    }
-    vh := display_vmo_create(pages)
-    if vh <= 0 {
-        _ := sys.handle_close(ep)
-        << false
-    }
-    va := display_vmo_map(vh, pages, true)
-    if va == u64(0) {
-        _ := sys.handle_close(vh)
-        _ := sys.handle_close(ep)
-        << false
-    }
-    ro_h := display_handle_dup(vh, sys.RIGHT_READ | sys.RIGHT_MAP | sys.RIGHT_TRANSFER)
-    if ro_h <= 0 {
-        _ := display_vmar_free(va, u64(pages * 4096))
-        _ := sys.handle_close(vh)
-        _ := sys.handle_close(ep)
-        << false
-    }
-    att := commit_msg_new(COMP_OP_ATTACH_VMO, surface_id, role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(w), i32(h), u32(pages), u32(2))
-    $att_ok := false
-    if display_commit_send_cap(ep, 1, &att, ro_h) {
-        $rt := 0
-        $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
-        if display_commit_recv(ep, $&rt, $&rep, 200) && rep.op == COMP_OP_ATTACH_VMO && rep.vmo_gen == u32(1) {
-            att_ok = true
-        }
-    } else {
-        _ := sys.handle_close(ro_h)
-    }
-    if !att_ok {
-        _ := display_vmar_free(va, u64(pages * 4096))
-        _ := sys.handle_close(vh)
-        _ := sys.handle_close(ep)
-        << false
-    }
-
-    $in_rx := 0
-    $in_tx := 0
-    $in_key := u64(0)
-    if display_input_chan_create($&in_rx, $&in_tx) {
-        sub := commit_msg_new(COMP_OP_SUBSCRIBE_INPUT, surface_id, role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(0), i32(0), u32(0x5A17), u32(1))
-        if display_commit_send_cap(ep, 2, &sub, in_tx) {
-            $srt := 0
-            $srep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
-            if display_commit_recv(ep, $&srt, $&srep, 200) && srep.op == COMP_OP_SUBSCRIBE_INPUT {
-                in_key = u64(srep.vmo_gen) | (u64(srep.fence_seq) << u64(32))
-            }
-        } else {
-            _ := sys.handle_close(in_tx)
-        }
-        if in_key == u64(0) && in_rx > 0 {
-            _ := sys.handle_close(in_rx)
-            in_rx = 0
-        }
-    }
-
-    unsafe {
-        g_cc_active = true
-        g_cc_ep_h = ep
-        g_cc_vmo_h = vh
-        g_cc_vmo_va = va
-        g_cc_vmo_pages = pages
-        g_cc_w = w
-        g_cc_h = h
-        g_cc_sid = surface_id
-        g_cc_role = role
-        g_cc_seq = u32(0)
-        g_cc_in_rx_h = in_rx
-        g_cc_in_key = in_key
-        if in_key != u64(0) {
-            g_cc_in_key32 = input_derive_key32_bytes(in_key)
-        }
-        g_cc_in_min_seq = u32(1)
-    }
-    *out_va = va
-    << true
-}
-
-pub fn comp_client_present(y0 int, y1 int) bool {
-    unsafe {
-        if !g_cc_active || g_cc_ep_h <= 0 { << false }
-        g_cc_seq += u32(1)
-        seq := g_cc_seq
-        fh := display_fence_create(u64(seq))
-        if fh <= 0 { << false }
-        _ := display_fence_signal(fh, u64(seq), i32(0))
-        ftx := display_handle_dup(fh, sys.RIGHT_READ | sys.RIGHT_WAIT | sys.RIGHT_TRANSFER)
-        _ := sys.handle_close(fh)
-        if ftx <= 0 { << false }
-        $cy0 := y0
-        $cy1 := y1
-        if cy0 < 0 { cy0 = 0 }
-        if cy1 > g_cc_h || cy1 <= cy0 { cy1 = g_cc_h }
-        cmsg := commit_msg_new(COMP_OP_COMMIT_FENCE, g_cc_sid, g_cc_role, SCANOUT_DIRTY_RECT, i32(0), i32(cy0), i32(g_cc_w), i32(cy1), u32(1), seq)
-        if !display_commit_send_cap(g_cc_ep_h, int(seq), &cmsg, ftx) {
-            _ := sys.handle_close(ftx)
-            << false
-        }
-        $rt := 0
-        $rel_h := 0
-        $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
-        ok := display_commit_recv_cap(g_cc_ep_h, $&rt, $&rel_h, $&rep, 200)
-        if rel_h > 0 { _ := sys.handle_close(rel_h) }
-        << ok && rep.op == COMP_OP_COMMIT_FENCE && rep.vmo_gen > u32(0)
-    }
-}
-
-pub fn comp_client_poll_input(buf_ptr u64, max_bytes int) int {
-    if buf_ptr == u64(0) || max_bytes < 16 { << 0 }
-    $written := 0
-    unsafe {
-        if !g_cc_active || g_cc_in_rx_h <= 0 || g_cc_in_key == u64(0) { << 0 }
-        while written + 16 <= max_bytes {
-            $rtag := 0
-            $pkt := WirePacket48{bytes: [48]u8{}, len: 0}
-            trc := display_input_try_recv_raw(g_cc_in_rx_h, $&rtag, $&pkt)
-            if trc <= 0 { <- }
-            $imsg := input_msg_new(u32(0), u32(0), i32(0), i32(0), i32(0), u32(0), u32(0), u32(0))
-            if input_msg_open_key32(&pkt, &g_cc_in_key32, g_cc_sid, g_cc_in_min_seq, $&imsg) {
-                g_cc_in_min_seq = imsg.seq + u32(1)
-                $ev_k := i32(0)
-                if imsg.kind == COMP_IN_KEY_DOWN { ev_k = i32(1) }
-                else if imsg.kind == COMP_IN_KEY_UP { ev_k = i32(2) }
-                else if imsg.kind == COMP_IN_POINTER_MOVE { ev_k = i32(3) }
-                else if imsg.kind == COMP_IN_POINTER_DOWN { ev_k = i32(4) }
-                else if imsg.kind == COMP_IN_POINTER_UP { ev_k = i32(5) }
-                if ev_k != i32(0) {
-                    dst := usize(buf_ptr + u64(written)) as *raw sys.XuInputEvent
-                    *dst = sys.XuInputEvent{kind: ev_k, x: imsg.local_x, y: imsg.local_y, val: imsg.val}
-                    written += 16
-                }
-            }
-        }
-    }
-    << written
-}
-
-pub fn comp_app_fb_map(surface_id u32, role u32, w int, h int) u64 {
-    $cva := u64(0)
-    if comp_client_try_connect(surface_id, role, w, h, $&cva) && cva != u64(0) {
-        << cva
-    }
-    << sys.fb_zerocopy_map()
-}
-
-pub fn comp_app_fb_present(y0 int, y1 int) bool {
-    if comp_client_is_active() {
-        << comp_client_present(y0, y1)
-    }
-    << sys.fb_zerocopy_present(y0, y1)
-}
-
-pub fn comp_app_input_poll(buf_ptr u64, max_bytes int) int {
-    if comp_client_is_active() {
-        << comp_client_poll_input(buf_ptr, max_bytes)
-    }
-    << sys.input_native_poll(buf_ptr, max_bytes)
-}
-
-pub fn comp_app_fb_close() {
-    if comp_client_is_active() {
-        comp_client_close()
-    }
 }

@@ -535,6 +535,113 @@ fn a64_try_audit_cmds(buf *raw u8, len int) bool {
 
 // Disk enumeration delegates directly to cross-arch fs.installer_enum_disks().
 
+fn a64_sh_puts_val(s &string) {
+    for i in 0:s.len {
+        a64hal.serial_putc(u8((*s)[i] & 255))
+    }
+}
+
+fn a64_sh_help_entry(name string, desc string, kw *raw u8, kw_len int) int {
+    if kw_len <= 0 {
+        $pad := name.len
+        a64hal.serial_puts("  ")
+        a64_sh_puts_val(&name)
+        while pad < 21 {
+            a64hal.serial_putc(u8(32))
+            pad += 1
+        }
+        a64_sh_puts_val(&desc)
+        a64hal.serial_puts("\n")
+        << 1
+    }
+    $hit := false
+    $nl := name.len
+    $dl := desc.len
+    unsafe {
+        $i := 0
+        while i + kw_len <= nl && !hit {
+            $ok := true
+            for j in 0:kw_len {
+                $a := u8(name[i + j] & 255)
+                $b := *(((kw as usize) + usize(j)) as *raw u8)
+                if a >= u8(65) && a <= u8(90) { a += u8(32) }
+                if b >= u8(65) && b <= u8(90) { b += u8(32) }
+                if a != b {
+                    ok = false
+                    <-
+                }
+            }
+            if ok { hit = true }
+            i += 1
+        }
+        $i2 := 0
+        while i2 + kw_len <= dl && !hit {
+            $ok2 := true
+            for j in 0:kw_len {
+                $a := u8(desc[i2 + j] & 255)
+                $b := *(((kw as usize) + usize(j)) as *raw u8)
+                if a >= u8(65) && a <= u8(90) { a += u8(32) }
+                if b >= u8(65) && b <= u8(90) { b += u8(32) }
+                if a != b {
+                    ok2 = false
+                    <-
+                }
+            }
+            if ok2 { hit = true }
+            i2 += 1
+        }
+    }
+    if hit {
+        $pad := name.len
+        a64hal.serial_puts("  ")
+        a64_sh_puts_val(&name)
+        while pad < 21 {
+            a64hal.serial_putc(u8(32))
+            pad += 1
+        }
+        a64_sh_puts_val(&desc)
+        a64hal.serial_puts("\n")
+        << 1
+    }
+    << 0
+}
+
+fn a64_sh_print_help(kw *raw u8, kw_len int) {
+    if kw_len <= 0 {
+        a64hal.serial_puts("Commands (tip: 'help <keyword>' to filter · ↑↓ history · Ctrl+L clear):\n")
+    }
+    $cnt := 0
+    cnt += a64_sh_help_entry("help", "Show available commands", kw, kw_len)
+    cnt += a64_sh_help_entry("clear", "Clear framebuffer console screen", kw, kw_len)
+    cnt += a64_sh_help_entry("xu [--version]", "Show XU 0.21.2 AArch64 toolchain info", kw, kw_len)
+    cnt += a64_sh_help_entry("uname", "Print AArch64 kernel & SMP info", kw, kw_len)
+    cnt += a64_sh_help_entry("free", "Show physical frame allocator status", kw, kw_len)
+    cnt += a64_sh_help_entry("drvinfo", "Show registered ARM64 VirtIO/MMIO drivers", kw, kw_len)
+    cnt += a64_sh_help_entry("ls / df [-h]", "List files or show live XuFS v4 / FAT32 / ext2 usage", kw, kw_len)
+    cnt += a64_sh_help_entry("cat <path>", "Print file contents from XuFS or /Volumes/*", kw, kw_len)
+    cnt += a64_sh_help_entry("write <path> <text>", "Write file under /tmp/*, /Volumes/NVMe/*, or /Volumes/SATA/*", kw, kw_len)
+    cnt += a64_sh_help_entry("mv <src> <dst>", "Zero-copy atomic rename under /tmp/* or /Volumes/{NVMe,SATA}/*", kw, kw_len)
+    cnt += a64_sh_help_entry("mkdir / rm <path>", "Create dir or unlink under /tmp/* or /Volumes/{NVMe,SATA}/*", kw, kw_len)
+    cnt += a64_sh_help_entry("sync", "Flush 64 KiB write-back block cache dirty sectors to disk", kw, kw_len)
+    cnt += a64_sh_help_entry("lsblk / diskpart", "List physical disks or manage GPT partition tables", kw, kw_len)
+    cnt += a64_sh_help_entry("mkfs.xufs / .fat32", "Format a GPT partition as scalable XuFS v4 or FAT32 ESP", kw, kw_len)
+    cnt += a64_sh_help_entry("xuinstall", "Partition, format ESP+XuFS, and install XUOS to disk", kw, kw_len)
+    cnt += a64_sh_help_entry("run </apps/X.xapp>", "Execute an ARM64 .xapp bundle in EL0", kw, kw_len)
+    cnt += a64_sh_help_entry("appguard", "Dropped-app launch guard (status|list|allow|deny|revoke)", kw, kw_len)
+    cnt += a64_sh_help_entry("perm", "App permission governance (status|list|grant|revoke|reset)", kw, kw_len)
+    cnt += a64_sh_help_entry("whoami/auth/users", "Multi-user accounts, login, passwd, useradd, lock, sudo", kw, kw_len)
+    cnt += a64_sh_help_entry("gui", "Launch Lattice Desktop (/apps/XuDesktop.xapp)", kw, kw_len)
+    if kw_len <= 0 {
+        arm64_shell_print_diag_help()
+    }
+    cnt += a64_sh_help_entry("reboot / poweroff", "Flush block cache & PSCI system reset / shutdown", kw, kw_len)
+    if kw_len > 0 && cnt == 0 {
+        a64hal.serial_puts("No core commands matching '")
+        a64hal.serial_put_buf(kw, kw_len)
+        a64hal.serial_puts("' (type 'help' for all)\n")
+    }
+}
+
 pub fn arm64_interactive_shell() {
     a64hal.serial_puts("\n====================================================\n")
     a64hal.serial_puts("  XUOS AArch64 Interactive Shell (EL1/EL0 XuCore)\n")
@@ -542,10 +649,16 @@ pub fn arm64_interactive_shell() {
     a64hal.serial_puts("====================================================\n")
 
     $line := [256]u8{}
+    $hist := [2048]u8{}
+    $hist_lens := [8]int{}
+    $hist_count := 0
+    $hist_head := 0
     while true {
         _ := xkernel.vfs_writeback_tick(a64hal.trap_ticks())
         a64hal.serial_puts("xuos-arm64> ")
         $llen := 0
+        $hist_nav := 0
+        $esc_state := 0
         while true {
             $raw_ch := a64hal.serial_try_getc()
             if raw_ch < 0 { raw_ch = a64drv.input_try_getc() }
@@ -556,6 +669,35 @@ pub fn arm64_interactive_shell() {
                 if raw_ch < 0 { raw_ch = a64drv.input_try_getc() }
             }
             ch := u8(raw_ch & 255)
+            if esc_state == 1 {
+                if ch == u8(91) { esc_state = 2 } else { esc_state = 0 }
+                ->
+            }
+            if esc_state == 2 {
+                esc_state = 0
+                if (ch == u8(65) || ch == u8(66)) && hist_count > 0 {
+                    old_l := llen
+                    if ch == u8(65) && hist_nav < hist_count { hist_nav += 1 }
+                    else if ch == u8(66) && hist_nav > 0 { hist_nav -= 1 }
+                    llen = 0
+                    if hist_nav > 0 {
+                        idx := (hist_head - hist_nav + 8) & 7
+                        llen = hist_lens[idx]
+                        for hi in 0:llen { line[hi] = hist[idx * 256 + hi] }
+                    }
+                    for _ in 0:old_l {
+                        a64hal.serial_putc(u8(8))
+                        a64hal.serial_putc(u8(32))
+                        a64hal.serial_putc(u8(8))
+                    }
+                    if llen > 0 { unsafe { a64hal.serial_put_buf(($&line[0]) as *raw u8, llen) } }
+                }
+                ->
+            }
+            if ch == u8(27) {
+                esc_state = 1
+                ->
+            }
             if ch == u8(13) || ch == u8(10) {
                 a64hal.serial_puts("\n")
                 xkernel.exec_guard_note_hw_input()
@@ -565,6 +707,24 @@ pub fn arm64_interactive_shell() {
                 a64hal.serial_puts("^C\n")
                 llen = 0
                 <-
+            }
+            if ch == u8(12) { // Ctrl+L
+                a64hal.serial_putc(u8(27))
+                a64hal.serial_puts("[2J")
+                a64hal.serial_putc(u8(27))
+                a64hal.serial_puts("[Hxuos-arm64> ")
+                if llen > 0 { unsafe { a64hal.serial_put_buf(($&line[0]) as *raw u8, llen) } }
+                ->
+            }
+            if ch == u8(21) { // Ctrl+U
+                for _ in 0:llen {
+                    a64hal.serial_putc(u8(8))
+                    a64hal.serial_putc(u8(32))
+                    a64hal.serial_putc(u8(8))
+                }
+                llen = 0
+                hist_nav = 0
+                ->
             }
             if ch == u8(127) || ch == u8(8) {
                 if llen > 0 {
@@ -586,32 +746,19 @@ pub fn arm64_interactive_shell() {
             lp := ($&line[0]) as *raw u8
             n := sh_trim_len(lp, llen)
             if n == 0 { -> }
+            if n <= 250 {
+                for hi in 0:n { hist[hist_head * 256 + hi] = line[hi] }
+                hist_lens[hist_head] = n
+                hist_head = (hist_head + 1) & 7
+                if hist_count < 8 { hist_count += 1 }
+            }
 
             $arg_off := 0
             if sh_cmd_is(lp, n, "help") {
-                a64hal.serial_puts("Commands:\n")
-                a64hal.serial_puts("  help                 Show available commands\n")
-                a64hal.serial_puts("  clear                Clear framebuffer console screen\n")
-                a64hal.serial_puts("  xu [--version]       Show XU 0.18.4 AArch64 toolchain info\n")
-                a64hal.serial_puts("  uname                Print AArch64 kernel & SMP info\n")
-                a64hal.serial_puts("  free                 Show physical frame allocator status\n")
-                a64hal.serial_puts("  drvinfo              Show registered ARM64 VirtIO/MMIO drivers\n")
-                a64hal.serial_puts("  ls / df [-h]         List files or show live XUFS v3 / FAT32 / ext2 usage\n")
-                a64hal.serial_puts("  cat <path>           Print file contents from XuFS or /Volumes/*\n")
-                a64hal.serial_puts("  write <path> <text>  Write file under /tmp/*, /Volumes/NVMe/*, or /Volumes/SATA/*\n")
-                a64hal.serial_puts("  mv <src> <dst>       Zero-copy atomic rename under /tmp/* or /Volumes/{NVMe,SATA}/*\n")
-                a64hal.serial_puts("  mkdir / rm <path>    Create dir or unlink under /tmp/* or /Volumes/{NVMe,SATA}/*\n")
-                a64hal.serial_puts("  sync                 Flush 64 KiB write-back block cache dirty sectors to disk\n")
-                a64hal.serial_puts("  lsblk / diskpart     List physical disks or manage GPT partition tables\n")
-                a64hal.serial_puts("  mkfs.xufs / .fat32   Format a GPT partition as scalable XuFS v4 or FAT32 ESP\n")
-                a64hal.serial_puts("  xuinstall            Partition, format ESP+XuFS, and install XUOS to disk\n")
-                a64hal.serial_puts("  run </apps/X.xapp>   Execute an ARM64 .xapp bundle in EL0\n")
-                a64hal.serial_puts("  appguard             Dropped-app launch guard (status|list|allow|deny|revoke)\n")
-                a64hal.serial_puts("  perm                 App permission governance (status|list|grant|revoke|reset)\n")
-                a64hal.serial_puts("  whoami/auth/users    Multi-user accounts, login, passwd, useradd, lock, sudo\n")
-                a64hal.serial_puts("  gui                  Launch Lattice Desktop (/apps/XuDesktop.xapp)\n")
-                arm64_shell_print_diag_help()
-                a64hal.serial_puts("  reboot / poweroff    Flush block cache & PSCI system reset / shutdown\n")
+                a64_sh_print_help(0 as *raw u8, 0)
+            } else if sh_cmd_arg(lp, n, "help", ($&arg_off) as *raw int) {
+                kw := ((lp as usize) + usize(arg_off)) as *raw u8
+                a64_sh_print_help(kw, n - arg_off)
             } else if sh_cmd_is(lp, n, "clear") {
                 a64hal.serial_putc(u8(27))
                 a64hal.serial_puts("[2J")

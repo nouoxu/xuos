@@ -1,7 +1,6 @@
 @xuos/audio
-$xuos
 
-// XuOS Target Runtime Binding for `#xuos/audio`.
+// Target-agnostic Runtime Binding for `#xuos/audio` (delegates to `#xuos/sys`).
 
 #xuos/sys
 
@@ -122,6 +121,13 @@ pub fn audio_backend_name(backend u32) string {
 }
 
 pub fn audio_chan_send_msg(ep_h int, tag int, msg $&AudMsg, attach_h int) bool {
+    if sys.xu_target_os() != 6 {
+        _ := ep_h
+        _ := tag
+        _ := msg
+        _ := attach_h
+        << false
+    }
     $raw := [128]u8{}
     unsafe {
         ptr := (($&raw[0]) as *raw u8) as u64
@@ -135,6 +141,12 @@ pub fn audio_chan_send_msg(ep_h int, tag int, msg $&AudMsg, attach_h int) bool {
 
 pub fn audio_chan_try_recv_msg(ep_h int, out_tag $&int, out_cap_h $&int, out_msg $&AudMsg) int {
     *out_cap_h = 0
+    if sys.xu_target_os() != 6 {
+        _ := ep_h
+        _ := out_tag
+        _ := out_msg
+        << -1
+    }
     $raw := [128]u8{}
     $cap_h := 0
     $rlen := 0
@@ -158,6 +170,13 @@ pub fn audio_chan_try_recv_msg(ep_h int, out_tag $&int, out_cap_h $&int, out_msg
 
 pub fn audio_chan_recv_msg(ep_h int, out_tag $&int, out_cap_h $&int, out_msg $&AudMsg, wait_ticks int) bool {
     *out_cap_h = 0
+    if sys.xu_target_os() != 6 {
+        _ := ep_h
+        _ := out_tag
+        _ := out_msg
+        _ := wait_ticks
+        << false
+    }
     $iter := 0
     while iter <= wait_ticks {
         rc := audio_chan_try_recv_msg(ep_h, out_tag, out_cap_h, out_msg)
