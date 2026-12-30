@@ -380,39 +380,33 @@ fn draw_tooltip(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, ax
 }
 
 fn scope_wc_slots(st &ScopeState) []int {
-    $out := [0]
-    if st.show_max { out.push(2) }
-    if st.show_min { out.push(1) }
-    if st.show_pin { out.push(3) }
-    << out
+    _ := st
+    << [0, 2, 1, 3]
+}
+
+fn scope_wc_slot_enabled(st &ScopeState, kind int) bool {
+    if kind == 0 { << true }
+    if kind == 2 { << st.show_max }
+    if kind == 1 { << st.show_min }
+    if kind == 3 { << st.show_pin }
+    << false
 }
 
 fn scope_wc_slot_center(n int, si int, out_cx $&int, out_cy $&int) {
-    if n <= 1 {
-        *out_cx = 28
-        *out_cy = 28
-        <<
-    }
-    if n == 2 {
-        *out_cx = 20 + si * 16
-        *out_cy = 28
-        <<
-    }
+    _ := n
     col := si % 2
     row := si / 2
-    *out_cx = 20 + col * 16
-    *out_cy = 20 + row * 16
+    *out_cx = 12 + sel_i(col == 0, 7, 24)
+    *out_cy = 12 + sel_i(row == 0, 7, 24)
 }
 
 fn scope_wc_hit_btn(st &ScopeState, mx int, my int) int {
     if mx < 12 || mx >= 44 || my < 12 || my >= 44 { << -1 }
     slots := scope_wc_slots(st)
-    n := slots.len
-    if n <= 1 { << slots[0] }
-    if n == 2 { << slots[sel_i(mx < 28, 0, 1)] }
     si := sel_i(my < 28, 0, 1) * 2 + sel_i(mx < 28, 0, 1)
-    if si < n { << slots[si] }
-    << -1
+    kind := slots[si]
+    if !scope_wc_slot_enabled(st, kind) { << -1 }
+    << kind
 }
 
 fn scope_load_wc_prefs(out_min $&bool, out_max $&bool, out_pin $&bool) {
@@ -441,6 +435,119 @@ fn fill_quad_tile(base *raw u32, x int, y int, w int, h int, r int, mask int, fi
     if (mask & 8) == 0 { fill_rect(base, x, y + h - er, er, er, fill, 255) }
 }
 
+fn sc_isqrt(n int) int {
+    $r := 0
+    while (r + 1) * (r + 1) <= n { r += 1 }
+    << r
+}
+
+fn fill_shaded_quad_tile(base *raw u32, x int, y int, w int, h int, r int, mask int, fill int) {
+    er := min_i(r, min_i(w, h) / 2)
+    fill_quad_tile(base, x, y, w, h, er, mask, fill)
+    mid := h / 2
+    bot_d := h - 1 - mid
+    for ly in 0:h {
+        $lx0 := 0
+        $lx1 := w
+        if (mask & 1) != 0 && ly < er {
+            dy := er - ly
+            ins := er - sc_isqrt(er * er - dy * dy) + 1
+            if ins > lx0 { lx0 = ins }
+        }
+        if (mask & 8) != 0 && ly >= h - er {
+            dy := ly - (h - 1 - er)
+            ins := er - sc_isqrt(er * er - dy * dy) + 1
+            if ins > lx0 { lx0 = ins }
+        }
+        if (mask & 2) != 0 && ly < er {
+            dy := er - ly
+            ins := er - sc_isqrt(er * er - dy * dy) + 1
+            if w - ins < lx1 { lx1 = w - ins }
+        }
+        if (mask & 4) != 0 && ly >= h - er {
+            dy := ly - (h - 1 - er)
+            ins := er - sc_isqrt(er * er - dy * dy) + 1
+            if w - ins < lx1 { lx1 = w - ins }
+        }
+        if lx1 > lx0 {
+            if ly < mid && mid > 0 {
+                a := 36 - (ly * 36) / mid
+                if a > 0 { fill_rect(base, x + lx0, y + ly, lx1 - lx0, 1, 0xFFFFFF, a) }
+            } else if ly >= mid && bot_d > 0 {
+                a := ((ly - mid) * 28) / bot_d
+                if a > 0 { fill_rect(base, x + lx0, y + ly, lx1 - lx0, 1, 0x000000, a) }
+            }
+        }
+    }
+}
+
+fn sc_save_bg_rect(base *raw u32, bx int, by int, bw int, bh int) []u32 {
+    $out := []u32{}
+    if bw <= 0 || bh <= 0 { << out }
+    fw := sc_w()
+    fh := sc_h()
+    bp := base as usize
+    unsafe {
+        for ly in 0:bh {
+            py := by + ly
+            for lx in 0:bw {
+                px := bx + lx
+                if px >= 0 && px < fw && py >= 0 && py < fh {
+                    p := (bp + usize((py * fw + px) * 4)) as *raw u32
+                    out.push(*p)
+                } else {
+                    out.push(u32(0))
+                }
+            }
+        }
+    }
+    << out
+}
+
+fn sc_restore_circle_cutout(base *raw u32, bg &[]u32, bx int, by int, bw int, bh int, cx int, cy int, rad int) {
+    if bw <= 0 || bh <= 0 || rad <= 0 || bg.len < bw * bh { << }
+    fw := sc_w()
+    fh := sc_h()
+    bp := base as usize
+    cx8 := cx * 8
+    cy8 := cy * 8
+    r2 := (rad * 8) * (rad * 8)
+    unsafe {
+        for ly in 0:bh {
+            py := by + ly
+            if py < 0 || py >= fh { -> }
+            for lx in 0:bw {
+                px := bx + lx
+                if px < 0 || px >= fw { -> }
+                $cov := 0
+                for sy in 0:4 {
+                    dy := (py * 8 + sy * 2 + 1) - cy8
+                    dy2 := dy * dy
+                    for sx in 0:4 {
+                        dx := (px * 8 + sx * 2 + 1) - cx8
+                        if dx * dx + dy2 <= r2 { cov += 1 }
+                    }
+                }
+                if cov > 0 {
+                    p := (bp + usize((py * fw + px) * 4)) as *raw u32
+                    bgc := bg[ly * bw + lx]
+                    if cov >= 16 {
+                        *p = bgc
+                    } else {
+                        cur := *p
+                        ic := 16 - cov
+                        ca := (int((cur >> u32(24)) & u32(255)) * ic + int((bgc >> u32(24)) & u32(255)) * cov + 8) / 16
+                        cr := (int((cur >> u32(16)) & u32(255)) * ic + int((bgc >> u32(16)) & u32(255)) * cov + 8) / 16
+                        cg := (int((cur >> u32(8)) & u32(255)) * ic + int((bgc >> u32(8)) & u32(255)) * cov + 8) / 16
+                        cb := (int(cur & u32(255)) * ic + int(bgc & u32(255)) * cov + 8) / 16
+                        *p = (u32(ca) << u32(24)) | (u32(cr) << u32(16)) | (u32(cg) << u32(8)) | u32(cb)
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
                            mfstack &font.FontStack, matl $&font.GlyphAtlas) {
     // Obsidian Canvas background
@@ -466,78 +573,71 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
         }
     } else {
         slots := scope_wc_slots(st)
-        n := slots.len
-        for si in 0:n {
+        hcol := sel_i(st.mx < 28, 0, 1)
+        hrow := sel_i(st.my < 28, 0, 1)
+        cbg := sc_save_bg_rect(base, 24, 24, 8, 8)
+        for si in 0:4 {
             kind := slots[si]
-            $tx := 12
-            $ty := 12
-            $tw := 32
-            $th_i := 32
-            $mask := 15
-            if n == 2 {
-                tx = 12 + si * 16
-                tw = 16
-                mask = sel_i(si == 0, 9, 6)
-            } else if n >= 3 {
-                col := si % 2
-                row := si / 2
-                tx = 12 + col * 16
-                ty = 12 + row * 16
-                tw = 16
-                th_i = 16
-                if si == 0 { mask = 1 }
-                else if si == 1 { mask = 2 }
-                else if si == 2 { mask = 8 }
-                else { mask = 4 }
-            }
-            bh := st.mx >= tx && st.mx < tx + tw && st.my >= ty && st.my < ty + th_i
-            $fill := 0x71717A
-            $fg := 0x18181B
-            if kind == 3 && st.pinned {
-                fill = sel_i(bh, 0x1D4ED8, 0x2563EB)
-                fg = 0xFFFFFF
-            } else if bh {
+            enabled := scope_wc_slot_enabled(st, kind)
+            col := si % 2
+            row := si / 2
+            $mask := 4
+            if si == 0 { mask = 1 } else if si == 1 { mask = 2 } else if si == 2 { mask = 8 }
+            bh := enabled && col == hcol && row == hrow
+            tw := sel_i(bh, 16, 15)
+            th_i := sel_i(bh, 16, 15)
+            tx := sel_i(col == 0, 12, 44 - tw)
+            ty := sel_i(row == 0, 12, 44 - th_i)
+            $fill := 0x52525B
+            $fg := 0x4D0000
+            if enabled {
                 if kind == 0 {
-                    fill = 0xFF5F57
-                    fg = 0x4D0000
+                    fill = sel_i(bh, 0xFF5F57, 0xC94A44)
                 } else if kind == 1 {
-                    fill = 0xFEBC2E
+                    fill = sel_i(bh, 0xFEBC2E, 0xCC9320)
                     fg = 0x6B4400
                 } else if kind == 2 {
-                    fill = 0x28C840
+                    fill = sel_i(bh, 0x28C840, 0x1F9E34)
                     fg = 0x064E18
                 } else if kind == 3 {
-                    fill = 0x38BDF8
-                    fg = 0x082F49
+                    if st.pinned {
+                        fill = sel_i(bh, 0x3B82F6, 0x2563EB)
+                        fg = 0xFFFFFF
+                    } else {
+                        fill = sel_i(bh, 0x38BDF8, 0x258FC2)
+                        fg = 0x082F49
+                    }
                 }
             }
-            fill_quad_tile(base, tx, ty, tw, th_i, 8, mask, fill)
-            cx := tx + tw / 2
-            cy := ty + th_i / 2
-            if kind == 0 {
-                cr := sel_i(n <= 1, 5, 3)
-                draw_line(base, cx - cr, cy - cr, cx + cr, cy + cr, fg, 235)
-                draw_line(base, cx + cr, cy - cr, cx - cr, cy + cr, fg, 235)
-            } else if kind == 1 {
-                fill_rect(base, cx - 3, cy, 7, 1, fg, 235)
-            } else if kind == 2 {
-                if st.maximized {
-                    fill_rect(base, cx - 1, cy - 3, 5, 1, fg, 235)
-                    fill_rect(base, cx + 3, cy - 3, 1, 5, fg, 235)
-                    fill_rect(base, cx - 4, cy - 1, 5, 1, fg, 235)
-                    fill_rect(base, cx - 4, cy + 3, 5, 1, fg, 235)
-                    fill_rect(base, cx - 4, cy - 1, 1, 5, fg, 235)
-                    fill_rect(base, cx, cy - 1, 1, 5, fg, 235)
-                } else {
+            fill_shaded_quad_tile(base, tx, ty, tw, th_i, 7, mask, fill)
+            if bh {
+                cx := tx + tw / 2
+                cy := ty + th_i / 2
+                if kind == 0 {
+                    draw_line(base, cx - 3, cy - 3, cx + 3, cy + 3, fg, 235)
+                    draw_line(base, cx + 3, cy - 3, cx - 3, cy + 3, fg, 235)
+                } else if kind == 1 {
                     fill_rect(base, cx - 3, cy, 7, 1, fg, 235)
-                    fill_rect(base, cx, cy - 3, 1, 7, fg, 235)
+                } else if kind == 2 {
+                    if st.maximized {
+                        fill_rect(base, cx - 1, cy - 3, 5, 1, fg, 235)
+                        fill_rect(base, cx + 3, cy - 3, 1, 5, fg, 235)
+                        fill_rect(base, cx - 4, cy - 1, 5, 1, fg, 235)
+                        fill_rect(base, cx - 4, cy + 3, 5, 1, fg, 235)
+                        fill_rect(base, cx - 4, cy - 1, 1, 5, fg, 235)
+                        fill_rect(base, cx, cy - 1, 1, 5, fg, 235)
+                    } else {
+                        fill_rect(base, cx - 3, cy, 7, 1, fg, 235)
+                        fill_rect(base, cx, cy - 3, 1, 7, fg, 235)
+                    }
+                } else if kind == 3 {
+                    fill_rect(base, cx - 2, cy - 3, 5, 2, fg, 245)
+                    fill_rect(base, cx - 3, cy - 1, 7, 1, fg, 245)
+                    fill_rect(base, cx, cy, 1, 4, fg, 245)
                 }
-            } else if kind == 3 {
-                fill_rect(base, cx - 2, cy - 3, 5, 2, fg, 245)
-                fill_rect(base, cx - 3, cy - 1, 7, 1, fg, 245)
-                fill_rect(base, cx, cy, 1, 4, fg, 245)
             }
         }
+        sc_restore_circle_cutout(base, &cbg, 24, 24, 8, 8, 28, 28, 3)
     }
 
     ttl := scope_tr(&st.loc, "scope.title")

@@ -1633,17 +1633,11 @@ fn (d $&AqDesktop) render_auth_modal(base *raw u32, fstack &font.FontStack, atl 
         l1 = aq_tr(d.is_zh, "Admin Password", "管理员密码")
     }
     cl_hov := mx >= cx + 14 && mx <= cx + 36 && my >= cy + 14 && my <= cy + 36
+    cl_fill := aq_sel_i(dark, aq_sel_i(cl_hov, 0xFF5F57, 0xC94A44), aq_sel_i(cl_hov, 0xE5433B, 0xED6A63))
+    aq_fill_shaded_quad_tile(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, 15, cl_fill)
     if cl_hov {
-        aq_fill_rrect(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, 0xFF5F57, 255)
-        aq_stroke_rrect(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, 1.0, 0xE0443E, 235)
         aq_draw_seg(base, f64(cx) + 21.5, f64(cy) + 21.5, f64(cx) + 28.5, f64(cy) + 28.5, 1.4, 0x4D0000, 240)
         aq_draw_seg(base, f64(cx) + 28.5, f64(cy) + 21.5, f64(cx) + 21.5, f64(cy) + 28.5, 1.4, 0x4D0000, 240)
-    } else {
-        idle_bg := aq_sel_i(dark, 0x71717A, 0xA1A1AA)
-        idle_gly := aq_sel_i(dark, 0x18181B, 0x27272A)
-        aq_fill_rrect(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, idle_bg, 255)
-        aq_draw_seg(base, f64(cx) + 21.5, f64(cy) + 21.5, f64(cx) + 28.5, f64(cy) + 28.5, 1.35, idle_gly, 230)
-        aq_draw_seg(base, f64(cx) + 28.5, f64(cy) + 21.5, f64(cx) + 21.5, f64(cy) + 28.5, 1.35, idle_gly, 230)
     }
     aq_text(base, fstack, atl, f64(cx + 44), f64(cy + 18), 14.0, fg, 255, true, title)
 

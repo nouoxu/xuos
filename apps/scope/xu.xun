@@ -1,5 +1,5 @@
 module: xuscope
-version: !ver 0.1.3
+version: !ver 0.1.4
 xu: !ver 0.21.7
 
 require:

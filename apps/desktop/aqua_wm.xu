@@ -3312,11 +3312,18 @@ fn aq_draw_search_glass(base *raw u32, cx f64, cy f64, rad f64, lw f64, rgb int,
 }
 
 fn aq_win_ctrl_slots(show_min bool, show_max bool, show_pin bool) []int {
-    $out := [AQ_WBTN_CLOSE]
-    if show_max { out.push(AQ_WBTN_MAX) }
-    if show_min { out.push(AQ_WBTN_MIN) }
-    if show_pin { out.push(AQ_WBTN_PIN) }
-    << out
+    _ := show_min
+    _ := show_max
+    _ := show_pin
+    << [AQ_WBTN_CLOSE, AQ_WBTN_MAX, AQ_WBTN_MIN, AQ_WBTN_PIN]
+}
+
+fn aq_win_ctrl_slot_enabled(show_min bool, show_max bool, show_pin bool, kind int) bool {
+    if kind == AQ_WBTN_CLOSE { << true }
+    if kind == AQ_WBTN_MAX { << show_max }
+    if kind == AQ_WBTN_MIN { << show_min }
+    if kind == AQ_WBTN_PIN { << show_pin }
+    << false
 }
 
 fn aq_win_ctrl_margin(cy_off int) int {
@@ -3324,20 +3331,11 @@ fn aq_win_ctrl_margin(cy_off int) int {
 }
 
 fn aq_win_ctrl_slot_center(n int, si int, wx int, wy int, out_cx $&int, out_cy $&int) {
-    if n <= 1 {
-        *out_cx = wx + 16
-        *out_cy = wy + 16
-        <<
-    }
-    if n == 2 {
-        *out_cx = wx + 8 + si * 16
-        *out_cy = wy + 16
-        <<
-    }
+    _ := n
     col := si % 2
     row := si / 2
-    *out_cx = wx + 8 + col * 16
-    *out_cy = wy + 8 + row * 16
+    *out_cx = wx + aq_sel_i(col == 0, 7, 24)
+    *out_cy = wy + aq_sel_i(row == 0, 7, 24)
 }
 
 fn aq_win_ctrl_left_inset_for(cy_off int) int {
@@ -3355,12 +3353,10 @@ fn aq_win_ctrl_hit_btn(d &AqDesktop, wx int, wy int, cy_off int, mx int, my int)
     by := wy + m
     if mx < bx || mx >= bx + 32 || my < by || my >= by + 32 { << -1 }
     slots := aq_win_ctrl_slots(d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin)
-    n := slots.len
-    if n <= 1 { << slots[0] }
-    if n == 2 { << slots[aq_sel_i(mx < bx + 16, 0, 1)] }
     si := aq_sel_i(my < by + 16, 0, 1) * 2 + aq_sel_i(mx < bx + 16, 0, 1)
-    if si < n { << slots[si] }
-    << -1
+    kind := slots[si]
+    if !aq_win_ctrl_slot_enabled(d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, kind) { << -1 }
+    << kind
 }
 
 fn aq_rrect_cov(lx int, ly int, w int, h int, rad int) f64 {
@@ -3453,7 +3449,126 @@ fn aq_fill_quad_tile(base *raw u32, x f64, y f64, w f64, h f64, r f64, mask int,
     if (mask & 8) == 0 { aq_fill_rrect(base, x, y + h - er, er, er, 0.0, fill, 255) }
 }
 
+fn aq_wc_isqrt(n int) int {
+    $r := 0
+    while (r + 1) * (r + 1) <= n { r += 1 }
+    << r
+}
+
+fn aq_fill_shaded_quad_tile(base *raw u32, x f64, y f64, w f64, h f64, r f64, mask int, fill int) {
+    $er := r
+    if w * 0.5 < er { er = w * 0.5 }
+    if h * 0.5 < er { er = h * 0.5 }
+    aq_fill_quad_tile(base, x, y, w, h, er, mask, fill)
+    wi := int(w + 0.5)
+    hi := int(h + 0.5)
+    eri := int(er + 0.5)
+    mid := hi / 2
+    bot_d := hi - 1 - mid
+    for ly in 0:hi {
+        $lx0 := 0
+        $lx1 := wi
+        if (mask & 1) != 0 && ly < eri {
+            dy := eri - ly
+            ins := eri - aq_wc_isqrt(eri * eri - dy * dy) + 1
+            if ins > lx0 { lx0 = ins }
+        }
+        if (mask & 8) != 0 && ly >= hi - eri {
+            dy := ly - (hi - 1 - eri)
+            ins := eri - aq_wc_isqrt(eri * eri - dy * dy) + 1
+            if ins > lx0 { lx0 = ins }
+        }
+        if (mask & 2) != 0 && ly < eri {
+            dy := eri - ly
+            ins := eri - aq_wc_isqrt(eri * eri - dy * dy) + 1
+            if wi - ins < lx1 { lx1 = wi - ins }
+        }
+        if (mask & 4) != 0 && ly >= hi - eri {
+            dy := ly - (hi - 1 - eri)
+            ins := eri - aq_wc_isqrt(eri * eri - dy * dy) + 1
+            if wi - ins < lx1 { lx1 = wi - ins }
+        }
+        if lx1 > lx0 {
+            if ly < mid && mid > 0 {
+                a := 36 - (ly * 36) / mid
+                if a > 0 { aq_fill_rrect(base, x + f64(lx0), y + f64(ly), f64(lx1 - lx0), 1.0, 0.0, 0xFFFFFF, a) }
+            } else if ly >= mid && bot_d > 0 {
+                a := ((ly - mid) * 28) / bot_d
+                if a > 0 { aq_fill_rrect(base, x + f64(lx0), y + f64(ly), f64(lx1 - lx0), 1.0, 0.0, 0x000000, a) }
+            }
+        }
+    }
+}
+
+fn aq_save_bg_rect_u32(base *raw u32, bx int, by int, bw int, bh int) []u32 {
+    $out := []u32{}
+    if bw <= 0 || bh <= 0 { << out }
+    fw := aq_w()
+    fh := aq_h()
+    bp := base as usize
+    unsafe {
+        for ly in 0:bh {
+            py := by + ly
+            for lx in 0:bw {
+                px := bx + lx
+                if px >= 0 && px < fw && py >= 0 && py < fh {
+                    p := (bp + usize((py * fw + px) * 4)) as *raw u32
+                    out.push(*p)
+                } else {
+                    out.push(u32(0))
+                }
+            }
+        }
+    }
+    << out
+}
+
+fn aq_restore_circle_cutout_u32(base *raw u32, bg &[]u32, bx int, by int, bw int, bh int, cx int, cy int, rad int) {
+    if bw <= 0 || bh <= 0 || rad <= 0 || bg.len < bw * bh { << }
+    fw := aq_w()
+    fh := aq_h()
+    bp := base as usize
+    cx8 := cx * 8
+    cy8 := cy * 8
+    r2 := (rad * 8) * (rad * 8)
+    unsafe {
+        for ly in 0:bh {
+            py := by + ly
+            if py < 0 || py >= fh { -> }
+            for lx in 0:bw {
+                px := bx + lx
+                if px < 0 || px >= fw { -> }
+                $cov := 0
+                for sy in 0:4 {
+                    dy := (py * 8 + sy * 2 + 1) - cy8
+                    dy2 := dy * dy
+                    for sx in 0:4 {
+                        dx := (px * 8 + sx * 2 + 1) - cx8
+                        if dx * dx + dy2 <= r2 { cov += 1 }
+                    }
+                }
+                if cov > 0 {
+                    p := (bp + usize((py * fw + px) * 4)) as *raw u32
+                    bgc := bg[ly * bw + lx]
+                    if cov >= 16 {
+                        *p = bgc
+                    } else {
+                        cur := *p
+                        ic := 16 - cov
+                        ca := (int((cur >> u32(24)) & u32(255)) * ic + int((bgc >> u32(24)) & u32(255)) * cov + 8) / 16
+                        cr := (int((cur >> u32(16)) & u32(255)) * ic + int((bgc >> u32(16)) & u32(255)) * cov + 8) / 16
+                        cg := (int((cur >> u32(8)) & u32(255)) * ic + int((bgc >> u32(8)) & u32(255)) * cov + 8) / 16
+                        cb := (int(cur & u32(255)) * ic + int(bgc & u32(255)) * cov + 8) / 16
+                        *p = (u32(ca) << u32(24)) | (u32(cr) << u32(16)) | (u32(cg) << u32(8)) | u32(cb)
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn aq_draw_win_controls(base *raw u32, wx int, wy int, ww int, cy_off int, active bool, mx int, my int, dark bool, style int, acc_bright int, pinned bool, zoomed bool, show_min bool, show_max bool, show_pin bool, app_kind int, dock_sprites &[]u32) {
+    _ := style
     m := aq_win_ctrl_margin(cy_off)
     bx := wx + m
     by := wy + m
@@ -3466,82 +3581,70 @@ fn aq_draw_win_controls(base *raw u32, wx int, wy int, ww int, cy_off int, activ
         <<
     }
     slots := aq_win_ctrl_slots(show_min, show_max, show_pin)
-    n := slots.len
-    $tile_bg := aq_sel_i(dark, 0x71717A, 0xA1A1AA)
-    $gly_fg := aq_sel_i(dark, 0x18181B, 0x27272A)
-    if style != 0 {
-        tile_bg = aq_sel_i(dark, 0x3F3F46, 0xCBD5E1)
-        gly_fg = aq_sel_i(dark, 0xE4E4E7, 0x27272A)
-    }
-    for si in 0:n {
+    dis_bg := aq_sel_i(dark, 0x52525B, 0xC4C4CC)
+    hcol := aq_sel_i(mx < bx + 16, 0, 1)
+    hrow := aq_sel_i(my < by + 16, 0, 1)
+    cbg := aq_save_bg_rect_u32(base, bx + 12, by + 12, 8, 8)
+    for si in 0:4 {
         kind := slots[si]
-        $tx_i := bx
-        $ty_i := by
-        $tw_i := 32
-        $th_i := 32
-        $mask := 15
-        if n == 2 {
-            tx_i = bx + si * 16
-            tw_i = 16
-            mask = aq_sel_i(si == 0, 9, 6)
-        } else if n >= 3 {
-            col := si % 2
-            row := si / 2
-            tx_i = bx + col * 16
-            ty_i = by + row * 16
-            tw_i = 16
-            th_i = 16
-            if si == 0 { mask = 1 }
-            else if si == 1 { mask = 2 }
-            else if si == 2 { mask = 8 }
-            else { mask = 4 }
-        }
-        bh := mx >= tx_i && mx < tx_i + tw_i && my >= ty_i && my < ty_i + th_i
-        $fill := tile_bg
-        $fg := gly_fg
-        if kind == AQ_WBTN_PIN && pinned {
-            fill = aq_sel_i(bh, 0x1D4ED8, 0x2563EB)
-            fg = 0xFFFFFF
-        } else if bh {
+        enabled := aq_win_ctrl_slot_enabled(show_min, show_max, show_pin, kind)
+        col := si % 2
+        row := si / 2
+        $mask := 4
+        if si == 0 { mask = 1 } else if si == 1 { mask = 2 } else if si == 2 { mask = 8 }
+        bh := enabled && col == hcol && row == hrow
+        tw_i := aq_sel_i(bh, 16, 15)
+        th_i := aq_sel_i(bh, 16, 15)
+        tx_i := aq_sel_i(col == 0, bx, bx + 32 - tw_i)
+        ty_i := aq_sel_i(row == 0, by, by + 32 - th_i)
+        $fill := dis_bg
+        $fg := 0x4D0000
+        if enabled {
             if kind == AQ_WBTN_CLOSE {
-                fill = 0xFF5F57
-                fg = 0x4D0000
-            } else if kind == AQ_WBTN_MIN {
-                fill = 0xFEBC2E
-                fg = 0x6B4400
+                fill = aq_sel_i(dark, aq_sel_i(bh, 0xFF5F57, 0xC94A44), aq_sel_i(bh, 0xE5433B, 0xED6A63))
             } else if kind == AQ_WBTN_MAX {
-                fill = 0x28C840
+                fill = aq_sel_i(dark, aq_sel_i(bh, 0x28C840, 0x1F9E34), aq_sel_i(bh, 0x1DAB32, 0x3CC452))
                 fg = 0x064E18
+            } else if kind == AQ_WBTN_MIN {
+                fill = aq_sel_i(dark, aq_sel_i(bh, 0xFEBC2E, 0xCC9320), aq_sel_i(bh, 0xE09B14, 0xF4BE46))
+                fg = 0x6B4400
             } else if kind == AQ_WBTN_PIN {
-                fill = 0x38BDF8
-                fg = 0x082F49
+                if pinned {
+                    fill = aq_sel_i(dark, aq_sel_i(bh, 0x3B82F6, 0x2563EB), aq_sel_i(bh, 0x1D4ED8, 0x3B82F6))
+                    fg = 0xFFFFFF
+                } else {
+                    fill = aq_sel_i(dark, aq_sel_i(bh, 0x38BDF8, 0x258FC2), aq_sel_i(bh, 0x0D92D4, 0x52BFF2))
+                    fg = 0x082F49
+                }
             }
         }
-        aq_fill_quad_tile(base, f64(tx_i), f64(ty_i), f64(tw_i), f64(th_i), 8.0, mask, fill)
-        cx := f64(tx_i) + f64(tw_i) * 0.5
-        cy := f64(ty_i) + f64(th_i) * 0.5
-        if kind == AQ_WBTN_CLOSE {
-            cr := aq_sel_f(n <= 1, 5.0, 3.0)
-            aq_draw_seg(base, cx - cr, cy - cr, cx + cr, cy + cr, 1.4, fg, 240)
-            aq_draw_seg(base, cx + cr, cy - cr, cx - cr, cy + cr, 1.4, fg, 240)
-        } else if kind == AQ_WBTN_MIN {
-            aq_draw_seg(base, cx - 3.0, cy, cx + 3.0, cy, 1.4, fg, 240)
-        } else if kind == AQ_WBTN_MAX {
-            if zoomed {
-                aq_stroke_rrect(base, cx - 3.2, cy - 1.4, 4.8, 4.8, 0.6, 1.15, fg, 240)
-                aq_draw_seg(base, cx - 1.4, cy - 3.0, cx + 3.2, cy - 3.0, 1.15, fg, 240)
-                aq_draw_seg(base, cx + 3.2, cy - 3.0, cx + 3.2, cy + 1.5, 1.15, fg, 240)
-            } else {
-                pr := 3.0
-                aq_draw_seg(base, cx - pr, cy, cx + pr, cy, 1.35, fg, 240)
-                aq_draw_seg(base, cx, cy - pr, cx, cy + pr, 1.35, fg, 240)
+        aq_fill_shaded_quad_tile(base, f64(tx_i), f64(ty_i), f64(tw_i), f64(th_i), 7.0, mask, fill)
+        if bh {
+            cx := f64(tx_i) + f64(tw_i) * 0.5
+            cy := f64(ty_i) + f64(th_i) * 0.5
+            if kind == AQ_WBTN_CLOSE {
+                aq_draw_seg(base, cx - 3.0, cy - 3.0, cx + 3.0, cy + 3.0, 1.4, fg, 240)
+                aq_draw_seg(base, cx + 3.0, cy - 3.0, cx - 3.0, cy + 3.0, 1.4, fg, 240)
+            } else if kind == AQ_WBTN_MIN {
+                aq_draw_seg(base, cx - 3.0, cy, cx + 3.0, cy, 1.4, fg, 240)
+            } else if kind == AQ_WBTN_MAX {
+                if zoomed {
+                    aq_stroke_rrect(base, cx - 3.2, cy - 1.4, 4.8, 4.8, 0.6, 1.15, fg, 240)
+                    aq_draw_seg(base, cx - 1.4, cy - 3.0, cx + 3.2, cy - 3.0, 1.15, fg, 240)
+                    aq_draw_seg(base, cx + 3.2, cy - 3.0, cx + 3.2, cy + 1.5, 1.15, fg, 240)
+                } else {
+                    pr := 3.0
+                    aq_draw_seg(base, cx - pr, cy, cx + pr, cy, 1.35, fg, 240)
+                    aq_draw_seg(base, cx, cy - pr, cx, cy + pr, 1.35, fg, 240)
+                }
+            } else if kind == AQ_WBTN_PIN {
+                aq_fill_rrect(base, cx - 1.8, cy - 3.0, 3.6, 2.4, 0.6, fg, 245)
+                aq_draw_seg(base, cx - 3.2, cy, cx + 3.2, cy, 1.3, fg, 245)
+                aq_draw_seg(base, cx, cy + 0.2, cx, cy + 3.2, 1.25, fg, 245)
             }
-        } else if kind == AQ_WBTN_PIN {
-            aq_fill_rrect(base, cx - 1.8, cy - 3.0, 3.6, 2.4, 0.6, fg, 245)
-            aq_draw_seg(base, cx - 3.2, cy, cx + 3.2, cy, 1.3, fg, 245)
-            aq_draw_seg(base, cx, cy + 0.2, cx, cy + 3.2, 1.25, fg, 245)
         }
     }
+    aq_restore_circle_cutout_u32(base, &cbg, bx + 12, by + 12, 8, 8, bx + 16, by + 16, 3)
 }
 
 fn aq_draw_resize_grip(base *raw u32, wx int, wy int, ww int, wh int, rgb int) {
