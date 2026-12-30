@@ -1,6 +1,6 @@
 module: xuscope
 version: !ver 0.1.3
-xu: !ver 0.21.4
+xu: !ver 0.21.7
 
 require:
   xuos: "file:../.."
