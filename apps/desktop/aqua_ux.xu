@@ -930,6 +930,9 @@ pub fn (d $&AqDesktop) save_desktop_prefs() {
             "accent=" + str(d.accent_idx) + "\n" +
             "wp=" + str(d.wp_theme) + "\n" +
             "winctrl=" + str(d.win_ctrl_style) + "\n" +
+            "winctrl_min=" + aq_sel_s(d.win_ctrl_show_min, "1", "0") + "\n" +
+            "winctrl_max=" + aq_sel_s(d.win_ctrl_show_max, "1", "0") + "\n" +
+            "winctrl_pin=" + aq_sel_s(d.win_ctrl_show_pin, "1", "0") + "\n" +
             "dock_mode=" + str(d.dock_mode) + "\n" +
             "dock_size=" + str(d.dock_size) + "\n" +
             "dock_mag=" + aq_sel_s(d.dock_magnify, "1", "0") + "\n" +
@@ -974,6 +977,12 @@ pub fn (d $&AqDesktop) load_desktop_prefs() {
                 }
             } else if k == "winctrl" {
                 d.win_ctrl_style = aq_clamp_i(aq_parse_int(&v), 0, 1)
+            } else if k == "winctrl_min" {
+                d.win_ctrl_show_min = v == "1"
+            } else if k == "winctrl_max" {
+                d.win_ctrl_show_max = v == "1"
+            } else if k == "winctrl_pin" {
+                d.win_ctrl_show_pin = v == "1"
             } else if k == "dock_mode" {
                 d.dock_mode = aq_clamp_i(aq_parse_int(&v), 0, 2)
                 d.dock_revealed = d.dock_mode == 2
@@ -1361,7 +1370,8 @@ pub fn (d $&AqDesktop) handle_auth_modal_click(mx int, my int) bool {
             }
         }
     }
-    if mx >= cx + mw - 188 && mx <= cx + mw - 108 && my >= cy + mh - 46 && my <= cy + mh - 16 {
+    if (mx >= cx + 14 && mx <= cx + 36 && my >= cy + 14 && my <= cy + 36) ||
+       (mx >= cx + mw - 188 && mx <= cx + mw - 108 && my >= cy + mh - 46 && my <= cy + mh - 16) {
         d.auth_modal_mode = 0
         d.auth_input_a = ""
         d.auth_input_b = ""
@@ -1463,6 +1473,20 @@ pub fn (d $&AqDesktop) handle_settings_click(mx int, my int) bool {
                     d.invalidate_scene()
                     <-
                 }
+            }
+        } else if my >= py + 270 && my <= py + 298 {
+            if mx >= px + 132 && mx <= px + 230 {
+                d.win_ctrl_show_min = !d.win_ctrl_show_min
+                d.save_desktop_prefs()
+                d.invalidate_scene()
+            } else if mx >= px + 238 && mx <= px + 336 {
+                d.win_ctrl_show_max = !d.win_ctrl_show_max
+                d.save_desktop_prefs()
+                d.invalidate_scene()
+            } else if mx >= px + 344 && mx <= px + 442 {
+                d.win_ctrl_show_pin = !d.win_ctrl_show_pin
+                d.save_desktop_prefs()
+                d.invalidate_scene()
             }
         }
     } else if d.settings_tab == 1 {
@@ -2131,12 +2155,12 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
     }
 
     $wins := []AqWin{}
-    wins.push(AqWin{x: 48,  y: 54,  w: 640, h: 420, sx: 48,  sy: 54,  sw: 640, sh: 420, min_w: 440, min_h: 240, vis: 0, zoomed: false})
-    wins.push(AqWin{x: 320, y: 120, w: 380, h: 420, sx: 320, sy: 120, sw: 380, sh: 420, min_w: 320, min_h: 360, vis: 1, zoomed: false})
-    wins.push(AqWin{x: 112, y: 96,  w: 680, h: 420, sx: 112, sy: 96,  sw: 680, sh: 420, min_w: 360, min_h: 170, vis: 0, zoomed: false})
-    wins.push(AqWin{x: 160, y: 110, w: 600, h: 400, sx: 160, sy: 110, sw: 600, sh: 400, min_w: 470, min_h: 300, vis: 0, zoomed: false})
-    wins.push(AqWin{x: 140, y: 90,  w: 640, h: 430, sx: 140, sy: 90,  sw: 640, sh: 430, min_w: 500, min_h: 290, vis: 0, zoomed: false})
-    wins.push(AqWin{x: 80,  y: 60,  w: 760, h: 480, sx: 80,  sy: 60,  sw: 760, sh: 480, min_w: 540, min_h: 340, vis: 0, zoomed: false})
+    wins.push(AqWin{x: 48,  y: 54,  w: 640, h: 420, sx: 48,  sy: 54,  sw: 640, sh: 420, min_w: 440, min_h: 240, vis: 0, zoomed: false, pinned: false})
+    wins.push(AqWin{x: 320, y: 120, w: 380, h: 420, sx: 320, sy: 120, sw: 380, sh: 420, min_w: 320, min_h: 360, vis: 1, zoomed: false, pinned: false})
+    wins.push(AqWin{x: 112, y: 96,  w: 680, h: 420, sx: 112, sy: 96,  sw: 680, sh: 420, min_w: 360, min_h: 170, vis: 0, zoomed: false, pinned: false})
+    wins.push(AqWin{x: 160, y: 110, w: 600, h: 400, sx: 160, sy: 110, sw: 600, sh: 400, min_w: 470, min_h: 300, vis: 0, zoomed: false, pinned: false})
+    wins.push(AqWin{x: 140, y: 90,  w: 640, h: 430, sx: 140, sy: 90,  sw: 640, sh: 430, min_w: 500, min_h: 290, vis: 0, zoomed: false, pinned: false})
+    wins.push(AqWin{x: 80,  y: 60,  w: 760, h: 480, sx: 80,  sy: 60,  sw: 760, sh: 480, min_w: 540, min_h: 340, vis: 0, zoomed: false, pinned: false})
     aq_default_win_geometry($&wins)
 
     $hist := []f64{}
@@ -2225,6 +2249,9 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
         wp_theme: 0,
         accent_idx: 0,
         win_ctrl_style: 0,
+        win_ctrl_show_min: true,
+        win_ctrl_show_max: true,
+        win_ctrl_show_pin: true,
         dock_mode: 0,
         dock_revealed: false,
         dock_size: 1,
@@ -2475,6 +2502,36 @@ pub fn (d $&AqDesktop) focus_desk() {
     }
 }
 
+pub fn (d $&AqDesktop) normalize_win_order() {
+    $norm := []int{}
+    $pinned := []int{}
+    for id in d.win_order {
+        if id >= 0 && id < d.wins.len && d.wins[id].pinned {
+            pinned.push(id)
+        } else {
+            norm.push(id)
+        }
+    }
+    for id in pinned {
+        norm.push(id)
+    }
+    d.win_order = norm
+}
+
+pub fn (d $&AqDesktop) toggle_win_pin(wid int) {
+    if wid < 0 || wid >= d.wins.len { << }
+    d.wins[wid].pinned = !d.wins[wid].pinned
+    $no := []int{}
+    for id in d.win_order {
+        if id != wid { no.push(id) }
+    }
+    no.push(wid)
+    d.win_order = no
+    d.normalize_win_order()
+    d.show_hud(aq_sel_s(d.wins[wid].pinned, aq_tr(d.is_zh, "Window pinned on top", "窗口已固顶"), aq_tr(d.is_zh, "Window unpinned", "已取消固顶")))
+    d.invalidate_scene()
+}
+
 pub fn (d $&AqDesktop) focus_win(wid int) {
     if wid == 5 {
         d.browser_open_url("", false)
@@ -2503,6 +2560,7 @@ pub fn (d $&AqDesktop) focus_win(wid int) {
         }
         no.push(wid)
         d.win_order = no
+        d.normalize_win_order()
         d.invalidate_scene()
     } else if prev_app != d.active_app_id() {
         d.menubar_cache_sig = -999999

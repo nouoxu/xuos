@@ -280,7 +280,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "Serial Console (Shell)" }
         if key == "live_lock" { << "[LIVE ROOT · LOCKED]" }
         if key == "footer" { << "Enter: Continue · ↑↓: Disk · Esc / Cmd+Q: Exit · Switch to Custom / Advanced for manual GPT" }
-        if key == "w_hdr" { << "Welcome to XUOS v0.82.0 Installation" }
+        if key == "w_hdr" { << "Welcome to XUOS v0.82.1 Installation" }
         if key == "w_sub" { << "Inspect firmware, storage controllers, and installation payload readiness before touching disks." }
         if key == "rescan" { << "Rescan Disks" }
         if key == "s1_hdr" { << "Select Target Installation Disk" }

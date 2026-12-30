@@ -609,7 +609,8 @@ fn (d $&AqDesktop) render_quicklook(base *raw u32, fstack &font.FontStack, atl $
     aq_fill_rrect(base, f64(qx), f64(qy), f64(qw), f64(qh), 16.0, bg, 238)
 
     hov_cl := mx >= qx + 12 && mx <= qx + 30 && my >= qy + 12 && my <= qy + 30
-    aq_fill_circle(base, f64(qx + 21), f64(qy + 21), 6.5, aq_sel_i(hov_cl, 0xEF4444, 0xFF5F57), 255)
+    aq_fill_rrect(base, f64(qx + 21) - 6.5, f64(qy + 21) - 6.5, 13.0, 13.0, 3.5, aq_sel_i(hov_cl, 0xEF4444, 0xFF5F57), 255)
+    aq_stroke_rrect(base, f64(qx + 21) - 6.5, f64(qy + 21) - 6.5, 13.0, 13.0, 3.5, 0.9, 0xE0443E, 210)
     aq_draw_seg(base, f64(qx) + 18.5, f64(qy) + 18.5, f64(qx) + 23.5, f64(qy) + 23.5, 1.3, 0x4D0000, 220)
     aq_draw_seg(base, f64(qx) + 23.5, f64(qy) + 18.5, f64(qx) + 18.5, f64(qy) + 23.5, 1.3, 0x4D0000, 220)
 

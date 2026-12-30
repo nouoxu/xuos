@@ -124,7 +124,7 @@ fn (d $&AqDesktop) render_finder(base *raw u32, fstack &font.FontStack, atl $&fo
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 20, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright())
+    aq_draw_win_controls(base, wx, wy, ww, 21, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[0].pinned, d.wins[0].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 0, &d.dock_sprites)
 
     btn_bg := aq_sel_i(d.dark_mode, 0x232030, 0xFFFFFF)
     can_back := d.nav_pos > 0
@@ -401,7 +401,7 @@ fn (d $&AqDesktop) render_about_mac(base *raw u32, fstack &font.FontStack, atl $
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 18, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright())
+    aq_draw_win_controls(base, wx, wy, ww, 18, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[1].pinned, d.wins[1].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 1, &d.dock_sprites)
 
     hero := aq_tr(d.is_zh, "XUOS Hallmark", "XUOS 器铭 (Hallmark)")
     hw := aq_text_width(fstack, atl, 21.0, &hero)
@@ -503,12 +503,12 @@ fn (d $&AqDesktop) render_terminal(base *raw u32, fstack &font.FontStack, atl $&
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 17, active, mx, my, true, d.win_ctrl_style, d.accent_bright())
+    aq_draw_win_controls(base, wx, wy, ww, 17, active, mx, my, true, d.win_ctrl_style, d.accent_bright(), d.wins[2].pinned, d.wins[2].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 2, &d.dock_sprites)
 
     $ttl := aq_tr(d.is_zh, "Prompt — ", "令台 — ") + d.term_cwd
     if d.term_scroll > 0 { ttl = ttl + "  [Scroll -" + str(d.term_scroll) + "]" }
     tw := aq_text_width(fstack, atl, 12.5, &ttl)
-    aq_draw_text_clipped(base, fstack, atl, f64(wx) + f64(ww) * 0.5 - tw * 0.5, f64(wy + 9), 12.5, 0xCBD5E1, 245, true, &ttl, wx + 76, wy, wx + ww - 16, wy + 34)
+    aq_draw_text_clipped(base, fstack, atl, f64(wx) + f64(ww) * 0.5 - tw * 0.5, f64(wy + 9), 12.5, 0xCBD5E1, 245, true, &ttl, wx + aq_win_ctrl_left_inset_for(17), wy, wx + ww - 16, wy + 34)
 
     line_h := 19
     max_lines := aq_max_i(2, (wh - 46) / line_h - 1)
@@ -650,7 +650,7 @@ fn (d $&AqDesktop) render_activity_mon(base *raw u32, fstack &font.FontStack, at
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 19, active, mx, my, true, d.win_ctrl_style, d.accent_bright())
+    aq_draw_win_controls(base, wx, wy, ww, 19, active, mx, my, true, d.win_ctrl_style, d.accent_bright(), d.wins[3].pinned, d.wins[3].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 3, &d.dock_sprites)
 
     seg_x0 := wx + ww - 306
     seg_lbls := [i18n_tr(&d.locale_code, "act.tab_cpu"), i18n_tr(&d.locale_code, "act.tab_mem"), i18n_tr(&d.locale_code, "act.tab_log")]
@@ -663,11 +663,12 @@ fn (d $&AqDesktop) render_activity_mon(base *raw u32, fstack &font.FontStack, at
         }
         lb := seg_lbls[ti]
         lw_i := aq_text_width(fstack, atl, 11.8, &lb)
-        aq_draw_text_clipped(base, fstack, atl, f64(tx_i + 46) - lw_i * 0.5, f64(wy + 11), 11.8, aq_sel_i(sel_t, 0xFFFFFF, 0x94A3B8), 255, sel_t, &lb, wx + 76, wy, wx + ww - 8, wy + 38)
+        aq_draw_text_clipped(base, fstack, atl, f64(tx_i + 46) - lw_i * 0.5, f64(wy + 11), 11.8, aq_sel_i(sel_t, 0xFFFFFF, 0x94A3B8), 255, sel_t, &lb, wx + aq_win_ctrl_left_inset_for(19), wy, wx + ww - 8, wy + 38)
     }
 
     ttl := i18n_tr(&d.locale_code, "act.title")
-    aq_draw_text_clipped(base, fstack, atl, f64(wx + 82), f64(wy + 10), 13.0, 0xF8FAFC, 255, true, &ttl, wx + 76, wy, seg_x0 - 8, wy + 38)
+    act_lx := aq_win_ctrl_left_inset_for(19)
+    aq_draw_text_clipped(base, fstack, atl, f64(wx + act_lx + 4), f64(wy + 10), 13.0, 0xF8FAFC, 255, true, &ttl, wx + act_lx, wy, seg_x0 - 8, wy + 38)
 
     gx := f64(wx + 16)
     gy := f64(wy + 48)
@@ -825,17 +826,18 @@ fn (d $&AqDesktop) render_xu_editor(base *raw u32, fstack &font.FontStack, atl $
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 20, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright())
+    aq_draw_win_controls(base, wx, wy, ww, 20, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[4].pinned, d.wins[4].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 4, &d.dock_sprites)
 
+    ed_lx := aq_win_ctrl_left_inset_for(20)
     is_xu_src := aq_ends_with(&d.ed_path, ".xu")
+    $ttl_x := wx + ed_lx
     if is_xu_src {
-        aq_blit_rgba_sprite(base, &d.xu_src_icon, 16, 18, wx + 76, wy + 11)
-    } else {
-        aq_blit_rgba_sprite(base, &d.xu_menu_brand, 22, 22, wx + 74, wy + 9)
+        aq_blit_rgba_sprite(base, &d.xu_src_icon, 16, 18, wx + ed_lx, wy + 11)
+        ttl_x = wx + ed_lx + 22
     }
     $ttl := aq_tr(d.is_zh, "Forge — ", "天工 — ") + d.ed_path
     if d.ed_dirty { ttl = ttl + " *" }
-    aq_draw_text_clipped(base, fstack, atl, f64(wx + 98), f64(wy + 11), 12.8, fg, 255, true, &ttl, wx + 96, wy, wx + ww - 292, wy + 38)
+    aq_draw_text_clipped(base, fstack, atl, f64(ttl_x), f64(wy + 11), 12.8, fg, 255, true, &ttl, wx + ed_lx - 2, wy, wx + ww - 292, wy + 38)
 
     b_y := wy + 8
     b1_x := wx + ww - 284
@@ -1240,15 +1242,28 @@ fn (d $&AqDesktop) render_settings_window(base *raw u32, fstack &font.FontStack,
             aq_fill_rrect(base, f64(wx_b), f64(py + 181), 132.0, 24.0, 6.0, aq_sel_i(sel_w, acc_r, bg), 235)
             aq_text(base, fstack, atl, f64(wx_b + 12), f64(py + 186), 11.4, aq_sel_i(sel_w, 0xFFFFFF, fg), 255, sel_w, wp_lbls[wi])
         }
-        // Window Controls Style
-        aq_fill_rrect(base, f64(px), f64(py + 224), f64(pw), 46.0, 10.0, card, 236)
-        aq_stroke_rrect(base, f64(px), f64(py + 224), f64(pw), 46.0, 10.0, 1.0, bdr, 180)
+        // Window Controls Style & System-Level Optional Buttons
+        aq_fill_rrect(base, f64(px), f64(py + 224), f64(pw), 86.0, 10.0, card, 236)
+        aq_stroke_rrect(base, f64(px), f64(py + 224), f64(pw), 86.0, 10.0, 1.0, bdr, 180)
         aq_text(base, fstack, atl, f64(px + 12), f64(py + 239), 12.0, fg, 255, true, aq_tr(d.is_zh, "Window Controls", "窗口控制按钮"))
         for ci in 0:2 {
             bx_c := px + 204 + ci * 120
             sel_c := d.win_ctrl_style == ci
             aq_fill_rrect(base, f64(bx_c), f64(py + 234), 112.0, 26.0, 7.0, aq_sel_i(sel_c, acc_r, bg), 235)
-            aq_text(base, fstack, atl, f64(bx_c + 12), f64(py + 240), 11.4, aq_sel_i(sel_c, 0xFFFFFF, fg), 255, sel_c, aq_sel_s(ci == 0, aq_tr(d.is_zh, "XU Geo", "XU 几何"), aq_tr(d.is_zh, "Dots", "经典圆点")))
+            aq_text(base, fstack, atl, f64(bx_c + 12), f64(py + 240), 11.4, aq_sel_i(sel_c, 0xFFFFFF, fg), 255, sel_c, aq_sel_s(ci == 0, aq_tr(d.is_zh, "XU Color", "XU 彩色"), aq_tr(d.is_zh, "XU Mono", "XU 极简")))
+        }
+        aq_text(base, fstack, atl, f64(px + 12), f64(py + 276), 11.2, sub, 235, false, aq_tr(d.is_zh, "Optional Buttons", "可选按钮"))
+        opt_xs := [px + 132, px + 238, px + 344]
+        opt_on := [d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin]
+        opt_col := [0xFEBC2E, 0x28C840, 0x2563EB]
+        opt_lbl := [aq_tr(d.is_zh, "Minimize", "最小化"), aq_tr(d.is_zh, "Maximize", "最大化"), aq_tr(d.is_zh, "Keep Top", "固顶")]
+        for oi in 0:3 {
+            on := opt_on[oi]
+            ox := opt_xs[oi]
+            aq_fill_rrect(base, f64(ox), f64(py + 270), 98.0, 28.0, 7.0, aq_sel_i(on, acc_r, bg), aq_sel_i(on, 225, 235))
+            aq_stroke_rrect(base, f64(ox), f64(py + 270), 98.0, 28.0, 7.0, 1.0, aq_sel_i(on, opt_col[oi], bdr), 210)
+            aq_fill_rrect(base, f64(ox + 10), f64(py + 280), 8.0, 8.0, 2.0, aq_sel_i(on, opt_col[oi], 0x64748B), 255)
+            aq_text(base, fstack, atl, f64(ox + 24), f64(py + 277), 11.2, aq_sel_i(on, 0xFFFFFF, fg), 255, on, opt_lbl[oi])
         }
     } else if d.settings_tab == 1 {
         aq_text(base, fstack, atl, f64(px), f64(py), 13.8, fg, 255, true, aq_tr(d.is_zh, "Left Dock Behavior & Reorder", "左侧 Dock 行为与拖拽排序"))
@@ -1617,7 +1632,20 @@ fn (d $&AqDesktop) render_auth_modal(base *raw u32, fstack &font.FontStack, atl 
         l0 = aq_tr(d.is_zh, "Admin Username", "管理员账户名")
         l1 = aq_tr(d.is_zh, "Admin Password", "管理员密码")
     }
-    aq_text(base, fstack, atl, f64(cx + 22), f64(cy + 18), 14.0, fg, 255, true, title)
+    cl_hov := mx >= cx + 14 && mx <= cx + 36 && my >= cy + 14 && my <= cy + 36
+    if cl_hov {
+        aq_fill_rrect(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, 0xFF5F57, 255)
+        aq_stroke_rrect(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, 1.0, 0xE0443E, 235)
+        aq_draw_seg(base, f64(cx) + 21.5, f64(cy) + 21.5, f64(cx) + 28.5, f64(cy) + 28.5, 1.4, 0x4D0000, 240)
+        aq_draw_seg(base, f64(cx) + 28.5, f64(cy) + 21.5, f64(cx) + 21.5, f64(cy) + 28.5, 1.4, 0x4D0000, 240)
+    } else {
+        idle_bg := aq_sel_i(dark, 0x71717A, 0xA1A1AA)
+        idle_gly := aq_sel_i(dark, 0x18181B, 0x27272A)
+        aq_fill_rrect(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, idle_bg, 255)
+        aq_draw_seg(base, f64(cx) + 21.5, f64(cy) + 21.5, f64(cx) + 28.5, f64(cy) + 28.5, 1.35, idle_gly, 230)
+        aq_draw_seg(base, f64(cx) + 28.5, f64(cy) + 21.5, f64(cx) + 21.5, f64(cy) + 28.5, 1.35, idle_gly, 230)
+    }
+    aq_text(base, fstack, atl, f64(cx + 44), f64(cy + 18), 14.0, fg, 255, true, title)
 
     // Field 0
     aq_text(base, fstack, atl, f64(cx + 22), f64(cy + 52), 11.0, sub, 240, false, l0)

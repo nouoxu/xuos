@@ -522,7 +522,7 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
                 $tly := 18
                 if wid == 0 {
                     hdr_h = 42
-                    tly = 20
+                    tly = 21
                 } else if wid == 2 {
                     hdr_h = 34
                     tly = 17
@@ -538,22 +538,25 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
                 }
 
                 if my <= wy + hdr_h {
-                    if my >= wy + tly - 8 && my <= wy + tly + 8 {
-                        if mx >= wx + 12 && mx <= wx + 28 {
-                            d.wins[wid].vis = 0
-                            d.invalidate_scene()
-                            << true
-                        }
-                        if mx >= wx + 32 && mx <= wx + 48 {
-                            d.wins[wid].vis = 2
-                            d.invalidate_scene()
-                            d.show_hud("Minimized window to Dock")
-                            << true
-                        }
-                        if mx >= wx + 52 && mx <= wx + 68 {
-                            d.toggle_zoom(wid)
-                            << true
-                        }
+                    wbtn := aq_win_ctrl_hit_btn(d, wx, wy, tly, mx, my)
+                    if wbtn == AQ_WBTN_CLOSE {
+                        d.wins[wid].vis = 0
+                        d.invalidate_scene()
+                        << true
+                    }
+                    if wbtn == AQ_WBTN_MIN {
+                        d.wins[wid].vis = 2
+                        d.invalidate_scene()
+                        d.show_hud("Minimized window to Dock")
+                        << true
+                    }
+                    if wbtn == AQ_WBTN_MAX {
+                        d.toggle_zoom(wid)
+                        << true
+                    }
+                    if wbtn == AQ_WBTN_PIN {
+                        d.toggle_win_pin(wid)
+                        << true
                     }
 
                     if wid == 5 {

@@ -81,6 +81,11 @@ struct ScopeState {
     log_filter string
     log_filter_focused bool
     refresh_mode int
+    show_min bool
+    show_max bool
+    show_pin bool
+    pinned bool
+    maximized bool
     mx int
     my int
 }
@@ -179,6 +184,56 @@ fn fill_circle(base *raw u32, cx int, cy int, r int, rgb int, alpha int) {
             dx := px - cx
             if dx * dx + dy2 <= r2 {
                 blend_px(base, row + px, rgb, alpha)
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+fn fill_rrect_btn(base *raw u32, x int, y int, w int, h int, r int, fill int, bdr int, alpha int) {
+    if w <= 0 || h <= 0 || alpha <= 0 { << }
+    sw := sc_w()
+    sh := sc_h()
+    outer2 := (r * 4) * (r * 4)
+    inner := max_i(0, r - 1) * 4
+    inner2 := inner * inner
+    y0 := clamp_i(y, 0, sh)
+    y1 := clamp_i(y + h, 0, sh)
+    x0 := clamp_i(x, 0, sw)
+    x1 := clamp_i(x + w, 0, sw)
+    $py := y0
+    while py < y1 {
+        ly := py - y
+        row := py * sw
+        $px := x0
+        while px < x1 {
+            lx := px - x
+            $cdx := -1
+            $cdy := -1
+            if lx < r { cdx = r - 1 - lx } else if lx >= w - r { cdx = lx - (w - r) }
+            if ly < r { cdy = r - 1 - ly } else if ly >= h - r { cdy = ly - (h - r) }
+            if cdx >= 0 && cdy >= 0 {
+                $fh := 0
+                $bh := 0
+                for sy in 0:4 {
+                    sdy := cdy * 4 + sy
+                    sdy2 := sdy * sdy
+                    for sx in 0:4 {
+                        sdx := cdx * 4 + sx
+                        d2 := sdx * sdx + sdy2
+                        if d2 <= outer2 {
+                            if d2 >= inner2 { bh += 1 } else { fh += 1 }
+                        }
+                    }
+                }
+                if bh + fh > 0 {
+                    if fh >= bh { blend_px(base, row + px, fill, (alpha * (fh + bh)) / 16) }
+                    else { blend_px(base, row + px, bdr, (alpha * (fh + bh)) / 16) }
+                }
+            } else {
+                is_edge := lx == 0 || lx == w - 1 || ly == 0 || ly == h - 1
+                blend_px(base, row + px, sel_i(is_edge, bdr, fill), alpha)
             }
             px += 1
         }
@@ -324,6 +379,68 @@ fn draw_tooltip(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, ax
     draw_text(base, fstack, atl, f64(tx + 8), f64(ty + 5), 11.4, 0xF8FAFC, 255, false, txt, tx + 2, ty, tx + tw - 2, ty + th)
 }
 
+fn scope_wc_slots(st &ScopeState) []int {
+    $out := [0]
+    if st.show_max { out.push(2) }
+    if st.show_min { out.push(1) }
+    if st.show_pin { out.push(3) }
+    << out
+}
+
+fn scope_wc_slot_center(n int, si int, out_cx $&int, out_cy $&int) {
+    if n <= 1 {
+        *out_cx = 28
+        *out_cy = 28
+        <<
+    }
+    if n == 2 {
+        *out_cx = 20 + si * 16
+        *out_cy = 28
+        <<
+    }
+    col := si % 2
+    row := si / 2
+    *out_cx = 20 + col * 16
+    *out_cy = 20 + row * 16
+}
+
+fn scope_wc_hit_btn(st &ScopeState, mx int, my int) int {
+    if mx < 12 || mx >= 44 || my < 12 || my >= 44 { << -1 }
+    slots := scope_wc_slots(st)
+    n := slots.len
+    if n <= 1 { << slots[0] }
+    if n == 2 { << slots[sel_i(mx < 28, 0, 1)] }
+    si := sel_i(my < 28, 0, 1) * 2 + sel_i(mx < 28, 0, 1)
+    if si < n { << slots[si] }
+    << -1
+}
+
+fn scope_load_wc_prefs(out_min $&bool, out_max $&bool, out_pin $&bool) {
+    raw := try_read_ro("/tmp/desktop.conf", "")
+    if raw.len == 0 { << }
+    lines := strings.split(&raw, "\n")
+    for ln in lines {
+        eq := strings.index_of(&ln, "=")
+        if eq > 0 && eq + 1 < ln.len {
+            k := ln[0:eq]
+            v := ln[eq + 1 : ln.len]
+            if k == "winctrl_min" { *out_min = v == "1" }
+            else if k == "winctrl_max" { *out_max = v == "1" }
+            else if k == "winctrl_pin" { *out_pin = v == "1" }
+        }
+    }
+}
+
+// mask bits: 1=TL, 2=TR, 4=BR, 8=BL
+fn fill_quad_tile(base *raw u32, x int, y int, w int, h int, r int, mask int, fill int) {
+    er := min_i(r, min_i(w, h) / 2)
+    fill_rrect_btn(base, x, y, w, h, er, fill, fill, 255)
+    if (mask & 1) == 0 { fill_rect(base, x, y, er, er, fill, 255) }
+    if (mask & 2) == 0 { fill_rect(base, x + w - er, y, er, er, fill, 255) }
+    if (mask & 4) == 0 { fill_rect(base, x + w - er, y + h - er, er, er, fill, 255) }
+    if (mask & 8) == 0 { fill_rect(base, x, y + h - er, er, er, fill, 255) }
+}
+
 fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
                            mfstack &font.FontStack, matl $&font.GlyphAtlas) {
     // Obsidian Canvas background
@@ -333,16 +450,100 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
     fill_rect(base, 0, 0, sc_w(), 56, xdf.XU_DARK_SURFACE, 255)
     fill_rect(base, 0, 55, sc_w(), 1, xdf.XU_DARK_BORDER, 255)
 
-    // Traffic lights (Red closes app and returns to Lattice)
-    hov_close := st.mx >= 14 && st.mx <= 34 && st.my >= 18 && st.my <= 38
-    fill_circle(base, 24, 28, 7, sel_i(hov_close, 0xFF3B30, 0xFF5F57), 255)
-    fill_circle(base, 46, 28, 7, 0xFEBC2E, 210)
-    fill_circle(base, 68, 28, 7, 0x28C840, 210)
+    // Default Scope official LOGO (32x32 vertically centered with equal left margin in 56px header); hovering reveals joined quadrant buttons
+    hov_ctrl := st.mx >= 12 && st.mx < 44 && st.my >= 12 && st.my < 44
+    if !hov_ctrl {
+        fill_quad_tile(base, 12, 12, 32, 32, 8, 15, 0x131926)
+        draw_line(base, 17, 29, 22, 29, xdf.XU_SUCCESS, 255)
+        draw_line(base, 22, 29, 25, 20, 0x34D399, 255)
+        draw_line(base, 25, 20, 29, 35, xdf.XU_SKY, 255)
+        draw_line(base, 29, 35, 32, 25, 0x34D399, 255)
+        draw_line(base, 32, 25, 34, 29, xdf.XU_SUCCESS, 255)
+        draw_line(base, 34, 29, 39, 29, xdf.XU_SUCCESS, 255)
+        if st.pinned {
+            fill_circle(base, 38, 38, 3, 0x131926, 255)
+            fill_circle(base, 38, 38, 2, 0x2563EB, 255)
+        }
+    } else {
+        slots := scope_wc_slots(st)
+        n := slots.len
+        for si in 0:n {
+            kind := slots[si]
+            $tx := 12
+            $ty := 12
+            $tw := 32
+            $th_i := 32
+            $mask := 15
+            if n == 2 {
+                tx = 12 + si * 16
+                tw = 16
+                mask = sel_i(si == 0, 9, 6)
+            } else if n >= 3 {
+                col := si % 2
+                row := si / 2
+                tx = 12 + col * 16
+                ty = 12 + row * 16
+                tw = 16
+                th_i = 16
+                if si == 0 { mask = 1 }
+                else if si == 1 { mask = 2 }
+                else if si == 2 { mask = 8 }
+                else { mask = 4 }
+            }
+            bh := st.mx >= tx && st.mx < tx + tw && st.my >= ty && st.my < ty + th_i
+            $fill := 0x71717A
+            $fg := 0x18181B
+            if kind == 3 && st.pinned {
+                fill = sel_i(bh, 0x1D4ED8, 0x2563EB)
+                fg = 0xFFFFFF
+            } else if bh {
+                if kind == 0 {
+                    fill = 0xFF5F57
+                    fg = 0x4D0000
+                } else if kind == 1 {
+                    fill = 0xFEBC2E
+                    fg = 0x6B4400
+                } else if kind == 2 {
+                    fill = 0x28C840
+                    fg = 0x064E18
+                } else if kind == 3 {
+                    fill = 0x38BDF8
+                    fg = 0x082F49
+                }
+            }
+            fill_quad_tile(base, tx, ty, tw, th_i, 8, mask, fill)
+            cx := tx + tw / 2
+            cy := ty + th_i / 2
+            if kind == 0 {
+                cr := sel_i(n <= 1, 5, 3)
+                draw_line(base, cx - cr, cy - cr, cx + cr, cy + cr, fg, 235)
+                draw_line(base, cx + cr, cy - cr, cx - cr, cy + cr, fg, 235)
+            } else if kind == 1 {
+                fill_rect(base, cx - 3, cy, 7, 1, fg, 235)
+            } else if kind == 2 {
+                if st.maximized {
+                    fill_rect(base, cx - 1, cy - 3, 5, 1, fg, 235)
+                    fill_rect(base, cx + 3, cy - 3, 1, 5, fg, 235)
+                    fill_rect(base, cx - 4, cy - 1, 5, 1, fg, 235)
+                    fill_rect(base, cx - 4, cy + 3, 5, 1, fg, 235)
+                    fill_rect(base, cx - 4, cy - 1, 1, 5, fg, 235)
+                    fill_rect(base, cx, cy - 1, 1, 5, fg, 235)
+                } else {
+                    fill_rect(base, cx - 3, cy, 7, 1, fg, 235)
+                    fill_rect(base, cx, cy - 3, 1, 7, fg, 235)
+                }
+            } else if kind == 3 {
+                fill_rect(base, cx - 2, cy - 3, 5, 2, fg, 245)
+                fill_rect(base, cx - 3, cy - 1, 7, 1, fg, 245)
+                fill_rect(base, cx, cy, 1, 4, fg, 245)
+            }
+        }
+    }
 
     ttl := scope_tr(&st.loc, "scope.title")
     sub := scope_tr(&st.loc, "scope.subtitle")
-    draw_text(base, fstack, atl, 92.0, 9.0, 17.0, xdf.XU_DARK_TEXT, 255, true, ttl, 84, 0, 480, 56)
-    draw_text(base, fstack, atl, 92.0, 31.0, 11.4, xdf.XU_DARK_MUTED, 235, false, sub, 84, 0, 480, 56)
+    draw_text(base, fstack, atl, 56.0, 9.0, 17.0, xdf.XU_DARK_TEXT, 255, true, ttl, 52, 0, 480, 56)
+    draw_text(base, fstack, atl, 56.0, 31.0, 11.4, xdf.XU_DARK_MUTED, 235, false, sub, 52, 0, 480, 56)
 
     // Capability isolation pill
     cap_txt := scope_tr(&st.loc, "scope.cap_badge")
@@ -695,6 +896,10 @@ fn main() int {
     for i in 0:24 {
         hist.push(0.20 + f64((i * 7) % 19) * 0.016)
     }
+    $wc_min := true
+    $wc_max := true
+    $wc_pin := true
+    scope_load_wc_prefs($&wc_min, $&wc_max, $&wc_pin)
     $st := ScopeState{
         loc: cur_loc + "",
         tab: 0,
@@ -737,6 +942,11 @@ fn main() int {
         log_filter: "",
         log_filter_focused: false,
         refresh_mode: 0,
+        show_min: wc_min,
+        show_max: wc_max,
+        show_pin: wc_pin,
+        pinned: false,
+        maximized: false,
         mx: 640,
         my: 400
     }
@@ -870,17 +1080,25 @@ fn main() int {
             eoff += 16
 
             if ekind == 1 {
+                prev_my := st.my
                 st.mx = ex
                 st.my = ey
-                if ey <= 168 { dirty = true }
+                if ey <= 168 || prev_my <= 168 { dirty = true }
             } else if ekind == 2 {
                 st.mx = ex
                 st.my = ey
-                // Close traffic light or Back to Lattice button
-                if (ex >= 14 && ex <= 34 && ey >= 18 && ey <= 38) ||
-                   (ex >= 1058 && ex <= 1260 && ey >= 13 && ey <= 43) {
+                wbtn := scope_wc_hit_btn(&st, ex, ey)
+                if wbtn == 0 || (ex >= 1058 && ex <= 1260 && ey >= 13 && ey <= 43) {
                     send_exit_reply(&st)
                     << 0
+                }
+                if wbtn == 2 {
+                    st.maximized = !st.maximized
+                    dirty = true
+                }
+                if wbtn == 3 {
+                    st.pinned = !st.pinned
+                    dirty = true
                 }
                 // Quick Log Filter icon
                 if ex >= 922 && ex <= 958 && ey >= 13 && ey <= 43 {

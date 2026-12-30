@@ -1,5 +1,5 @@
 module: xuinstaller
-version: !ver 0.2.1
+version: !ver 0.2.2
 xu: !ver 0.21.4
 
 require:
