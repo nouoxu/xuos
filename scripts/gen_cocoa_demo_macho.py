@@ -18,11 +18,12 @@ def pad(buf: bytearray, size: int) -> None:
 
 def build_macho() -> bytes:
     # Entry machine code at offset 0x400 inside __TEXT:
-    # Calls GOT[0] (_objc_autoreleasePoolPush), GOT[1] (_puts("XuCocoa fallback OK")),
-    # GOT[2] (_objc_autoreleasePoolPop), returns 0 via LC_MAIN exit trampoline.
+    # Exercises 5 chained binds + 1 chained rebase + AppKit sharedApplication/run (fb_presents>=1).
     code = bytearray()
     code_va = TEXT_VM + 0x400
-    str_va = TEXT_VM + 0x500
+    str_msg_va = TEXT_VM + 0x500
+    str_shared_va = TEXT_VM + 0x520
+    str_run_va = TEXT_VM + 0x540
     got_va = DATA_CONST_VM
 
     def call_got(idx: int) -> None:
@@ -30,35 +31,66 @@ def build_macho() -> bytes:
         disp = (got_va + idx * 8) - rip_next
         code.extend(b"\xFF\x15" + struct.pack("<i", disp))
 
-    code.extend(b"\x48\x83\xEC\x08")  # sub rsp, 8
-    call_got(0)                        # _objc_autoreleasePoolPush
-    code.extend(b"\x48\x89\xC3")      # mov rbx, rax (save pool)
-    rip_next = code_va + len(code) + 7
-    code.extend(b"\x48\x8D\x3D" + struct.pack("<i", str_va - rip_next))  # lea rdi, [str]
-    call_got(1)                        # _puts
-    code.extend(b"\x48\x89\xDF")      # mov rdi, rbx
-    call_got(2)                        # _objc_autoreleasePoolPop
-    code.extend(b"\x31\xC0")          # xor eax, eax
-    code.extend(b"\x48\x83\xC4\x08")  # add rsp, 8
-    code.extend(b"\xC3")              # ret
+    def mov_rdi_got(idx: int) -> None:
+        rip_next = code_va + len(code) + 7
+        disp = (got_va + idx * 8) - rip_next
+        code.extend(b"\x48\x8B\x3D" + struct.pack("<i", disp))
 
-    # __DATA_CONST: 3 chained bind pointers (next_delta=2 qwords=8 bytes -> delta=2*4-byte strides)
+    def lea_rsi_va(target_va: int) -> None:
+        rip_next = code_va + len(code) + 7
+        disp = target_va - rip_next
+        code.extend(b"\x48\x8D\x35" + struct.pack("<i", disp))
+
+    code.extend(b"\x53")               # push rbx (aligns rsp to 16 bytes)
+    call_got(0)                        # _objc_autoreleasePoolPush
+    code.extend(b"\x48\x89\xC3")       # mov rbx, rax (save pool)
+    mov_rdi_got(5)                     # mov rdi, [GOT[5]] (rebased pointer to "XuCocoa fallback OK")
+    call_got(1)                        # _puts
+    mov_rdi_got(4)                     # mov rdi, [GOT[4]] (_OBJC_CLASS_$_NSApplication)
+    lea_rsi_va(str_shared_va)          # lea rsi, ["sharedApplication"]
+    call_got(3)                        # _objc_msgSend -> app
+    code.extend(b"\x48\x89\xC7")       # mov rdi, rax
+    lea_rsi_va(str_run_va)             # lea rsi, ["run"]
+    call_got(3)                        # _objc_msgSend -> renders & presents /dev/fb0 in smoke mode
+    code.extend(b"\x48\x89\xDF")       # mov rdi, rbx
+    call_got(2)                        # _objc_autoreleasePoolPop
+    code.extend(b"\x31\xC0")           # xor eax, eax
+    code.extend(b"\x5B")               # pop rbx
+    code.extend(b"\xC3")               # ret
+
+    # __DATA_CONST: 5 chained bind pointers + 1 chained rebase pointer (DYLD_CHAINED_PTR_64_OFFSET).
+    # stride unit is 4 bytes -> next_stride=2 advances 8 bytes to the next qword slot.
     def bind_ptr(ordinal: int, next_stride: int) -> int:
         return (1 << 63) | ((next_stride & 0xFFF) << 51) | (ordinal & 0xFFFFFF)
 
+    def rebase_ptr(target_off: int, next_stride: int) -> int:
+        return ((next_stride & 0xFFF) << 51) | (target_off & 0xFFFFFFFFF)
+
     got_bytes = struct.pack(
-        "<QQQ",
+        "<QQQQQQ",
         bind_ptr(0, 2),
         bind_ptr(1, 2),
-        bind_ptr(2, 0),
+        bind_ptr(2, 2),
+        bind_ptr(3, 2),
+        bind_ptr(4, 2),
+        rebase_ptr(str_msg_va - TEXT_VM, 0),
     )
 
     # __LINKEDIT: dyld_chained_fixups_header + starts_in_image + imports + symbols
-    syms = b"_objc_autoreleasePoolPush\x00_puts\x00_objc_autoreleasePoolPop\x00"
-    off0 = 0
-    off1 = syms.index(b"_puts\x00")
-    off2 = syms.index(b"_objc_autoreleasePoolPop\x00")
-    imports = struct.pack("<III", (off0 << 9) | 1, (off1 << 9) | 1, (off2 << 9) | 1)
+    sym_names = [
+        b"_objc_autoreleasePoolPush\x00",
+        b"_puts\x00",
+        b"_objc_autoreleasePoolPop\x00",
+        b"_objc_msgSend\x00",
+        b"_OBJC_CLASS_$_NSApplication\x00",
+    ]
+    syms = b"".join(sym_names)
+    imp_entries = []
+    cur_off = 0
+    for name in sym_names:
+        imp_entries.append((cur_off << 9) | 1)
+        cur_off += len(name)
+    imports = struct.pack("<IIIII", *imp_entries)
 
     # seg_count=2: [0]=__TEXT (0), [1]=__DATA_CONST (sio)
     seg_info = struct.pack("<IHHQIH", 24, PAGE, 6, 0x1000, 0, 1) + struct.pack("<H", 0)
@@ -67,7 +99,7 @@ def build_macho() -> bytes:
     imp_off = (starts_off + len(starts) + 3) & ~3
     sym_off = imp_off + len(imports)
     cf = bytearray()
-    cf.extend(struct.pack("<IIIIIII", 0, starts_off, imp_off, sym_off, 3, 1, 0))
+    cf.extend(struct.pack("<IIIIIII", 0, starts_off, imp_off, sym_off, len(sym_names), 1, 0))
     cf.extend(starts)
     pad(cf, imp_off)
     cf.extend(imports)
@@ -94,6 +126,10 @@ def build_macho() -> bytes:
     out.extend(code)
     pad(out, 0x500)
     out.extend(b"XuCocoa fallback OK\x00")
+    pad(out, 0x520)
+    out.extend(b"sharedApplication\x00")
+    pad(out, 0x540)
+    out.extend(b"run\x00")
     pad(out, PAGE)
     out.extend(got_bytes)
     pad(out, 2 * PAGE)

@@ -1,4 +1,4 @@
 module: xuos
-version: !ver 0.82.1
+version: !ver 0.82.2
 xu: !ver 0.21.4
 profile: freestanding
