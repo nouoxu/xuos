@@ -239,9 +239,9 @@ pub fn _start(info &XexStartInfo) { ... }
 
 ## 5. 与 Xu 编译器（`--target=xuos-x64` / `--target=xuos-arm64`）的挂钩设计
 
-为了实现 `xu build --target=xuos-x64` 与 `xu build --target=xuos-arm64` 直接输出原生 `.xex` 可执行文件，在 `xu-language/xu` 仓库中按以下 5 个挂钩点对接：
+为了实现 `xu build --target=xuos-x64` 与 `xu build --target=xuos-arm64` 直接输出原生 `.xex` 可执行文件，在 `ripetap/xu` 仓库中按以下 5 个挂钩点对接：
 
-| 层次 | `xu-language/xu` 目标文件 | 具体改动 |
+| 层次 | `ripetap/xu` 目标文件 | 具体改动 |
 | :--- | :--- | :--- |
 | **1. 目标平台定义** | `src/xu/target/target.xu` | 新增 `pub const OS_XUOS = 6`；扩展 `TARGET_OS_NAMES`（新增 `"xuos"`）与 `TARGET_NAMES`（`60 = "xuos-arm64"`、`61 = "xuos-x64"`）；在 `parse_target` 中解析 `xuos-x64` / `xuos-amd64` / `xuos` → `61`、`xuos-arm64` / `xuos-aarch64` → `60`；默认页大小 `4096`，x64 默认芯片 `CHIP_X86_64_GENERIC`（或 `V3`），ARM64 默认 `CHIP_ARM_A76`。 |
 | **2. `.xex` 二进制输出器** | `src/xu/obj/xex.xu`（新增） | 对标 `elf.xu` / `macho.xu` / `pe.xu`，实现 `xex_write_executable(code, data, reloc_rvas, caps, xex_arch, entry_off, flags)`：生成 `XexHeader (128 B)`、`XexSegment[]`（`.text` RX、`.rodata` R、`.data` RW）、`XexCapRequest[]`、`XexReloc[]` 及 4 KiB 逐页 SHA-256 摘要表，载荷严格 4 KiB 页对齐。 |

@@ -14,16 +14,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xu-language/xuos/releases"><img src="https://img.shields.io/github/v/release/xu-language/xuos?label=Release&color=0284c7" alt="Release"></a>
+  <a href="https://github.com/nouoxu/xuos/releases"><img src="https://img.shields.io/github/v/release/nouoxu/xuos?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://os.xulang.org"><img src="https://img.shields.io/badge/Homepage-os.xulang.org-rose" alt="Homepage"></a>
-  <a href="https://github.com/xu-language/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.3%2B-amber" alt="Xu v0.21.3+"></a>
+  <a href="https://github.com/ripetap/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.3%2B-amber" alt="Xu v0.21.4+"></a>
   <a href="#支持架构与运行形态"><img src="https://img.shields.io/badge/Targets-x86__64%20%C2%B7%20AArch64%20%C2%B7%20RV64%20%C2%B7%20ESP32--P4%20%C2%B7%20RV32%20%C2%B7%20Cortex--M4-6366f1" alt="Targets"></a>
 </p>
 
 ---
 
-**XUOS**（`xuos`，`v0.81.2`）是使用 **Xu（`Xu v0.21.3+`，`--profile=freestanding`）** 构建的多架构能力微内核操作系统：无垃圾回收器、无外部内核运行时依赖，并在全仓 319 个 `.xu` 源文件、51 个物理包之间由编译器与门禁脚本强制执行分层隔离边界。
+**XUOS**（`xuos`，`v0.81.2`）是使用 **Xu（`Xu v0.21.4+`，`--profile=freestanding`）** 构建的多架构能力微内核操作系统：无垃圾回收器、无外部内核运行时依赖，并在全仓 319 个 `.xu` 源文件、51 个物理包之间由编译器与门禁脚本强制执行分层隔离边界。
 
 内核核心（`@xuos/xkernel`、`@xuos/proc`、`@xuos/hal`、`@xuos/drivers`）负责能力对象治理（`HandleTable`、三级 `256 MiB` Radix `Vmo`、`XuChannel`、`WaitSet`、`XuRing` SQPOLL、`DmaFence`、`IommuDomain`）；图形合成、网络协议栈、跨端 XUNP 传输、混合签名包管理、密钥链/安全代理、音频混音、电源与门户策略则由 **PID-1 `XuHerald`** 监管的 11 个用户态 `.xapp` 系统守护进程隔离承担，彻底迁出 Ring 0 / EL1 特权边界。
 
@@ -79,7 +79,7 @@
 
 ### 依赖环境
 
-- **Xu 编译器工具链**：`Xu v0.21.3+`（默认位于 `../xu`，或通过 `XU=/path/to/xu`、`XU_ROOT=/path/to/xu` 指定）
+- **Xu 编译器工具链**：`Xu v0.21.4+`（默认位于 `../xu`，或通过 `XU=/path/to/xu`、`XU_ROOT=/path/to/xu` 指定）
 - **QEMU**：`qemu-system-x86_64`、`qemu-system-aarch64`、`qemu-system-riscv32`、`qemu-system-arm`
 - **交叉工具链与 Python**：`x86_64-elf-ld`、`x86_64-elf-objcopy`、`aarch64-elf-ld`、`riscv32-esp-elf-*` / `clang`（嵌入式）、Python 3.10+
 
@@ -111,7 +111,7 @@ make qemu                    # 无头 UART 命令行 Shell
 
 ### 预构建可启动 ISO 与 QEMU 镜像
 
-每次标签发布均由 GitHub Actions CI 自动构建并验证可启动光盘镜像（`xuos-<tag>-x86_64.iso` 支持 BIOS + UEFI，`xuos-<tag>-arm64.iso` 支持 AArch64 UEFI — 可直接挂载到 UTM Apple Silicon、VMware Fusion ARM、Parallels、Proxmox ARM64 或 QEMU 启动）以及各架构 QEMU 镜像包（`xuos-<tag>-{x86_64,arm64,embedded}-qemu.tar.gz` 与 `SHA256SUMS`），可直接在 [GitHub Releases](https://github.com/xu-language/xuos/releases) 下载运行：
+每次标签发布均由 GitHub Actions CI 自动构建并验证可启动光盘镜像（`xuos-<tag>-x86_64.iso` 支持 BIOS + UEFI，`xuos-<tag>-arm64.iso` 支持 AArch64 UEFI — 可直接挂载到 UTM Apple Silicon、VMware Fusion ARM、Parallels、Proxmox ARM64 或 QEMU 启动）以及各架构 QEMU 镜像包（`xuos-<tag>-{x86_64,arm64,embedded}-qemu.tar.gz` 与 `SHA256SUMS`），可直接在 [GitHub Releases](https://github.com/nouoxu/xuos/releases) 下载运行：
 
 ```bash
 # x86_64 通用可启动光盘镜像（支持 BIOS 与 UEFI，GRUB 提供图形桌面与串口控制台入口）

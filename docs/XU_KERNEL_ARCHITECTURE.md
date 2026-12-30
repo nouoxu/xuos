@@ -149,7 +149,7 @@ xuos/
 
 ### Phase 5：`xu` 编译器与运行时接入 `--target=xuos-x64`
 - **目标**：让 XUOS 成为 Xu 语言的一等原生目标平台。
-- **交付**（联动 `xu-language/xu` 仓库）：
+- **交付**（联动 `ripetap/xu` 仓库）：
   1. 在编译器 `driver` / `codegen` 增加 `--target=xuos-x64`（生成静态 PIE ELF64，标记 XUOS 原生 ABI）；
   2. 在 `xu/src/runtime/core/` 新增 `os_xuos.xu`，将 Xu 运行时的内存分配、文件/网络、时钟以及 `xu`/`chan` 调度直接对接 `xkernel/syscall.xu`；
   3. 将 `userprog/desktop`（XUOS Studio）和 `userprog/browser`（XuBrowser）切换为 `--target=xuos-x64` 原生构建；Linux / macOS / Windows 仅保留作为应用兼容桥接层运行外部程序。

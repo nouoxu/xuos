@@ -2,7 +2,7 @@
   "id": "os",
   "name": "XUOS",
   "domain": "https://os.xulang.org",
-  "repo": "https://github.com/xu-language/xuos",
+  "repo": "https://github.com/nouoxu/xuos",
   "category": "system",
   "status": "active",
   "license": "Xu Commercial License 1.0",
@@ -35,7 +35,7 @@
   "ctas": [
     { "href": "/docs/", "label": { "en": "Architecture Docs", "zh": "架构文档" } },
     { "href": "/targets/", "label": { "en": "Hardware Targets", "zh": "硬件矩阵" } },
-    { "href": "https://github.com/xu-language/xuos/releases", "label": { "en": "Download ISO", "zh": "下载 ISO 镜像" } }
+    { "href": "https://github.com/nouoxu/xuos/releases", "label": { "en": "Download ISO", "zh": "下载 ISO 镜像" } }
   ],
   "showcase": {
     "type": "gallery",

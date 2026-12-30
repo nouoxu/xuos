@@ -11,9 +11,9 @@ on:
         required: false
         type: string
       xu_version:
-        description: "Xu toolchain release version to download from xu-language/xu"
+        description: "Xu toolchain release version to download from ripetap/xu"
         required: false
-        default: "0.21.3"
+        default: "0.21.4"
         type: string
       upload_release:
         description: "Upload packaged images to GitHub Release"
@@ -53,7 +53,7 @@ jobs:
             VER="$(python3 -c 'import re; txt=open("xu.xun", encoding="utf-8").read(); print(re.search(r"^version:\s*!ver\s+(\S+)", txt, re.M).group(1))')"
             TAG="v${VER}"
           fi
-          XU_VERSION="${{ inputs.xu_version || '0.21.3' }}"
+          XU_VERSION="${{ inputs.xu_version || '0.21.4' }}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "xu_version=${XU_VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -68,7 +68,7 @@ jobs:
         run: |
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
-          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/ripetap/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           mkdir -p "$DL_DIR" "$SDK_DIR"
@@ -160,7 +160,7 @@ jobs:
             VER="$(python3 -c 'import re; txt=open("xu.xun", encoding="utf-8").read(); print(re.search(r"^version:\s*!ver\s+(\S+)", txt, re.M).group(1))')"
             TAG="v${VER}"
           fi
-          XU_VERSION="${{ inputs.xu_version || '0.21.3' }}"
+          XU_VERSION="${{ inputs.xu_version || '0.21.4' }}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "xu_version=${XU_VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -176,7 +176,7 @@ jobs:
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
           ARM64_ARCHIVE="xu-v${XU_VER}-linux-arm64.tar.gz"
-          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/ripetap/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           SDK_ARM64_DIR="${RUNNER_TEMP}/xu-sdk-arm64"
@@ -269,7 +269,7 @@ jobs:
             VER="$(python3 -c 'import re; txt=open("xu.xun", encoding="utf-8").read(); print(re.search(r"^version:\s*!ver\s+(\S+)", txt, re.M).group(1))')"
             TAG="v${VER}"
           fi
-          XU_VERSION="${{ inputs.xu_version || '0.21.3' }}"
+          XU_VERSION="${{ inputs.xu_version || '0.21.4' }}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "xu_version=${XU_VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -284,7 +284,7 @@ jobs:
         run: |
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
-          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/ripetap/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           mkdir -p "$DL_DIR" "$SDK_DIR"
@@ -324,7 +324,7 @@ jobs:
             VER="$(python3 -c 'import re; txt=open("xu.xun", encoding="utf-8").read(); print(re.search(r"^version:\s*!ver\s+(\S+)", txt, re.M).group(1))')"
             TAG="v${VER}"
           fi
-          XU_VERSION="${{ inputs.xu_version || '0.21.3' }}"
+          XU_VERSION="${{ inputs.xu_version || '0.21.4' }}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "xu_version=${XU_VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -339,7 +339,7 @@ jobs:
         run: |
           XU_VER="${{ steps.meta.outputs.xu_version }}"
           ARCHIVE="xu-v${XU_VER}-linux-x64.tar.gz"
-          BASE_URL="https://github.com/xu-language/xu/releases/download/v${XU_VER}"
+          BASE_URL="https://github.com/ripetap/xu/releases/download/v${XU_VER}"
           DL_DIR="${RUNNER_TEMP}/xu-dl"
           SDK_DIR="${RUNNER_TEMP}/xu-sdk"
           mkdir -p "$DL_DIR" "$SDK_DIR"

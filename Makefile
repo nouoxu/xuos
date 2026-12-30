@@ -1,4 +1,4 @@
-HOST_XU_ROOT ?= $(abspath ../xu)
+HOST_XU_ROOT ?= $(if $(wildcard ../xu/bin/xu),$(abspath ../xu),$(abspath ../../ripetap/xu))
 HOST_XU_BIN := $(HOST_XU_ROOT)/bin/xu
 HOST_XU_LINUX_BIN ?= $(HOST_XU_ROOT)/bin/platform/linux-x64/xu
 HOST_XU_ARM64_BIN ?= $(HOST_XU_ROOT)/bin/platform/linux-arm64/xu
@@ -566,7 +566,7 @@ ESP32P4_CC ?= riscv32-esp-elf-gcc
 ESP32P4_OBJCOPY ?= riscv32-esp-elf-objcopy
 ESP32P4_FLAGS := -march=rv32imafc_zicsr_zifencei -mabi=ilp32f
 ESP32P4_PIE_FLAGS := -march=rv32imafcb_zicsr_zifencei_zaamo_zalrsc_xesploop_xespv -mabi=ilp32f
-XUMOS_ROOT ?= $(abspath ../xumos)
+XUMOS_ROOT ?= $(if $(wildcard ../xumos),$(abspath ../xumos),$(abspath ../../xumos))
 ESP32P4_PKG_CORE_DEPS := $(wildcard arch/esp32p4/hal/*.xu arch/esp32p4/bus/*.xu arch/esp32p4/input/*.xu arch/esp32p4/disp/*.xu arch/esp32p4/storage/*.xu arch/esp32p4/wireless/*.xu arch/esp32p4/xunp/*.xu arch/esp32p4/usb/*.xu arch/esp32p4/bridge/*.xu)
 ESP32P4_XU_SRCS := arch/esp32p4/main.xu
 ESP32P4_RELEASE_XU_SRCS := arch/esp32p4/main.xu
@@ -1125,6 +1125,6 @@ check-all:
 
 .PHONY: site site-serve
 site:
-	python3 ../website/site-kit/build.py --repo . --output site/dist
+	python3 $(if $(wildcard ../website/site-kit/build.py),../website/site-kit/build.py,../../ripetap/website/site-kit/build.py) --repo . --output site/dist
 site-serve: site
 	python3 -m http.server 8090 --bind 127.0.0.1 --directory site/dist
