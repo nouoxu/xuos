@@ -6,6 +6,7 @@
 #strings
 #time
 #ui/font
+#ui/widgets
 #unicode/utf8
 #xuos/xdf
 
@@ -1633,12 +1634,7 @@ fn (d $&AqDesktop) render_auth_modal(base *raw u32, fstack &font.FontStack, atl 
         l1 = aq_tr(d.is_zh, "Admin Password", "管理员密码")
     }
     cl_hov := mx >= cx + 14 && mx <= cx + 36 && my >= cy + 14 && my <= cy + 36
-    cl_fill := aq_sel_i(dark, aq_sel_i(cl_hov, 0xFF5F57, 0xC94A44), aq_sel_i(cl_hov, 0xE5433B, 0xED6A63))
-    aq_fill_shaded_quad_tile(base, f64(cx + 14), f64(cy + 14), 22.0, 22.0, 5.0, 15, cl_fill)
-    if cl_hov {
-        aq_draw_seg(base, f64(cx) + 21.5, f64(cy) + 21.5, f64(cx) + 28.5, f64(cy) + 28.5, 1.4, 0x4D0000, 240)
-        aq_draw_seg(base, f64(cx) + 28.5, f64(cy) + 21.5, f64(cx) + 21.5, f64(cy) + 28.5, 1.4, 0x4D0000, 240)
-    }
+    widgets.paint_modal_close_argb_ptr(base, aq_w(), aq_h(), aq_w(), 1, cx + 14, cy + 14, dark, cl_hov)
     aq_text(base, fstack, atl, f64(cx + 44), f64(cy + 18), 14.0, fg, 255, true, title)
 
     // Field 0
