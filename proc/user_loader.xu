@@ -3071,13 +3071,15 @@ pub fn user_wait_pid_reap(pid u32, timeout_ticks u64, out_exit_code *raw u64, ou
         cap_refs: u32(0), pad1: u32(0)
     }
     $exited := false
-    while x64.trap_ticks() < deadline {
+    while timeout_ticks == u64(0) || x64.trap_ticks() < deadline {
         unsafe {
-            if xkernel.proc_query_status(pid, ($&info) as *raw xkernel.ProcStatusInfo) == xkernel.KERR_OK {
-                if info.state == xkernel.PROC_EXITED {
-                    exited = true
-                    <-
-                }
+            qrc := xkernel.proc_query_status(pid, ($&info) as *raw xkernel.ProcStatusInfo)
+            if qrc != xkernel.KERR_OK {
+                <-
+            }
+            if info.state == xkernel.PROC_EXITED {
+                exited = true
+                <-
             }
         }
         sched_sleep(2)

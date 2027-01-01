@@ -223,12 +223,29 @@ static $g_vmm_lock sync.IrqSpinlock
 static $g_vmm_active_l0 [A64_MAX_CPUS]u64
 static $g_vmm_demand_faults u64 = u64(0)
 
+fn arm64_low_win_blocks() int {
+    unsafe {
+        $blocks := 80
+        if g_ram_end_pa > KERN_RAM_BASE {
+            blocks = int((g_ram_end_pa - KERN_RAM_BASE) / u64(0x200000))
+        }
+        if blocks < 80 { blocks = 80 }
+        if blocks > L2_RAM_BLOCKS_MAX { blocks = L2_RAM_BLOCKS_MAX }
+        << blocks
+    }
+}
+
+fn arm64_low_win_span() u64 {
+    << u64(arm64_low_win_blocks()) * u64(0x200000)
+}
+
 pub fn arm64_kva_to_pa(kva u64) u64 {
     if kva >= A64_HHDM_VA_BASE && kva < KMMIO_VA_BASE {
         << kva - A64_HHDM_VA_BASE
     }
+    lo_span := arm64_low_win_span()
     unsafe {
-        if g_ram_phys_base != KERN_RAM_BASE && kva >= KERN_RAM_BASE && kva < 0x60000000u64 {
+        if g_ram_phys_base != KERN_RAM_BASE && kva >= KERN_RAM_BASE && kva < KERN_RAM_BASE + lo_span {
             << (kva - KERN_RAM_BASE) + g_ram_phys_base
         }
         << kva
@@ -236,15 +253,16 @@ pub fn arm64_kva_to_pa(kva u64) u64 {
 }
 
 pub fn arm64_pa_to_kva(pa u64) u64 {
+    lo_span := arm64_low_win_span()
+    unsafe {
+        if g_ram_phys_base != KERN_RAM_BASE && pa >= g_ram_phys_base && pa < g_ram_phys_base + lo_span {
+            << (pa - g_ram_phys_base) + KERN_RAM_BASE
+        }
+    }
     if pa >= 0x60000000u64 && pa < A64_HHDM_VA_BASE {
         << A64_HHDM_VA_BASE + pa
     }
-    unsafe {
-        if g_ram_phys_base != KERN_RAM_BASE && pa >= g_ram_phys_base && pa < g_ram_phys_base + 0x20000000u64 {
-            << (pa - g_ram_phys_base) + KERN_RAM_BASE
-        }
-        << pa
-    }
+    << pa
 }
 
 pub fn arm64_is_qemu_virt() bool {
@@ -966,6 +984,7 @@ fn arm64_parse_fdt_only(dtb_pa u64) {
         $in_cpu_node := false
         $in_intc := false
         $fdt_cpus := u32(0)
+        $fdt_saw_bsp := false
         k_chosen := "chosen"
         k_bootargs := "bootargs"
         k_reg := "reg"
@@ -1022,7 +1041,9 @@ fn arm64_parse_fdt_only(dtb_pa u64) {
                             mpidr = (mpidr << u64(32)) | u64(fdt_be32(val_pa + u64(4)))
                         }
                         mpidr = mpidr & u64(0xFF00FFFFFF)
-                        if mpidr != g_bsp_mpidr && int(fdt_cpus) + 1 < A64_MAX_CPUS {
+                        if mpidr == g_bsp_mpidr {
+                            fdt_saw_bsp = true
+                        } else if int(fdt_cpus) + 1 < A64_MAX_CPUS {
                             $dup := false
                             $di := 1
                             while di <= int(fdt_cpus) {
@@ -1102,6 +1123,10 @@ fn arm64_parse_fdt_only(dtb_pa u64) {
         if fdt_cpus > u32(0) {
             g_fdt_cpu_count = fdt_cpus + u32(1)
             g_cpu_count = g_fdt_cpu_count
+        } else if fdt_saw_bsp {
+            g_fdt_cpu_count = u32(1)
+            g_cpu_count = u32(1)
+            g_secondary_mpidr = u64(0)
         }
     }
 }
@@ -1148,10 +1173,14 @@ pub fn arm64_discover_fdt(dtb_pa u64) {
             g_gicr_size = (*efi).gicr_size
             g_ecam_pa = (*efi).ecam_pa
             g_ecam_bus_end = (*efi).ecam_bus_end
-            if (*efi).cpu_count > g_cpu_count {
-                g_cpu_count = (*efi).cpu_count
+            if (*efi).cpu_count > u32(0) {
+                if g_fdt_cpu_count == u32(0) || (*efi).cpu_count > g_cpu_count {
+                    g_cpu_count = (*efi).cpu_count
+                }
             }
-            if (*efi).secondary_mpidr != u64(0) {
+            if g_cpu_count <= u32(1) {
+                g_secondary_mpidr = u64(0)
+            } else if (*efi).secondary_mpidr != u64(0) {
                 g_secondary_mpidr = (*efi).secondary_mpidr
                 if g_cpu_mpidrs[1] == u64(0) {
                     g_cpu_mpidrs[1] = (*efi).secondary_mpidr & u64(0xFF00FFFFFF)
@@ -1272,6 +1301,29 @@ pub fn arm64_bootargs_has(token &string) bool {
 
 // ===== Refcounted 4 KiB Physical Frame Allocator (backed by shared hal/mm/pmm.xu) =====
 
+fn arm64_pmm_reserve_phys_overlap(phys_base u64, size u64, pool_base u64, lo_end_pa u64) {
+    if phys_base == u64(0) || size == u64(0) || lo_end_pa <= pool_base {
+        <<
+    }
+    if size > (0xFFFFFFFFFFFFFFFFu64 - phys_base) {
+        <<
+    }
+    unsafe {
+        win_lo := g_ram_phys_base + (pool_base - KERN_RAM_BASE)
+        win_hi := g_ram_phys_base + (lo_end_pa - KERN_RAM_BASE)
+        phys_end := phys_base + size
+        if phys_base < win_hi && phys_end > win_lo {
+            $ov_lo := phys_base
+            if ov_lo < win_lo { ov_lo = win_lo }
+            $ov_hi := phys_end
+            if ov_hi > win_hi { ov_hi = win_hi }
+            if ov_hi > ov_lo {
+                pmm.pmm_reserve_range(KERN_RAM_BASE + (ov_lo - g_ram_phys_base), ov_hi - ov_lo)
+            }
+        }
+    }
+}
+
 pub fn pmm_init() {
     unsafe {
         $pool_base := PMM_POOL_BASE
@@ -1289,6 +1341,10 @@ pub fn pmm_init() {
             end_pa = 0x4A000000u64
         }
         $lo_end_pa := end_pa
+        lo_win_end := KERN_RAM_BASE + arm64_low_win_span()
+        if lo_end_pa > lo_win_end {
+            lo_end_pa = lo_win_end
+        }
         if lo_end_pa > 0x60000000u64 {
             lo_end_pa = 0x60000000u64
         }
@@ -1308,30 +1364,19 @@ pub fn pmm_init() {
             pad0: u32(0)
         }
         pmm.pmm_init_region(($&cfg) as *raw pmm.PmmRegionConfig)
-        if g_efi_ramdisk_pa != u64(0) && g_efi_ramdisk_size > u64(0) &&
-            g_efi_ramdisk_pa >= pool_base && g_efi_ramdisk_pa < end_pa {
-            pmm.pmm_reserve_range(g_efi_ramdisk_pa, g_efi_ramdisk_size)
-        }
-        if g_boot_l0_pa != u64(0) {
-            bl0_kva := arm64_pa_to_kva(g_boot_l0_pa)
-            if bl0_kva >= pool_base && bl0_kva < end_pa {
-                pmm.pmm_reserve_range(bl0_kva, u64(32768))
-            }
-        }
+        arm64_pmm_reserve_phys_overlap(g_efi_ramdisk_phys, g_efi_ramdisk_size, pool_base, lo_end_pa)
+        arm64_pmm_reserve_phys_overlap(g_boot_l0_pa, u64(32768), pool_base, lo_end_pa)
         if g_efi_fb_pa != u64(0) && g_efi_fb_pitch > 0 && g_efi_fb_height > 0 {
-            fb_kva := arm64_pa_to_kva(g_efi_fb_pa)
-            if fb_kva >= pool_base && fb_kva < lo_end_pa {
-                pmm.pmm_reserve_range(fb_kva, u64(g_efi_fb_pitch) * u64(g_efi_fb_height))
-            }
+            arm64_pmm_reserve_phys_overlap(g_efi_fb_pa, u64(g_efi_fb_pitch) * u64(g_efi_fb_height), pool_base, lo_end_pa)
         }
-        // Register ZONE_HIGH (>= 0x6000_0000 PA, accessed via L0[510] HHDM) when > 512 MiB RAM is present.
-        // Note: called after mmu_init_and_enable() in proc_arm64_init() via pmm_init_highmem().
+        // Register ZONE_HIGH (>= 0x6000_0000 PA, accessed via L0[510] HHDM) when > 512 MiB non-relocated RAM is present.
+        // Note: called after mmu_init_and_enable() via pmm_init_highmem().
     }
 }
 
 pub fn pmm_init_highmem() {
     unsafe {
-        if g_ram_end_pa <= 0x60000000u64 {
+        if g_ram_phys_base != KERN_RAM_BASE || g_ram_end_pa <= 0x60000000u64 {
             <<
         }
         hi_base := 0x60000000u64
@@ -1988,12 +2033,15 @@ pub fn mmu_enable_current_cpu() {
     tcr := arm64_tcr_val()
     unsafe {
         g_vmm_active_l0[cpu] = L0_PA
+        arch.arm64_dsb_sy()
         arch.arm64_write_mair_el1(MAIR_VAL)
         arch.arm64_write_tcr_el1(tcr)
         arch.arm64_write_ttbr0_el1(hw_l0)
         arch.arm64_dsb_sy()
         arch.arm64_isb()
         arch.arm64_tlbi_vmalle1()
+        arch.arm64_dsb_sy()
+        arch.arm64_isb()
         sctlr := arch.arm64_read_sctlr_el1()
         // Set M (0), C (2), I (12); clear A (1) and WXN (19)
         clr_mask := u64(0x80002) ^ 0xFFFFFFFFFFFFFFFFu64
@@ -2026,10 +2074,30 @@ pub fn mmu_init_and_enable() bool {
         *(usize(L0_PA) as *raw u64) = arm64_kva_to_pa(L1_PA) | PTE_TABLE
         *(usize(L0_PA + u64(510 * 8)) as *raw u64) = arm64_kva_to_pa(L1_HHDM_PA) | PTE_TABLE
         *(usize(L0_PA + u64(511 * 8)) as *raw u64) = arm64_kva_to_pa(L1_MMIO_PA) | PTE_TABLE
-        // Map full RAM span into supervisor-only L0[510] (A64_HHDM_VA_BASE) using 1 GiB blocks (up to 68 GiB PA).
-        $hhdm_gbs := int((g_ram_end_pa + u64(0x3FFFFFFF)) >> u64(30))
+        // Map full physical RAM span (including relocated RAM, UEFI RAM-disk & boot_l0) into L0[510] (A64_HHDM_VA_BASE).
+        $hhdm_max_pa := g_ram_end_pa
+        if g_ram_end_pa > KERN_RAM_BASE {
+            phys_end := g_ram_phys_base + (g_ram_end_pa - KERN_RAM_BASE)
+            if phys_end > hhdm_max_pa { hhdm_max_pa = phys_end }
+        }
+        if g_efi_ramdisk_phys != u64(0) && g_efi_ramdisk_size > u64(0) &&
+            g_efi_ramdisk_size <= (0xFFFFFFFFFFFFFFFFu64 - g_efi_ramdisk_phys) {
+            rd_end := g_efi_ramdisk_phys + g_efi_ramdisk_size
+            if rd_end > hhdm_max_pa { hhdm_max_pa = rd_end }
+        }
+        if g_boot_l0_pa != u64(0) && g_boot_l0_pa <= (0xFFFFFFFFFFFFFFFFu64 - u64(0x8000)) {
+            bl_end := g_boot_l0_pa + u64(0x8000)
+            if bl_end > hhdm_max_pa { hhdm_max_pa = bl_end }
+        }
+        $hhdm_gbs := int((hhdm_max_pa + u64(0x3FFFFFFF)) >> u64(30))
         if hhdm_gbs < 2 { hhdm_gbs = 2 }
-        if hhdm_gbs > 68 { hhdm_gbs = 68 }
+        if hhdm_gbs > 512 { hhdm_gbs = 512 }
+        pa_range := arm64_read_mmfr0() & u64(7)
+        if pa_range == u64(0) && hhdm_gbs > 4 {
+            hhdm_gbs = 4
+        } else if pa_range == u64(1) && hhdm_gbs > 64 {
+            hhdm_gbs = 64
+        }
         for hg in 0:hhdm_gbs {
             *(usize(L1_HHDM_PA + u64(hg * 8)) as *raw u64) = (u64(hg) << u64(30)) | L1_NORMAL_BLOCK
         }
@@ -2044,9 +2112,7 @@ pub fn mmu_init_and_enable() bool {
             *(usize(L1_PA + u64(fb_l1_idx * 8)) as *raw u64) = (u64(fb_l1_idx) * 0x40000000u64) | L1_DEV_BLOCK
         }
 
-        $blocks := int((g_ram_end_pa - KERN_RAM_BASE) / u64(0x200000))
-        if blocks < 80 { blocks = 80 }
-        if blocks > L2_RAM_BLOCKS_MAX { blocks = L2_RAM_BLOCKS_MAX }
+        blocks := arm64_low_win_blocks()
         img_magic := *(usize(0x40080038u64) as *raw u32)
         img_size := *(usize(0x40080010u64) as *raw u64)
         $kern_exec_blocks := blocks
@@ -2106,7 +2172,8 @@ pub fn mmu_init_and_enable() bool {
             g_efi_fb_va = arm64_map_mmio_region(g_efi_fb_pa, fb_span, true)
         }
         if g_efi_ramdisk_phys != u64(0) && g_efi_ramdisk_size > u64(0) {
-            if g_efi_ramdisk_pa < KERN_RAM_BASE || g_efi_ramdisk_pa + g_efi_ramdisk_size > g_ram_end_pa {
+            low_end_kva := KERN_RAM_BASE + arm64_low_win_span()
+            if g_efi_ramdisk_pa < KERN_RAM_BASE || g_efi_ramdisk_pa + g_efi_ramdisk_size > low_end_kva {
                 g_efi_ramdisk_pa = arm64_map_mmio_region(g_efi_ramdisk_phys, g_efi_ramdisk_size, true)
             }
         }

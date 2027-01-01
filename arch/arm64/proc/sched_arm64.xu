@@ -1105,22 +1105,27 @@ pub fn a64_user_wait_pid_reap(pid u32, timeout_ticks u64, out_exit_code *raw u64
     $exited := false
     unsafe {
         arch.atomic_store_seqcst_u32(($&g_a64_cpu0_in_wait) as *raw u32, u32(1))
-        while a64hal.trap_ticks() < deadline {
-            if xkernel.proc_query_status(pid, ($&info) as *raw xkernel.ProcStatusInfo) == xkernel.KERR_OK {
-                if info.state == xkernel.PROC_EXITED {
-                    exited = true
-                    <-
-                }
+        while timeout_ticks == u64(0) || a64hal.trap_ticks() < deadline {
+            qrc0 := xkernel.proc_query_status(pid, ($&info) as *raw xkernel.ProcStatusInfo)
+            if qrc0 != xkernel.KERR_OK {
+                <-
+            }
+            if info.state == xkernel.PROC_EXITED {
+                exited = true
+                <-
             }
             a64_sched_drive_once()
-            if xkernel.proc_query_status(pid, ($&info) as *raw xkernel.ProcStatusInfo) == xkernel.KERR_OK {
-                if info.state == xkernel.PROC_EXITED {
-                    exited = true
-                    <-
-                }
+            qrc1 := xkernel.proc_query_status(pid, ($&info) as *raw xkernel.ProcStatusInfo)
+            if qrc1 != xkernel.KERR_OK {
+                <-
+            }
+            if info.state == xkernel.PROC_EXITED {
+                exited = true
+                <-
             }
             if !exited {
                 // Idle briefly until CNTV PPI 27 or SGI 0 from CPU1 wakes CPU0
+                a64hal.arm64_timer_arm_ms(a64hal.A64_TICK_MS)
                 a64hal.arm64_irq_enable()
                 arch.wfi()
                 a64hal.arm64_irq_disable()

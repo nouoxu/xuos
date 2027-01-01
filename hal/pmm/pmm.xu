@@ -214,17 +214,20 @@ fn pmm_refcnt_ptr(frame int) *raw u16 {
 
 fn pmm_pa_to_frame(pa u64) int {
     unsafe {
-        if (pa & u64(PAGE_SIZE - 1)) != u64(0) || pa < g_pmm_pool_base {
+        pool_pa := hal.arch_kva_to_pa(g_pmm_pool_base)
+        if (pa & u64(PAGE_SIZE - 1)) != u64(0) || pa < pool_pa {
             << -1
         }
-        << int((pa - g_pmm_pool_base) >> u64(12))
+        << int((pa - pool_pa) >> u64(12))
     }
 }
 
 fn pmm_is_pinned_alias(pa u64) bool {
     unsafe {
-        << g_pmm_pinned_hi > g_pmm_pinned_lo &&
-           pa >= g_pmm_pinned_lo && pa < g_pmm_pinned_hi &&
+        pin_lo := hal.arch_kva_to_pa(g_pmm_pinned_lo)
+        pin_hi := hal.arch_kva_to_pa(g_pmm_pinned_hi)
+        << pin_hi > pin_lo &&
+           pa >= pin_lo && pa < pin_hi &&
            (pa & u64(PAGE_SIZE - 1)) == u64(0)
     }
 }
