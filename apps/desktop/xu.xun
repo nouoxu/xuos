@@ -1,6 +1,6 @@
 module: desktop
 version: !ver 0.2.5
-xu: !ver 0.21.8
+xu: !ver 0.21.12
 
 require:
   xuos: "file:../.."

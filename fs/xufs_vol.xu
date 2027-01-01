@@ -1,0 +1,689 @@
+@xuos/fs
+$freestanding
+
+#core/arch
+#core/mem
+#core/sync
+#xuos/hal
+#xuos/hal/pmm
+#xuos/xkernel
+
+// Multi-Volume Instance Table, Interrupt-Enabled Writer-Preferring RwLock,
+// Pre-Allocated Zero-Leak PMM Pools & Block-Device I/O Helpers for XuFS v5.
+
+pub const XUFS_NCACHE_SLOTS   = 64
+pub const XUFS_PCACHE_SLOTS   = 64
+pub const XUFS_PCACHE_SETS    = 16
+pub const XUFS_PCACHE_WAYS    = 4
+pub const XUFS_AGCACHE_SLOTS  = 16
+pub const XUFS_AGDIR_SLOTS    = 8
+pub const XUFS_SCRATCH_FRAMES = 4
+pub const XUFS_OPEN_PINS_CAP  = 64
+pub const XUFS_FILE_LOCKS_CAP = 64
+pub const XUFS_PENDING_FREE_CAP = 256
+pub const XUFS_PCACHE_EXT_DIRS = 16
+pub const XUFS_PCACHE_EXT_SLOTS = 4096
+
+// Interrupt-enabled writer-preferring RwLock (bits: [30]=writer_active, [31]=writer_waiting, [0..29]=readers).
+@repr("C")
+pub struct XuFsRwLock {
+    pub state sync.AtomicU32
+}
+
+pub fn xufs_rwlock_new() XuFsRwLock {
+    << XuFsRwLock{state: sync.atomic_u32_new(u32(0))}
+}
+
+pub fn (rw $&XuFsRwLock) read_lock() {
+    $spins := 0
+    while true {
+        cur := rw.state.load()
+        if (cur & u32(0xC0000000)) == u32(0) && (cur & u32(0x3FFFFFFF)) < u32(0x3FFFFFFE) {
+            if rw.state.compare_exchange(cur, cur + u32(1)) == cur {
+                <<
+            }
+        }
+        arch.pause()
+        spins += 1
+        if spins > 10000000 { << }
+    }
+}
+
+pub fn (rw $&XuFsRwLock) read_unlock() {
+    _ := rw.state.fetch_sub(u32(1))
+}
+
+pub fn (rw $&XuFsRwLock) write_lock() {
+    // Announce waiting writer to block new readers from starving us
+    while true {
+        cur := rw.state.load()
+        if cur == u32(0) || cur == u32(0x80000000) {
+            if rw.state.compare_exchange(cur, u32(0x40000000)) == cur {
+                <<
+            }
+        } else if (cur & u32(0x80000000)) == u32(0) {
+            _ := rw.state.compare_exchange(cur, cur | u32(0x80000000))
+        }
+        arch.pause()
+    }
+}
+
+pub fn (rw $&XuFsRwLock) write_unlock() {
+    rw.state.store(u32(0))
+}
+
+@repr("C")
+pub struct XuFsNodeTag {
+    pub valid u8
+    pub dirty u8
+    pub level u8
+    pub tree_kind u8
+    pub pad0 u32
+    pub blk u64
+    pub txg u64
+    pub crc32c u32
+    pub ref_cnt u32
+    pub lru_tick u64
+}
+
+@repr("C")
+pub struct XuFsPageTag {
+    pub valid u8
+    pub dirty u8
+    pub crypt_slot u16
+    pub flags u32
+    pub ino u64
+    pub lblk u64
+    pub phys_blk u64
+    pub write_txg u64
+    pub lru_tick u64
+}
+
+@repr("C")
+pub struct XuFsAgCacheTag {
+    pub valid u8
+    pub dirty u8
+    pub is_virgin u8
+    pub pad0 u8
+    pub ag_idx u32
+    pub desc XuFsAgDesc
+    pub lru_tick u64
+}
+
+@repr("C")
+pub struct XuFsOpenPin {
+    pub ino u64
+    pub refs u32
+    pub orphan u8
+    pub pad0 u8
+    pub pad1 u16
+    pub subvol_id u64
+}
+
+@repr("C")
+pub struct XuFsFileLock {
+    pub owner_pid u32
+    pub kind u32
+    pub ino u64
+    pub start u64
+    pub len u64
+    pub used u32
+    pub pad0 u32
+}
+
+@repr("C")
+pub struct XuFsPendingFree {
+    pub blk u64
+    pub count u64
+}
+
+pub struct XuFsVolume {
+    pub mounted u32
+    pub pool_ready u32
+    pub active_super_slot u32
+    pub has_blk u32
+    pub part_start_lba u64
+    pub part_sectors u64
+    pub active_subvol_id u64
+    pub active_fs_root XuFsBlockPtr
+    pub cur_txg u64
+    pub tx_active u32
+    pub pad_tx u32
+    pub zil_write_idx u32
+    pub zil_next_seq u64
+    pub cache_hits u64
+    pub cache_misses u64
+    pub cache_tick u64
+    pub ncache_tick u64
+    pub agcache_tick u64
+    pub wal_recoveries u64
+    pub flush_barriers u64
+    pub last_ra_ino u64
+    pub last_ra_lblk u64
+    pub ra_window u32
+    pub pad_ra u32
+    pub pending_free_cnt u32
+    pub pending_free_overflow u32
+    pub rw_lock XuFsRwLock
+    pub cache_lock sync.IrqSpinlock
+    pub blk xkernel.BlkDevOps
+    pub super XuFsSuperV5
+    pub ncache_pa [XUFS_NCACHE_SLOTS]u64
+    pub ncache_tags [XUFS_NCACHE_SLOTS]XuFsNodeTag
+    pub pcache_pa [XUFS_PCACHE_SLOTS]u64
+    pub pcache_tags [XUFS_PCACHE_SLOTS]XuFsPageTag
+    pub agcache_pa [XUFS_AGCACHE_SLOTS]u64
+    pub agcache_tags [XUFS_AGCACHE_SLOTS]XuFsAgCacheTag
+    pub scratch_pa [XUFS_SCRATCH_FRAMES]u64
+    pub meta_pa u64
+    pub pending_free_pa u64
+    pub ext_pcache_dir [XUFS_PCACHE_EXT_DIRS]u64
+    pub ext_pcache_slots int
+    pub ext_pcache_inited u8
+    pub pad_ext [7]u8
+    pub keybag_unlocked u8
+    pub keybag_dirty u8
+    pub keybag_epoch_pad u16
+    pub keybag_epoch u32
+    pub master_key [32]u8
+    pub keybag_pa u64
+}
+
+// Primary volume table stored dynamically via PMM page pointer array (0 huge static .bss!)
+static $g_xufs_vols_pa [XUFS_MAX_VOLUMES]u64
+static $g_xufs_vols_lock sync.IrqSpinlock
+static $g_xufs_cur_vol int = 0
+static $g_xufs_default_blk xkernel.BlkDevOps
+static $g_xufs_default_blk_bound u8 = u8(0)
+static $g_xufs_default_part_lba u64 = u64(0)
+static $g_xufs_default_part_secs u64 = u64(0)
+static $g_xufs_ext_highmem_enabled u8 = u8(0)
+
+// Boot-level pending key before mount (cleared on mount or lock)
+static $g_xufs_pending_key [32]u8
+static $g_xufs_pending_epoch u32 = u32(0)
+static $g_xufs_pending_key_set u8 = u8(0)
+
+pub fn vol_kva(pa u64) *raw u8 {
+    << usize(hal.arch_pa_to_kva(pa)) as *raw u8
+}
+
+fn vol_default_read(dev_id u32, lba u64, count int, dst *raw u8) int {
+    _ := dev_id _ := lba _ := count _ := dst
+    << 0
+}
+
+fn vol_default_write(dev_id u32, lba u64, count int, src *raw u8) int {
+    _ := dev_id _ := lba _ := count _ := src
+    << 0
+}
+
+pub fn vol_empty_blk() xkernel.BlkDevOps {
+    << xkernel.BlkDevOps{
+        dev_id: u32(0),
+        sector_bytes: u32(512),
+        total_sectors: u64(0),
+        read_sectors: vol_default_read,
+        write_sectors: vol_default_write,
+        flush_dev: xkernel.blkfs_nop_flush
+    }
+}
+
+pub fn vol_ensure_struct(slot int) *raw XuFsVolume {
+    if slot < 0 || slot >= XUFS_MAX_VOLUMES { << 0 as *raw XuFsVolume }
+    unsafe {
+        _g := g_xufs_vols_lock.acquire()
+        if g_xufs_vols_pa[slot] == u64(0) {
+            need_pages := (sizeof(XuFsVolume) + 4095) / 4096
+            pa := pmm.pmm_alloc_contiguous(need_pages)
+            if pa == u64(0) { << 0 as *raw XuFsVolume }
+            mem.memset(vol_kva(pa), u8(0), need_pages * 4096)
+            vp := vol_kva(pa) as *raw XuFsVolume
+            (*vp).rw_lock = xufs_rwlock_new()
+            (*vp).cache_lock = sync.irq_spinlock_new()
+            (*vp).blk = vol_empty_blk()
+            g_xufs_vols_pa[slot] = pa
+        }
+        << vol_kva(g_xufs_vols_pa[slot]) as *raw XuFsVolume
+    }
+}
+
+pub fn vol_peek_struct(slot int) *raw XuFsVolume {
+    if slot < 0 || slot >= XUFS_MAX_VOLUMES { << 0 as *raw XuFsVolume }
+    unsafe {
+        if g_xufs_vols_pa[slot] == u64(0) { << 0 as *raw XuFsVolume }
+        << vol_kva(g_xufs_vols_pa[slot]) as *raw XuFsVolume
+    }
+}
+
+pub fn vol_cur() *raw XuFsVolume {
+    unsafe {
+        << vol_ensure_struct(g_xufs_cur_vol)
+    }
+}
+
+pub fn vol_cur_slot() int {
+    unsafe { << g_xufs_cur_vol }
+}
+
+pub fn vol_set_cur_slot(slot int) bool {
+    if slot < 0 || slot >= XUFS_MAX_VOLUMES { << false }
+    unsafe { g_xufs_cur_vol = slot }
+    << true
+}
+
+pub fn vol_pool_alloc(v *raw XuFsVolume) bool {
+    if (v as usize) == usize(0) { << false }
+    unsafe {
+        if (*v).pool_ready != u32(0) { << true }
+        for i in 0:XUFS_NCACHE_SLOTS {
+            if (*v).ncache_pa[i] == u64(0) {
+                pa := pmm.pmm_alloc_frame()
+                if pa == u64(0) {
+                    vol_pool_free(v)
+                    << false
+                }
+                *(((v as usize) + usize(offsetof(XuFsVolume, ncache_pa)) + usize(i * 8)) as *raw u64) = pa
+            }
+        }
+        for i in 0:XUFS_PCACHE_SLOTS {
+            if (*v).pcache_pa[i] == u64(0) {
+                pa := pmm.pmm_alloc_frame()
+                if pa == u64(0) {
+                    vol_pool_free(v)
+                    << false
+                }
+                *(((v as usize) + usize(offsetof(XuFsVolume, pcache_pa)) + usize(i * 8)) as *raw u64) = pa
+            }
+        }
+        for i in 0:XUFS_AGCACHE_SLOTS {
+            if (*v).agcache_pa[i] == u64(0) {
+                pa := pmm.pmm_alloc_frame()
+                if pa == u64(0) {
+                    vol_pool_free(v)
+                    << false
+                }
+                *(((v as usize) + usize(offsetof(XuFsVolume, agcache_pa)) + usize(i * 8)) as *raw u64) = pa
+            }
+        }
+        for i in 0:XUFS_SCRATCH_FRAMES {
+            if (*v).scratch_pa[i] == u64(0) {
+                pa := pmm.pmm_alloc_frame()
+                if pa == u64(0) {
+                    vol_pool_free(v)
+                    << false
+                }
+                *(((v as usize) + usize(offsetof(XuFsVolume, scratch_pa)) + usize(i * 8)) as *raw u64) = pa
+            }
+        }
+        if (*v).meta_pa == u64(0) {
+            pa := pmm.pmm_alloc_frame()
+            if pa == u64(0) {
+                vol_pool_free(v)
+                << false
+            }
+            mem.memset(vol_kva(pa), u8(0), 4096)
+            (*v).meta_pa = pa
+        }
+        if (*v).pending_free_pa == u64(0) {
+            pa := pmm.pmm_alloc_frame()
+            if pa == u64(0) {
+                vol_pool_free(v)
+                << false
+            }
+            mem.memset(vol_kva(pa), u8(0), 4096)
+            (*v).pending_free_pa = pa
+        }
+        if (*v).keybag_pa == u64(0) {
+            pa := pmm.pmm_alloc_frame()
+            if pa == u64(0) {
+                vol_pool_free(v)
+                << false
+            }
+            mem.memset(vol_kva(pa), u8(0), 4096)
+            (*v).keybag_pa = pa
+        }
+        (*v).pool_ready = u32(1)
+        << true
+    }
+}
+
+pub fn vol_ext_pcache_free(v *raw XuFsVolume) {
+    unsafe {
+        if (*v).ext_pcache_slots <= 0 { << }
+        for di in 0:XUFS_PCACHE_EXT_DIRS {
+            dpa := (*v).ext_pcache_dir[di]
+            if dpa != u64(0) {
+                dkva := vol_kva(dpa)
+                for ei in 0:128 {
+                    fpa := *(((dkva as usize) + usize(ei * 32 + 24)) as *raw u64)
+                    if fpa != u64(0) {
+                        pmm.pmm_free_frame(fpa)
+                    }
+                }
+                pmm.pmm_free_frame(dpa)
+                *(((v as usize) + usize(offsetof(XuFsVolume, ext_pcache_dir)) + usize(di * 8)) as *raw u64) = u64(0)
+            }
+        }
+        (*v).ext_pcache_slots = 0
+        (*v).ext_pcache_inited = u8(0)
+    }
+}
+
+pub fn vol_pool_free(v *raw XuFsVolume) {
+    if (v as usize) == usize(0) { << }
+    unsafe {
+        vol_ext_pcache_free(v)
+        for i in 0:XUFS_NCACHE_SLOTS {
+            if (*v).ncache_pa[i] != u64(0) {
+                pmm.pmm_free_frame((*v).ncache_pa[i])
+                *(((v as usize) + usize(offsetof(XuFsVolume, ncache_pa)) + usize(i * 8)) as *raw u64) = u64(0)
+            }
+            (*v).ncache_tags[i].valid = u8(0)
+            (*v).ncache_tags[i].dirty = u8(0)
+        }
+        for i in 0:XUFS_PCACHE_SLOTS {
+            if (*v).pcache_pa[i] != u64(0) {
+                pmm.pmm_free_frame((*v).pcache_pa[i])
+                *(((v as usize) + usize(offsetof(XuFsVolume, pcache_pa)) + usize(i * 8)) as *raw u64) = u64(0)
+            }
+            (*v).pcache_tags[i].valid = u8(0)
+            (*v).pcache_tags[i].dirty = u8(0)
+        }
+        for i in 0:XUFS_AGCACHE_SLOTS {
+            if (*v).agcache_pa[i] != u64(0) {
+                pmm.pmm_free_frame((*v).agcache_pa[i])
+                *(((v as usize) + usize(offsetof(XuFsVolume, agcache_pa)) + usize(i * 8)) as *raw u64) = u64(0)
+            }
+            (*v).agcache_tags[i].valid = u8(0)
+            (*v).agcache_tags[i].dirty = u8(0)
+        }
+        for i in 0:XUFS_SCRATCH_FRAMES {
+            if (*v).scratch_pa[i] != u64(0) {
+                pmm.pmm_free_frame((*v).scratch_pa[i])
+                *(((v as usize) + usize(offsetof(XuFsVolume, scratch_pa)) + usize(i * 8)) as *raw u64) = u64(0)
+            }
+        }
+        if (*v).meta_pa != u64(0) {
+            pmm.pmm_free_frame((*v).meta_pa)
+            (*v).meta_pa = u64(0)
+        }
+        if (*v).pending_free_pa != u64(0) {
+            pmm.pmm_free_frame((*v).pending_free_pa)
+            (*v).pending_free_pa = u64(0)
+        }
+        if (*v).keybag_pa != u64(0) {
+            mem.memset(vol_kva((*v).keybag_pa), u8(0), 4096)
+            pmm.pmm_free_frame((*v).keybag_pa)
+            (*v).keybag_pa = u64(0)
+        }
+        (*v).pool_ready = u32(0)
+    }
+}
+
+pub fn vol_scratch_ptr(v *raw XuFsVolume, idx int) *raw u8 {
+    unsafe { << vol_kva((*v).scratch_pa[idx & 3]) }
+}
+
+pub fn vol_pins_base(v *raw XuFsVolume) *raw XuFsOpenPin {
+    unsafe { << vol_kva((*v).meta_pa) as *raw XuFsOpenPin }
+}
+
+pub fn vol_locks_base(v *raw XuFsVolume) *raw XuFsFileLock {
+    unsafe { << ((vol_kva((*v).meta_pa) as usize) + usize(1536)) as *raw XuFsFileLock }
+}
+
+pub fn vol_pending_free_base(v *raw XuFsVolume) *raw XuFsPendingFree {
+    unsafe { << vol_kva((*v).pending_free_pa) as *raw XuFsPendingFree }
+}
+
+pub fn vol_read_sectors(v *raw XuFsVolume, rel_lba u64, count int, dst *raw u8) bool {
+    if (v as usize) == usize(0) || count <= 0 || (dst as usize) == usize(0) { << false }
+    unsafe {
+        if (*v).has_blk == u32(0) { << false }
+        if (*v).part_sectors > u64(0) && (rel_lba > (*v).part_sectors || u64(count) > (*v).part_sectors - rel_lba) {
+            << false
+        }
+        rf := (*v).blk.read_sectors
+        << rf((*v).blk.dev_id, (*v).part_start_lba + rel_lba, count, dst) > 0
+    }
+}
+
+pub fn vol_write_sectors(v *raw XuFsVolume, rel_lba u64, count int, src *raw u8) bool {
+    if (v as usize) == usize(0) || count <= 0 || (src as usize) == usize(0) { << false }
+    unsafe {
+        if (*v).has_blk == u32(0) { << false }
+        if (*v).part_sectors > u64(0) && (rel_lba > (*v).part_sectors || u64(count) > (*v).part_sectors - rel_lba) {
+            << false
+        }
+        wf := (*v).blk.write_sectors
+        << wf((*v).blk.dev_id, (*v).part_start_lba + rel_lba, count, src) > 0
+    }
+}
+
+pub fn vol_read_blks(v *raw XuFsVolume, start_blk u64, blk_cnt int, dst *raw u8) bool {
+    if blk_cnt <= 0 { << true }
+    unsafe {
+        if (*v).super.total_blocks > u64(0) && (start_blk >= (*v).super.total_blocks || u64(blk_cnt) > (*v).super.total_blocks - start_blk) {
+            << false
+        }
+        $done := 0
+        while done < blk_cnt {
+            $batch := blk_cnt - done
+            if batch > 16 { batch = 16 } // 16 * 8 = 128 sectors (64 KiB DMA)
+            bp := ((dst as usize) + usize(done * XUFS_BLOCK_BYTES)) as *raw u8
+            if !vol_read_sectors(v, (start_blk + u64(done)) << u64(3), batch << 3, bp) {
+                << false
+            }
+            done += batch
+        }
+    }
+    << true
+}
+
+pub fn vol_write_blks(v *raw XuFsVolume, start_blk u64, blk_cnt int, src *raw u8) bool {
+    if blk_cnt <= 0 { << true }
+    unsafe {
+        if (*v).super.total_blocks > u64(0) && (start_blk >= (*v).super.total_blocks || u64(blk_cnt) > (*v).super.total_blocks - start_blk) {
+            << false
+        }
+        $done := 0
+        while done < blk_cnt {
+            $batch := blk_cnt - done
+            if batch > 16 { batch = 16 }
+            bp := ((src as usize) + usize(done * XUFS_BLOCK_BYTES)) as *raw u8
+            if !vol_write_sectors(v, (start_blk + u64(done)) << u64(3), batch << 3, bp) {
+                << false
+            }
+            done += batch
+        }
+    }
+    << true
+}
+
+pub fn vol_read_blk(v *raw XuFsVolume, blk u64, dst *raw u8) bool {
+    << vol_read_blks(v, blk, 1, dst)
+}
+
+pub fn vol_write_blk(v *raw XuFsVolume, blk u64, src *raw u8) bool {
+    << vol_write_blks(v, blk, 1, src)
+}
+
+pub fn vol_flush_dev(v *raw XuFsVolume) bool {
+    unsafe {
+        if (*v).has_blk == u32(0) { << false }
+        ff := (*v).blk.flush_dev
+        ok := ff((*v).blk.dev_id) != 0
+        if ok { (*v).flush_barriers += u64(1) }
+        << ok
+    }
+}
+
+pub fn vol_now_ns() i64 {
+    sec := hal.arch_unix_seconds()
+    if sec > u64(0) {
+        sub_ms := hal.arch_ticks() % u64(1000)
+        << i64(sec * u64(1000000000) + sub_ms * u64(1000000))
+    }
+    << i64(hal.arch_ticks() * u64(1000000))
+}
+
+pub fn vol_fill_nonce(dst *raw u8, n int) {
+    if n <= 0 || (dst as usize) == usize(0) { << }
+    got := hal.arch_rng_fill_bytes(dst, n)
+    if got == n { << }
+    // Deterministic SplitMix64 mixer fallback when hardware RNG isn't ready yet
+    $s := hal.arch_entropy_cycle() ^ (hal.arch_ticks() * 0x9E3779B97F4A7C15u64) ^ 0xBF58476D1CE4E5B9u64
+    unsafe {
+        for i in 0:n {
+            s += 0x9E3779B97F4A7C15u64
+            $z := s
+            z = (z ^ (z >> u64(30))) * 0xBF58476D1CE4E5B9u64
+            z = (z ^ (z >> u64(27))) * 0x94D049BB133111EBu64
+            z = z ^ (z >> u64(31))
+            *(((dst as usize) + usize(i)) as *raw u8) = u8(z & u64(0xFF))
+        }
+    }
+}
+
+pub fn fs_bind_block_dev_partition(ops xkernel.BlkDevOps, part_start_lba u64, part_sectors u64) {
+    unsafe {
+        g_xufs_default_blk = ops
+        g_xufs_default_blk_bound = u8(1)
+        g_xufs_default_part_lba = part_start_lba
+        if part_sectors > u64(0) {
+            g_xufs_default_part_secs = part_sectors
+        } else if ops.total_sectors > part_start_lba {
+            g_xufs_default_part_secs = ops.total_sectors - part_start_lba
+        } else {
+            g_xufs_default_part_secs = u64(0)
+        }
+        v := vol_ensure_struct(g_xufs_cur_vol)
+        if (v as usize) != usize(0) {
+            (*v).blk = ops
+            (*v).has_blk = u32(1)
+            (*v).part_start_lba = g_xufs_default_part_lba
+            (*v).part_sectors = g_xufs_default_part_secs
+        }
+    }
+}
+
+pub fn fs_bind_block_dev(ops xkernel.BlkDevOps) {
+    fs_bind_block_dev_partition(ops, u64(0), ops.total_sectors)
+}
+
+pub fn fs_cur_blk_ops() xkernel.BlkDevOps {
+    unsafe {
+        v := vol_peek_struct(g_xufs_cur_vol)
+        if (v as usize) != usize(0) && (*v).has_blk != u32(0) { << (*v).blk }
+        if g_xufs_default_blk_bound != u8(0) { << g_xufs_default_blk }
+        << vol_empty_blk()
+    }
+}
+
+pub fn fs_part_start_lba() u64 {
+    unsafe {
+        v := vol_peek_struct(g_xufs_cur_vol)
+        if (v as usize) != usize(0) && (*v).has_blk != u32(0) { << (*v).part_start_lba }
+        << g_xufs_default_part_lba
+    }
+}
+
+pub fn fs_part_sectors() u64 {
+    unsafe {
+        v := vol_peek_struct(g_xufs_cur_vol)
+        if (v as usize) != usize(0) && (*v).has_blk != u32(0) { << (*v).part_sectors }
+        << g_xufs_default_part_secs
+    }
+}
+
+pub fn fs_blk_is_bound() bool {
+    unsafe {
+        v := vol_peek_struct(g_xufs_cur_vol)
+        if (v as usize) != usize(0) && (*v).has_blk != u32(0) { << true }
+        << g_xufs_default_blk_bound != u8(0)
+    }
+}
+
+pub fn fs_blk_capacity_sectors() u64 {
+    unsafe {
+        v := vol_peek_struct(g_xufs_cur_vol)
+        if (v as usize) != usize(0) && (*v).has_blk != u32(0) {
+            if (*v).part_sectors > u64(0) { << (*v).part_sectors }
+            << (*v).blk.total_sectors
+        }
+        if g_xufs_default_blk_bound == u8(0) { << u64(0) }
+        if g_xufs_default_part_secs > u64(0) { << g_xufs_default_part_secs }
+        << g_xufs_default_blk.total_sectors
+    }
+}
+
+pub fn fs_blk_read_sectors(lba u64, count int, dst *raw u8) bool {
+    v := vol_cur()
+    if (v as usize) == usize(0) { << false }
+    << vol_read_sectors(v, lba, count, dst)
+}
+
+pub fn fs_blk_write_sectors(lba u64, count int, src *raw u8) bool {
+    v := vol_cur()
+    if (v as usize) == usize(0) { << false }
+    << vol_write_sectors(v, lba, count, src)
+}
+
+pub fn vol_set_pending_key(key32 *raw u8, epoch u32) {
+    unsafe {
+        for i in 0:32 {
+            g_xufs_pending_key[i] = *(((key32 as usize) + usize(i)) as *raw u8)
+        }
+        g_xufs_pending_epoch = epoch
+        g_xufs_pending_key_set = u8(1)
+    }
+}
+
+pub fn vol_take_pending_key(out_key32 *raw u8, out_epoch *raw u32) bool {
+    unsafe {
+        if g_xufs_pending_key_set == u8(0) { << false }
+        for i in 0:32 {
+            *(((out_key32 as usize) + usize(i)) as *raw u8) = g_xufs_pending_key[i]
+        }
+        *out_epoch = g_xufs_pending_epoch
+        << true
+    }
+}
+
+pub fn vol_clear_pending_key() {
+    unsafe {
+        mem.memset(($&g_xufs_pending_key[0]) as *raw u8, u8(0), 32)
+        g_xufs_pending_epoch = u32(0)
+        g_xufs_pending_key_set = u8(0)
+    }
+}
+
+pub fn vol_ext_highmem_flag() bool {
+    unsafe { << g_xufs_ext_highmem_enabled != u8(0) }
+}
+
+pub fn vol_set_ext_highmem_flag(en bool) {
+    unsafe { if en { g_xufs_ext_highmem_enabled = u8(1) } else { g_xufs_ext_highmem_enabled = u8(0) } }
+}
+
+pub fn fs_unmount_slot(slot int) bool {
+    v := vol_peek_struct(slot)
+    if (v as usize) == usize(0) { << true }
+    unsafe {
+        (*v).rw_lock.write_lock()
+        (*v).mounted = u32(0)
+        mem.memset(((v as usize) + usize(offsetof(XuFsVolume, master_key))) as *raw u8, u8(0), 32)
+        (*v).keybag_unlocked = u8(0)
+        vol_pool_free(v)
+        (*v).rw_lock.write_unlock()
+        // Free volume struct container itself on explicit unmount
+        _g := g_xufs_vols_lock.acquire()
+        if g_xufs_vols_pa[slot] != u64(0) {
+            need_pages := (sizeof(XuFsVolume) + 4095) / 4096
+            pmm.pmm_free_contiguous(g_xufs_vols_pa[slot], need_pages)
+            g_xufs_vols_pa[slot] = u64(0)
+        }
+    }
+    << true
+}

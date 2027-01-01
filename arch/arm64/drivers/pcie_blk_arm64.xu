@@ -37,6 +37,7 @@ const NVME_Q_DEPTH     = 16
 const NVME_ADMIN_CREATE_IOSQ = 0x01
 const NVME_ADMIN_CREATE_IOCQ = 0x05
 const NVME_ADMIN_IDENTIFY    = 0x06
+const NVME_IO_FLUSH          = 0x00
 const NVME_IO_WRITE          = 0x01
 const NVME_IO_READ           = 0x02
 const MAX_A64_NVME           = 2
@@ -381,6 +382,22 @@ pub fn a64_nvme_rw_blocks(nidx int, lba u64, count int, buf *raw u8, is_write bo
     << true
 }
 
+pub fn a64_nvme_flush(nidx int) bool {
+    if nidx < 0 || nidx >= MAX_A64_NVME {
+        << false
+    }
+    unsafe {
+        _g := g_a64_nvme[nidx].lock.acquire()
+        if !g_a64_nvme[nidx].ready || g_a64_nvme[nidx].bar0 == u64(0) {
+            << false
+        }
+        $cmd := a64_nvme_empty_sqe()
+        cmd.cdw0 = u32(NVME_IO_FLUSH)
+        cmd.nsid = u32(1)
+        << a64_nvme_submit_and_wait(g_a64_nvme[nidx].bar0, ($&g_a64_nvme[nidx].io_q) as *raw A64NvmeQueue, ($&cmd) as *raw A64NvmeSqe)
+    }
+}
+
 fn a64_pcie_init_virtio_blk(bus int, dev int, func int) {
     $cap_ptr := int(a64_pcie_cfg_r8(bus, dev, func, PCI_REG_CAPPTR))
     $common_cfg := u64(0)
@@ -425,8 +442,11 @@ fn a64_pcie_init_virtio_blk(bus int, dev int, func int) {
         volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_STATUS)) as *raw u8, u8(0))
         arch.mb()
         volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_STATUS)) as *raw u8, u8(virtio.VIRTIO_STATUS_ACKNOWLEDGE | virtio.VIRTIO_STATUS_DRIVER))
+        volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_DEV_FEAT_SEL)) as *raw u32, u32(0))
+        dev_lo := volatile_read(usize(common_cfg + u64(virtio.VIRTIO_COMMON_DEV_FEAT)) as *raw u32)
+        neg_lo := dev_lo & u32(512) // VIRTIO_BLK_F_FLUSH
         volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_DRV_FEAT_SEL)) as *raw u32, u32(0))
-        volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_DRV_FEAT)) as *raw u32, u32(0))
+        volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_DRV_FEAT)) as *raw u32, neg_lo)
         volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_DRV_FEAT_SEL)) as *raw u32, u32(1))
         volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_DRV_FEAT)) as *raw u32, u32(1)) // VIRTIO_F_VERSION_1 (bit 32)
         volatile_write(usize(common_cfg + u64(virtio.VIRTIO_COMMON_STATUS)) as *raw u8, u8(virtio.VIRTIO_STATUS_ACKNOWLEDGE | virtio.VIRTIO_STATUS_DRIVER | virtio.VIRTIO_STATUS_FEATURES_OK))

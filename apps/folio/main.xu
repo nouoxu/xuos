@@ -688,7 +688,7 @@ fn render_folio(base *raw u32, st &FolioState, fstack &font.FontStack, atl $&fon
     }
 
     // Active Storage Volume Telemetry & Capacity Bar Card (y = 504..612)
-    $vc_title := "XUFS v3 · RW"
+    $vc_title := "XUFS v5 · RW"
     $vc_col := xdf.XU_BRAND_GLOW
     $vc_tot := max_i(1, st.xufs_tot_secs)
     $vc_free := clamp_i(st.xufs_free_secs, 0, vc_tot)

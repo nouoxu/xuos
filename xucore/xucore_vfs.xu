@@ -116,7 +116,7 @@ fn xucore_xufs_stat(path *raw u8, plen int, rel_off int, info *raw xkernel.Vnode
     if (path as usize) == usize(0) || plen <= 0 || (info as usize) == usize(0) {
         << false
     }
-    if xucore_vfs_is_builtin_dir(path, plen) || (plen <= fs.XUFS_MAX_PATH && fs.fs_is_dir(path, plen)) {
+    if xucore_vfs_is_builtin_dir(path, plen) {
         $ino_v := fs.fs_lookup_ino(path, plen)
         if ino_v == u64(0) { ino_v = fs.fs_synthetic_ino(path, plen) }
         unsafe {
@@ -125,12 +125,17 @@ fn xucore_xufs_stat(path *raw u8, plen int, rel_off int, info *raw xkernel.Vnode
         << true
     }
     if plen <= fs.XUFS_MAX_PATH {
-        sz := fs.fs_file_size(path, plen)
-        if sz >= 0 {
-            $ino_v := fs.fs_lookup_ino(path, plen)
-            if ino_v == u64(0) { ino_v = fs.fs_synthetic_ino(path, plen) }
+        $ino_v := u64(0)
+        $sz64 := u64(0)
+        $mode32 := u32(0)
+        $fl32 := u32(0)
+        if fs.fs_stat_path(path, plen, ($&ino_v) as *raw u64, ($&sz64) as *raw u64, ($&mode32) as *raw u32, ($&fl32) as *raw u32) {
+            if mode32 == u32(0) {
+                if (fl32 & fs.XUFS_FLAG_DIR) != u32(0) { mode32 = u32(0x41ED) }
+                else { mode32 = u32(0x81A4) }
+            }
             unsafe {
-                *info = xkernel.VnodeStatInfo{size: u64(sz), mode: u32(0x81A4), pad: u32(0), ino: ino_v}
+                *info = xkernel.VnodeStatInfo{size: sz64, mode: mode32, pad: u32(0), ino: ino_v}
             }
             << true
         }
@@ -202,8 +207,8 @@ fn xucore_xufs_rename(req *raw xkernel.VnodeRenameReq) bool {
 }
 
 fn xucore_xufs_sync() bool {
-    // XuFS v3 commits metadata/data sectors write-through via g_xufs_blk.
-    << fs.fs_blk_is_bound()
+    // XuFS v5 commits metadata + data atomically via CoW TXG + dual hardware flush barriers.
+    << fs.fs_sync()
 }
 
 pub fn xucore_vnode_ensure_init() {

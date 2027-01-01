@@ -4,7 +4,7 @@
 Validates on each architecture with `-smp 8 -m 6G` and an attached 8 TiB sparse disk:
   1. 8-core SMP bring-up, broadcast barrier, atomic sum, IPI, and TLB shootdown.
   2. > 4 GiB / > 0x6000_0000 ZONE_HIGH PMM, 32 GiB lazy user VMAR, and 256 MiB Tier-2 Radix VMO.
-  3. 8 TiB sparse disk formatted & mounted as XuFS v4 (cluster_shift=11), > 4 GiB file (5 GiB offset),
+  3. 8 TiB sparse disk formatted & mounted as XuFS v5 (4 KiB blocks, AGs), > 4 GiB file (5 GiB offset),
      sparse hole zero-read, and > 4 TiB physical LBA read/write round-trip.
   4. Native 4K (3840x2160) VirtIO-GPU SG scanout, double-buffered page-flip, cursorq, and
      16-bit Z-buffer depth occlusion with zero PMM leaks.
@@ -124,7 +124,8 @@ def verify_scale_output(out: str, arch_tag: str) -> None:
         f"scale_{arch_tag}_disk",
         eq_ints={
             "disk_sectors": EIGHT_TIB_SECTORS,
-            "cluster_shift": 11,
+            "block_bytes": 4096,
+            "cluster_shift": 0,
             "file_size": FIVE_GIB_PLUS_4K,
             "sparse_zero_ok": 1,
             "high_lba_ok": 1,
@@ -132,7 +133,7 @@ def verify_scale_output(out: str, arch_tag: str) -> None:
             "trunc64_ok": 1,
             "disk_ok": 1,
         },
-        min_ints={"max_inodes": 4096},
+        min_ints={"ag_count": 65536},
     )
     must_parse_kv(
         out,

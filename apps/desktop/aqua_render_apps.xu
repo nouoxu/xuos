@@ -315,7 +315,7 @@ fn (d $&AqDesktop) render_finder(base *raw u32, fstack &font.FontStack, atl $&fo
     aq_draw_scrollbar(base, f64(wx + ww - 9), f64(wy + 73), f64(wh - 102), d.finder_scroll, max_rows, d.view_paths.len, d.dark_mode)
 
     aq_fill_rrect(base, f64(wx + side_w + 1), f64(wy + wh - 24), f64(ww - side_w - 2), 1.0, 0.0, line_col, 255)
-    $v_badge := "XUFS v3 · RW"
+    $v_badge := "XUFS v5 · RW"
     $v_col := XU_BRAND_GLOW
     $v_tot := aq_max_i(1, aq_sel_i(d.fs_tot_secs > d.fs_data_secs, d.fs_tot_secs, 165 + d.fs_data_secs))
     $v_free := aq_clamp_i(d.fs_free_secs, 0, v_tot)
@@ -430,11 +430,11 @@ fn (d $&AqDesktop) render_about_mac(base *raw u32, fstack &font.FontStack, atl $
         aq_tr(d.is_zh, "Guest ABI", "运行 ABI"),
         aq_tr(d.is_zh, "Verification", "自检验证")
     ]
-    $disk_val := aq_sel_s(aq_is_arm64(), "XUOS HD (VirtIO-Blk XUFS v3)", "XUOS HD (APFS CoW + XUFS v3)")
+    $disk_val := aq_sel_s(aq_is_arm64(), "XUOS HD (VirtIO-Blk XUFS v5)", "XUOS HD (APFS CoW + XUFS v5)")
     if d.fs_max_inodes > 0 && d.fs_data_secs > 0 {
         disk_val = aq_tr(d.is_zh,
-            "XUFS v3 (" + aq_fmt_sectors_h(d.fs_free_secs) + " Free · " + str(d.fs_files) + "/" + str(d.fs_max_inodes) + ")",
-            "XUFS v3 (余 " + aq_fmt_sectors_h(d.fs_free_secs) + " · " + str(d.fs_files) + "/" + str(d.fs_max_inodes) + ")"
+            "XUFS v5 (" + aq_fmt_sectors_h(d.fs_free_secs) + " Free · " + str(d.fs_files) + "/" + str(d.fs_max_inodes) + ")",
+            "XUFS v5 (余 " + aq_fmt_sectors_h(d.fs_free_secs) + " · " + str(d.fs_files) + "/" + str(d.fs_max_inodes) + ")"
         )
     }
     vals := [
@@ -726,7 +726,7 @@ fn (d $&AqDesktop) render_activity_mon(base *raw u32, fstack &font.FontStack, at
         f_use := aq_sel_i(d.vol_fat32_secs > 0, aq_max_i(0, f_tot - aq_clamp_i(d.vol_fat32_free_secs, 0, f_tot)), 0)
         e_tot := aq_max_i(1, aq_sel_i(d.vol_ext2_secs > 0, d.vol_ext2_secs, 2048))
         e_use := aq_sel_i(d.vol_ext2_secs > 0, aq_max_i(0, e_tot - aq_clamp_i(d.vol_ext2_free_secs, 0, e_tot)), 0)
-        v_names := ["XUFS v3 (/) · RW", "FAT32 (/Volumes/NVMe) · RW", "ext2 (/Volumes/SATA) · RW"]
+        v_names := ["XUFS v5 (/) · RW", "FAT32 (/Volumes/NVMe) · RW", "ext2 (/Volumes/SATA) · RW"]
         v_useds := [x_use, f_use, e_use]
         v_tots := [x_tot, f_tot, e_tot]
         v_cols := [XU_BRAND_GLOW, XU_AMBER, XU_SUCCESS]

@@ -1,0 +1,752 @@
+@xuos/fs
+$freestanding
+
+#core/mem
+#xuos/hal/pmm
+
+// Per-Allocation-Group (128 MiB / 32,768 blocks) CoW 4 KiB Bitmap Allocator,
+// 128-way Merkle AG Directory, Virgin AG Hydration, u64/CTZ Fast Scanner & Deferred-Free Ring.
+
+pub fn ag_span_blocks(v *raw XuFsVolume, ag_idx u32) u32 {
+    unsafe {
+        ag_start := u64(ag_idx) * u64(XUFS_AG_BLOCKS)
+        if ag_start >= (*v).super.total_blocks { << u32(0) }
+        rem := (*v).super.total_blocks - ag_start
+        if rem > u64(XUFS_AG_BLOCKS) { << XUFS_AG_BLOCKS }
+        << u32(rem)
+    }
+}
+
+fn ag_has_backup_sb(v *raw XuFsVolume, ag_idx u32) bool {
+    unsafe {
+        if (*v).super.total_blocks < u64(4096) { << false }
+        last_ag := u32(((*v).super.total_blocks - u64(1)) >> u64(15))
+        << ag_idx == last_ag
+    }
+}
+
+fn ag_bm_get(bm *raw u8, bit u32) bool {
+    unsafe {
+        bp := ((bm as usize) + usize(bit >> u32(3))) as *raw u8
+        << ((*bp) & u8(u32(1) << (bit & u32(7)))) != u8(0)
+    }
+}
+
+fn ag_bm_set(bm *raw u8, bit u32, used bool) {
+    unsafe {
+        bp := ((bm as usize) + usize(bit >> u32(3))) as *raw u8
+        mask := u8(u32(1) << (bit & u32(7)))
+        if used {
+            *bp = *bp | mask
+        } else {
+            *bp = *bp & (u8(0xFF) ^ mask)
+        }
+    }
+}
+
+fn ag_bm_count_free(bm *raw u8, span u32) u32 {
+    $used := 0
+    full_words := int(span >> u32(6))
+    unsafe {
+        for wi in 0:full_words {
+            w := *(((bm as usize) + usize(wi * 8)) as *raw u64)
+            if w == 0xFFFFFFFFFFFFFFFFu64 {
+                used += 64
+            } else if w != u64(0) {
+                used += fs_popcount64(w)
+            }
+        }
+        $bi := u32(full_words * 64)
+        while bi < span {
+            if ag_bm_get(bm, bi) { used += 1 }
+            bi += u32(1)
+        }
+    }
+    if u32(used) >= span { << u32(0) }
+    << span - u32(used)
+}
+
+pub fn ag_cache_invalidate_all(v *raw XuFsVolume) {
+    unsafe {
+        for i in 0:XUFS_AGCACHE_SLOTS {
+            (*v).agcache_tags[i].valid = u8(0)
+            (*v).agcache_tags[i].dirty = u8(0)
+            (*v).agcache_tags[i].is_virgin = u8(0)
+            (*v).agcache_tags[i].ag_idx = u32(0)
+            (*v).agcache_tags[i].desc = fs_ag_desc_zero()
+            (*v).agcache_tags[i].lru_tick = u64(0)
+        }
+    }
+}
+
+fn ag_dir_lookup_desc(v *raw XuFsVolume, ag_idx u32, out_desc *raw XuFsAgDesc) bool {
+    unsafe {
+        if ag_idx >= (*v).super.ag_count { << false }
+        *out_desc = fs_ag_desc_zero()
+        $cur := (*v).super.ag_dir_root
+        if cur.blk == u64(0) { << true } // virgin
+        tmp := pmm.pmm_alloc_frame()
+        if tmp == u64(0) { << false }
+        tp := vol_kva(tmp)
+        $ok := false
+        $lvl := int(cur.level)
+        while true {
+            if cur.blk == u64(0) {
+                *out_desc = fs_ag_desc_zero()
+                ok = true
+                <-
+            }
+            if !vol_read_blk(v, cur.blk, tp) { <- }
+            if cur.crc32c != u32(0) && fs_crc32c(tp, usize(4096)) != cur.crc32c { <- }
+            if lvl == 0 {
+                sub := int(ag_idx & u32(127))
+                dp := ((tp as usize) + usize(sub * 32)) as *raw XuFsAgDesc
+                *out_desc = *dp
+                ok = true
+                <-
+            }
+            $shift := 7
+            if lvl == 2 { shift = 14 }
+            sub := int((ag_idx >> u32(shift)) & u32(127))
+            pp := ((tp as usize) + usize(sub * 32)) as *raw XuFsBlockPtr
+            cur = *pp
+            lvl -= 1
+        }
+        pmm.pmm_free_frame(tmp)
+        << ok
+    }
+}
+
+fn ag_hydrate_virgin(v *raw XuFsVolume, ag_idx u32, bm *raw u8, desc *raw XuFsAgDesc) {
+    span := ag_span_blocks(v, ag_idx)
+    unsafe {
+        mem.memset(bm, u8(0), XUFS_BLOCK_BYTES)
+        $used := u32(0)
+        if ag_idx == u32(0) {
+            $b := u32(0)
+            while b < u32((*v).super.data_start_blk) && b < span {
+                ag_bm_set(bm, b, true)
+                used += u32(1)
+                b += u32(1)
+            }
+        }
+        if ag_has_backup_sb(v, ag_idx) && span > u32(0) {
+            ag_bm_set(bm, span - u32(1), true)
+            used += u32(1)
+        }
+        // Mark tail bits beyond span as used so scans never allocate past total_blocks
+        $tb := span
+        while tb < XUFS_AG_BLOCKS {
+            ag_bm_set(bm, tb, true)
+            tb += u32(1)
+        }
+        *desc = XuFsAgDesc{
+            bitmap_blk: u64(0),
+            free_blocks: span - used,
+            rover: u32(0),
+            bitmap_crc32c: u32(0),
+            flags: u32(0),
+            reserved: u64(0)
+        }
+    }
+}
+
+fn ag_cache_evict_slot(v *raw XuFsVolume, slot int) bool {
+    unsafe {
+        if (*v).agcache_tags[slot].valid == u8(0) { << true }
+        if (*v).agcache_tags[slot].dirty == u8(0) {
+            (*v).agcache_tags[slot].valid = u8(0)
+            << true
+        }
+        // Flush this single dirty AG bitmap immediately (CoW) when evicted under pressure
+        old_blk := (*v).agcache_tags[slot].desc.bitmap_blk
+        ag_idx := (*v).agcache_tags[slot].ag_idx
+        bm := vol_kva((*v).agcache_pa[slot])
+        // Allocate replacement bitmap block from another clean slot or self-AG directly
+        span := ag_span_blocks(v, ag_idx)
+        $new_blk := u64(0)
+        for bi_i in 0:int(span) {
+            bi := u32(bi_i)
+            if !ag_bm_get(bm, bi) {
+                ag_bm_set(bm, bi, true)
+                new_blk = u64(ag_idx) * u64(XUFS_AG_BLOCKS) + u64(bi)
+                if (*v).agcache_tags[slot].desc.free_blocks > u32(0) {
+                    (*v).agcache_tags[slot].desc.free_blocks -= u32(1)
+                }
+                <-
+            }
+        }
+        if new_blk == u64(0) { << false }
+        if !vol_write_blk(v, new_blk, bm) {
+            ag_bm_set(bm, u32(new_blk - u64(ag_idx) * u64(XUFS_AG_BLOCKS)), false)
+            (*v).agcache_tags[slot].desc.free_blocks += u32(1)
+            << false
+        }
+        (*v).agcache_tags[slot].desc.bitmap_blk = new_blk
+        (*v).agcache_tags[slot].desc.bitmap_crc32c = fs_crc32c(bm, usize(XUFS_BLOCK_BYTES))
+        if !ag_dir_set_desc(v, ag_idx, ((v as usize) + usize(offsetof(XuFsVolume, agcache_tags)) + usize(slot * sizeof(XuFsAgCacheTag)) + usize(offsetof(XuFsAgCacheTag, desc))) as *raw XuFsAgDesc) { << false }
+        if old_blk != u64(0) {
+            ag_defer_free(v, old_blk, u64(1))
+        }
+        (*v).agcache_tags[slot].dirty = u8(0)
+        (*v).agcache_tags[slot].is_virgin = u8(0)
+        (*v).agcache_tags[slot].valid = u8(0)
+        << true
+    }
+}
+
+pub fn ag_cache_get(v *raw XuFsVolume, ag_idx u32) int {
+    unsafe {
+        if ag_idx >= (*v).super.ag_count { << -1 }
+        (*v).agcache_tick += u64(1)
+        now := (*v).agcache_tick
+        $victim := 0
+        $best_t := 0xFFFFFFFFFFFFFFFFu64
+        $found_free := -1
+        for i in 0:XUFS_AGCACHE_SLOTS {
+            if (*v).agcache_tags[i].valid != u8(0) && (*v).agcache_tags[i].ag_idx == ag_idx {
+                (*v).agcache_tags[i].lru_tick = now
+                << i
+            }
+            if (*v).agcache_tags[i].valid == u8(0) && found_free < 0 {
+                found_free = i
+            } else if (*v).agcache_tags[i].valid != u8(0) && (*v).agcache_tags[i].dirty == u8(0) && (*v).agcache_tags[i].lru_tick < best_t {
+                best_t = (*v).agcache_tags[i].lru_tick
+                victim = i
+            }
+        }
+        $slot := found_free
+        if slot < 0 {
+            if best_t == 0xFFFFFFFFFFFFFFFFu64 {
+                // All slots dirty: evict oldest dirty slot via CoW flush
+                $dt := 0xFFFFFFFFFFFFFFFFu64
+                for i in 0:XUFS_AGCACHE_SLOTS {
+                    if (*v).agcache_tags[i].lru_tick < dt {
+                        dt = (*v).agcache_tags[i].lru_tick
+                        victim = i
+                    }
+                }
+                if !ag_cache_evict_slot(v, victim) { << -1 }
+            }
+            slot = victim
+        }
+        bm := vol_kva((*v).agcache_pa[slot])
+        $desc := fs_ag_desc_zero()
+        if !ag_dir_lookup_desc(v, ag_idx, ($&desc) as *raw XuFsAgDesc) { << -1 }
+        if desc.bitmap_blk == u64(0) {
+            ag_hydrate_virgin(v, ag_idx, bm, ($&desc) as *raw XuFsAgDesc)
+            (*v).agcache_tags[slot].is_virgin = u8(1)
+        } else {
+            if !vol_read_blk(v, desc.bitmap_blk, bm) { << -1 }
+            if desc.bitmap_crc32c != u32(0) && fs_crc32c(bm, usize(XUFS_BLOCK_BYTES)) != desc.bitmap_crc32c {
+                << -1
+            }
+            (*v).agcache_tags[slot].is_virgin = u8(0)
+        }
+        (*v).agcache_tags[slot].valid = u8(1)
+        (*v).agcache_tags[slot].dirty = u8(0)
+        (*v).agcache_tags[slot].ag_idx = ag_idx
+        (*v).agcache_tags[slot].desc = desc
+        (*v).agcache_tags[slot].lru_tick = now
+        << slot
+    }
+}
+
+fn ag_scan_contig(bm *raw u8, start u32, end u32, need u32, out_bit *raw u32) bool {
+    if need == u32(0) || start + need > end { << false }
+    $cur := start
+    $run_start := start
+    $run_len := u32(0)
+    unsafe {
+        while cur < end {
+            // Fast 64-bit word skip when word-aligned and completely full
+            if (cur & u32(63)) == u32(0) && cur + u32(64) <= end {
+                w := *(((bm as usize) + usize(cur >> u32(3))) as *raw u64)
+                if w == 0xFFFFFFFFFFFFFFFFu64 {
+                    run_len = u32(0)
+                    cur += u32(64)
+                    ->
+                }
+                if w == u64(0) {
+                    if run_len == u32(0) { run_start = cur }
+                    run_len += u32(64)
+                    if run_len >= need {
+                        *out_bit = run_start
+                        << true
+                    }
+                    cur += u32(64)
+                    ->
+                }
+            }
+            if !ag_bm_get(bm, cur) {
+                if run_len == u32(0) { run_start = cur }
+                run_len += u32(1)
+                if run_len >= need {
+                    *out_bit = run_start
+                    << true
+                }
+            } else {
+                run_len = u32(0)
+            }
+            cur += u32(1)
+        }
+    }
+    << false
+}
+
+fn ag_scan_best_run(bm *raw u8, start u32, end u32, cap_need u32, out_bit *raw u32, out_len *raw u32) bool {
+    $cur := start
+    $run_start := start
+    $run_len := u32(0)
+    $best_start := u32(0)
+    $best_len := u32(0)
+    unsafe {
+        while cur < end {
+            if (cur & u32(63)) == u32(0) && cur + u32(64) <= end {
+                w := *(((bm as usize) + usize(cur >> u32(3))) as *raw u64)
+                if w == 0xFFFFFFFFFFFFFFFFu64 {
+                    run_len = u32(0)
+                    cur += u32(64)
+                    ->
+                }
+                if w == u64(0) {
+                    if run_len == u32(0) { run_start = cur }
+                    run_len += u32(64)
+                    if run_len >= cap_need {
+                        *out_bit = run_start
+                        *out_len = cap_need
+                        << true
+                    }
+                    if run_len > best_len {
+                        best_start = run_start
+                        best_len = run_len
+                    }
+                    cur += u32(64)
+                    ->
+                }
+            }
+            if !ag_bm_get(bm, cur) {
+                if run_len == u32(0) { run_start = cur }
+                run_len += u32(1)
+                if run_len >= cap_need {
+                    *out_bit = run_start
+                    *out_len = cap_need
+                    << true
+                }
+                if run_len > best_len {
+                    best_start = run_start
+                    best_len = run_len
+                }
+            } else {
+                run_len = u32(0)
+            }
+            cur += u32(1)
+        }
+        if best_len == u32(0) { << false }
+        *out_bit = best_start
+        *out_len = best_len
+    }
+    << true
+}
+
+pub fn ag_alloc_contig(v *raw XuFsVolume, ag_hint u32, count u32, out_blk *raw u64) bool {
+    if count == u32(0) || count > XUFS_AG_BLOCKS { << false }
+    unsafe {
+        if (*v).super.free_blocks < u64(count) { << false }
+        ag_cnt := (*v).super.ag_count
+        if ag_cnt == u32(0) { << false }
+        $start_ag := ag_hint % ag_cnt
+        $tried := u32(0)
+        // Limit probing virgin AGs when volume is huge (8 TiB = 65536 AGs)
+        $max_try := ag_cnt
+        if max_try > u32(128) { max_try = u32(128) }
+        while tried < max_try {
+            ag := (start_ag + tried) % ag_cnt
+            slot := ag_cache_get(v, ag)
+            if slot < 0 { << false }
+            if (*v).agcache_tags[slot].desc.free_blocks >= count {
+                bm := vol_kva((*v).agcache_pa[slot])
+                span := ag_span_blocks(v, ag)
+                $rover := (*v).agcache_tags[slot].desc.rover
+                if rover >= span { rover = u32(0) }
+                $found := u32(0)
+                $ok := ag_scan_contig(bm, rover, span, count, ($&found) as *raw u32)
+                if !ok && rover > u32(0) {
+                    $wend := rover + count - u32(1)
+                    if wend > span { wend = span }
+                    ok = ag_scan_contig(bm, u32(0), wend, count, ($&found) as *raw u32)
+                }
+                if ok {
+                    $i := u32(0)
+                    while i < count {
+                        ag_bm_set(bm, found + i, true)
+                        i += u32(1)
+                    }
+                    (*v).agcache_tags[slot].desc.free_blocks -= count
+                    $nxt := found + count
+                    if nxt >= span { nxt = u32(0) }
+                    (*v).agcache_tags[slot].desc.rover = nxt
+                    (*v).agcache_tags[slot].dirty = u8(1)
+                    (*v).super.free_blocks -= u64(count)
+                    *out_blk = u64(ag) * u64(XUFS_AG_BLOCKS) + u64(found)
+                    << true
+                }
+            }
+            tried += u32(1)
+        }
+    }
+    << false
+}
+
+pub fn ag_alloc_one(v *raw XuFsVolume, ag_hint u32, out_blk *raw u64) bool {
+    << ag_alloc_contig(v, ag_hint, u32(1), out_blk)
+}
+
+pub fn ag_alloc_best_run(v *raw XuFsVolume, ag_hint u32, want u32, out_blk *raw u64, out_cnt *raw u32) bool {
+    if want == u32(0) { << false }
+    if ag_alloc_contig(v, ag_hint, want, out_blk) {
+        unsafe { *out_cnt = want }
+        << true
+    }
+    unsafe {
+        if (*v).super.free_blocks == u64(0) { << false }
+        ag_cnt := (*v).super.ag_count
+        if ag_cnt == u32(0) { << false }
+        $start_ag := ag_hint
+        if start_ag >= ag_cnt { start_ag = ag_hint % ag_cnt }
+        $tried := u32(0)
+        $max_try := ag_cnt
+        if max_try > u32(64) { max_try = u32(64) }
+        while tried < max_try {
+            $ag := start_ag + tried
+            if ag >= ag_cnt { ag -= ag_cnt }
+            slot := ag_cache_get(v, ag)
+            if slot < 0 { << false }
+            if (*v).agcache_tags[slot].desc.free_blocks > u32(0) {
+                bm := vol_kva((*v).agcache_pa[slot])
+                span := ag_span_blocks(v, ag)
+                $found := u32(0)
+                $flen := u32(0)
+                if ag_scan_best_run(bm, u32(0), span, want, ($&found) as *raw u32, ($&flen) as *raw u32) {
+                    $i := u32(0)
+                    while i < flen {
+                        ag_bm_set(bm, found + i, true)
+                        i += u32(1)
+                    }
+                    (*v).agcache_tags[slot].desc.free_blocks -= flen
+                    (*v).agcache_tags[slot].desc.rover = found + flen
+                    (*v).agcache_tags[slot].dirty = u8(1)
+                    (*v).super.free_blocks -= u64(flen)
+                    *out_blk = u64(ag) * u64(XUFS_AG_BLOCKS) + u64(found)
+                    *out_cnt = flen
+                    << true
+                }
+            }
+            tried += u32(1)
+        }
+    }
+    << false
+}
+
+pub fn ag_set_rover_block(v *raw XuFsVolume, target_blk u64) {
+    unsafe {
+        if target_blk < (*v).super.data_start_blk || target_blk >= (*v).super.total_blocks { << }
+        ag := u32(target_blk >> u64(15))
+        off := u32(target_blk & u64(32767))
+        slot := ag_cache_get(v, ag)
+        if slot >= 0 {
+            (*v).agcache_tags[slot].desc.rover = off
+        }
+    }
+}
+
+pub fn ag_free_immediate(v *raw XuFsVolume, start_blk u64, count u64) bool {
+    if count == u64(0) || start_blk == u64(0) { << true }
+    unsafe {
+        if start_blk < (*v).super.data_start_blk || start_blk >= (*v).super.total_blocks { << false }
+        $rem := count
+        $cur := start_blk
+        while rem > u64(0) && cur < (*v).super.total_blocks {
+            ag := u32(cur >> u64(15))
+            off := u32(cur & u64(32767))
+            avail := u64(ag_span_blocks(v, ag) - off)
+            $take := rem
+            if take > avail { take = avail }
+            slot := ag_cache_get(v, ag)
+            if slot < 0 { << false }
+            bm := vol_kva((*v).agcache_pa[slot])
+            $freed := u32(0)
+            $k := u32(0)
+            while k < u32(take) {
+                if ag_bm_get(bm, off + k) {
+                    ag_bm_set(bm, off + k, false)
+                    freed += u32(1)
+                }
+                k += u32(1)
+            }
+            (*v).agcache_tags[slot].desc.free_blocks += freed
+            if off < (*v).agcache_tags[slot].desc.rover {
+                (*v).agcache_tags[slot].desc.rover = off
+            }
+            (*v).agcache_tags[slot].dirty = u8(1)
+            (*v).super.free_blocks += u64(freed)
+            cur += take
+            rem -= take
+        }
+    }
+    << true
+}
+
+pub fn ag_defer_free(v *raw XuFsVolume, start_blk u64, count u64) {
+    if count == u64(0) || start_blk == u64(0) { << }
+    unsafe {
+        if start_blk < (*v).super.data_start_blk || start_blk >= (*v).super.total_blocks { << }
+        cnt := int((*v).pending_free_cnt)
+        if cnt < XUFS_PENDING_FREE_CAP {
+            pf := vol_pending_free_base(v)
+            // Coalesce contiguous tail entry
+            if cnt > 0 {
+                prev := ((pf as usize) + usize((cnt - 1) * sizeof(XuFsPendingFree))) as *raw XuFsPendingFree
+                if (*prev).blk + (*prev).count == start_blk {
+                    (*prev).count += count
+                    <<
+                }
+            }
+            ep := ((pf as usize) + usize(cnt * sizeof(XuFsPendingFree))) as *raw XuFsPendingFree
+            (*ep).blk = start_blk
+            (*ep).count = count
+            (*v).pending_free_cnt = u32(cnt + 1)
+        } else {
+            (*v).pending_free_overflow = u32(1)
+        }
+    }
+}
+
+pub fn ag_release_deferred_frees(v *raw XuFsVolume) {
+    unsafe {
+        cnt := int((*v).pending_free_cnt)
+        pf := vol_pending_free_base(v)
+        for i in 0:cnt {
+            ep := ((pf as usize) + usize(i * sizeof(XuFsPendingFree))) as *raw XuFsPendingFree
+            _ := ag_free_immediate(v, (*ep).blk, (*ep).count)
+        }
+        (*v).pending_free_cnt = u32(0)
+        (*v).pending_free_overflow = u32(0)
+    }
+}
+
+fn ag_dir_cow_update_node(v *raw XuFsVolume, cur XuFsBlockPtr, level int, ag_idx u32, desc *raw XuFsAgDesc, out_new *raw XuFsBlockPtr) bool {
+    if level < 0 || level > 3 { << false }
+    unsafe {
+        buf_pa := pmm.pmm_alloc_frame()
+        if buf_pa == u64(0) { << false }
+        bp := vol_kva(buf_pa)
+        $ok := false
+        if cur.blk == u64(0) {
+            mem.memset(bp, u8(0), XUFS_BLOCK_BYTES)
+            ok = true
+        } else {
+            ok = vol_read_blk(v, cur.blk, bp)
+            if ok && cur.crc32c != u32(0) && fs_crc32c(bp, usize(XUFS_BLOCK_BYTES)) != cur.crc32c {
+                ok = false
+            }
+        }
+        if !ok {
+            pmm.pmm_free_frame(buf_pa)
+            << false
+        }
+        if level == 0 {
+            sub := int(ag_idx & u32(127))
+            dp := ((bp as usize) + usize(sub * 32)) as *raw XuFsAgDesc
+            *dp = *desc
+        } else {
+            $shift := 7
+            if level == 2 { shift = 14 }
+            sub := int((ag_idx >> u32(shift)) & u32(127))
+            pp := ((bp as usize) + usize(sub * 32)) as *raw XuFsBlockPtr
+            $child_new := fs_bptr_zero()
+            if !ag_dir_cow_update_node(v, *pp, level - 1, ag_idx, desc, ($&child_new) as *raw XuFsBlockPtr) {
+                pmm.pmm_free_frame(buf_pa)
+                << false
+            }
+            *pp = child_new
+        }
+        $new_blk := u64(0)
+        if !ag_alloc_one(v, u32(0), ($&new_blk) as *raw u64) {
+            pmm.pmm_free_frame(buf_pa)
+            << false
+        }
+        if !vol_write_blk(v, new_blk, bp) {
+            ag_defer_free(v, new_blk, u64(1))
+            pmm.pmm_free_frame(buf_pa)
+            << false
+        }
+        crc := fs_crc32c(bp, usize(XUFS_BLOCK_BYTES))
+        pmm.pmm_free_frame(buf_pa)
+        if cur.blk != u64(0) {
+            ag_defer_free(v, cur.blk, u64(1))
+        }
+        *out_new = XuFsBlockPtr{
+            blk: new_blk,
+            txg: (*v).cur_txg,
+            crc32c: crc,
+            level: u8(level),
+            flags: u8(0),
+            pad: u16(0),
+            reserved: u64(0)
+        }
+        << true
+    }
+}
+
+pub fn ag_dir_set_desc(v *raw XuFsVolume, ag_idx u32, desc *raw XuFsAgDesc) bool {
+    unsafe {
+        $root := (*v).super.ag_dir_root
+        $lvl := int(root.level)
+        if (*v).super.ag_count > u32(16384) && lvl < 2 { lvl = 2 }
+        else if (*v).super.ag_count > u32(128) && lvl < 1 { lvl = 1 }
+        $new_root := fs_bptr_zero()
+        if !ag_dir_cow_update_node(v, root, lvl, ag_idx, desc, ($&new_root) as *raw XuFsBlockPtr) {
+            << false
+        }
+        (*v).super.ag_dir_root = new_root
+        << true
+    }
+}
+
+pub fn ag_commit_dirty_bitmaps(v *raw XuFsVolume) bool {
+    unsafe {
+        // Iterate until all dirty AG bitmaps are CoW-committed (ag_dir update allocates from AG 0,
+        // which may re-dirty AG 0; looping at most 3 passes converges strictly).
+        for _pass in 0:4 {
+            $has_dirty := false
+            for i in 0:XUFS_AGCACHE_SLOTS {
+                if (*v).agcache_tags[i].valid != u8(0) && (*v).agcache_tags[i].dirty != u8(0) {
+                    has_dirty = true
+                    ag_idx := (*v).agcache_tags[i].ag_idx
+                    old_bm_blk := (*v).agcache_tags[i].desc.bitmap_blk
+                    // Clear dirty first so we detect if allocating new_bm_blk or ag_dir node re-dirties this slot
+                    (*v).agcache_tags[i].dirty = u8(0)
+                    $new_bm_blk := u64(0)
+                    if !ag_alloc_one(v, ag_idx, ($&new_bm_blk) as *raw u64) {
+                        (*v).agcache_tags[i].dirty = u8(1)
+                        << false
+                    }
+                    // Pre-allocate AG-dir path blocks inside AG 0 first so the bitmap we write for AG 0
+                    // already includes its own metadata update? Even simpler: commit new bitmap blk,
+                    // then update ag_dir_root; if that dirtied any AG slot, the next pass flushes it!
+                    bm := vol_kva((*v).agcache_pa[i])
+                    if !vol_write_blk(v, new_bm_blk, bm) {
+                        (*v).agcache_tags[i].dirty = u8(1)
+                        << false
+                    }
+                    (*v).agcache_tags[i].desc.bitmap_blk = new_bm_blk
+                    (*v).agcache_tags[i].desc.bitmap_crc32c = fs_crc32c(bm, usize(XUFS_BLOCK_BYTES))
+                    (*v).agcache_tags[i].is_virgin = u8(0)
+                    if !ag_dir_set_desc(v, ag_idx, ((v as usize) + usize(offsetof(XuFsVolume, agcache_tags)) + usize(i * sizeof(XuFsAgCacheTag)) + usize(offsetof(XuFsAgCacheTag, desc))) as *raw XuFsAgDesc) {
+                        (*v).agcache_tags[i].dirty = u8(1)
+                        << false
+                    }
+                    if old_bm_blk != u64(0) {
+                        ag_defer_free(v, old_bm_blk, u64(1))
+                    }
+                }
+            }
+            if !has_dirty { << true }
+        }
+        // Final convergence write: if AG 0 was re-dirtied exclusively by updating ag_dir_root's own
+        // pointer block, rewrite AG 0 bitmap + ag_dir leaf in-place on fresh blocks reserved above!
+        // Note: on pass 0..3 the new ag_dir blocks are already allocated in AG 0's cached bitmap;
+        // write AG 0's bitmap into one of its free bits that we pre-set BEFORE computing CRC.
+        for i in 0:XUFS_AGCACHE_SLOTS {
+            if (*v).agcache_tags[i].valid != u8(0) && (*v).agcache_tags[i].dirty != u8(0) {
+                ag_idx := (*v).agcache_tags[i].ag_idx
+                old_bm_blk := (*v).agcache_tags[i].desc.bitmap_blk
+                // Reuse the exact same pre-reserved bitmap copy? Never overwrite old_bm_blk; just use a
+                // fresh free bit for new_bm_blk, AND update AG-dir leaf in a single write.
+                bm := vol_kva((*v).agcache_pa[i])
+                span := ag_span_blocks(v, ag_idx)
+                $found := u32(0)
+                if !ag_scan_contig(bm, u32(0), span, u32(1), ($&found) as *raw u32) { << false }
+                new_bm_blk := u64(ag_idx) * u64(XUFS_AG_BLOCKS) + u64(found)
+                ag_bm_set(bm, found, true)
+                (*v).agcache_tags[i].desc.free_blocks -= u32(1)
+                (*v).super.free_blocks -= u64(1)
+                // Also pre-reserve up to 3 blocks for AG-dir CoW path so ag_dir_set_desc doesn't re-dirty!
+                $lvl := int((*v).super.ag_dir_root.level)
+                need_dir := lvl + 1
+                $res_dir := [3]u64{}
+                for di in 0:need_dir {
+                    $db := u32(0)
+                    if !ag_scan_contig(bm, found + u32(1), span, u32(1), ($&db) as *raw u32) { << false }
+                    ag_bm_set(bm, db, true)
+                    (*v).agcache_tags[i].desc.free_blocks -= u32(1)
+                    (*v).super.free_blocks -= u64(1)
+                    res_dir[di] = u64(ag_idx) * u64(XUFS_AG_BLOCKS) + u64(db)
+                    found = db
+                }
+                if !vol_write_blk(v, new_bm_blk, bm) { << false }
+                (*v).agcache_tags[i].desc.bitmap_blk = new_bm_blk
+                (*v).agcache_tags[i].desc.bitmap_crc32c = fs_crc32c(bm, usize(XUFS_BLOCK_BYTES))
+                // Walk down and write pre-reserved AG-dir blocks without modifying bitmap again
+                $cur_ptr := (*v).super.ag_dir_root
+                $pos := need_dir - 1
+                $ok := ag_dir_cow_prereserved(v, cur_ptr, lvl, ag_idx, ((v as usize) + usize(offsetof(XuFsVolume, agcache_tags)) + usize(i * sizeof(XuFsAgCacheTag)) + usize(offsetof(XuFsAgCacheTag, desc))) as *raw XuFsAgDesc, ($&res_dir[0]) as *raw u64, ($&pos) as *raw int, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, ag_dir_root))) as *raw XuFsBlockPtr)
+                if !ok { << false }
+                if old_bm_blk != u64(0) { ag_defer_free(v, old_bm_blk, u64(1)) }
+                (*v).agcache_tags[i].dirty = u8(0)
+                (*v).agcache_tags[i].is_virgin = u8(0)
+            }
+        }
+        << true
+    }
+}
+
+fn ag_dir_cow_prereserved(v *raw XuFsVolume, cur XuFsBlockPtr, level int, ag_idx u32, desc *raw XuFsAgDesc, res_blks *raw u64, pos_p *raw int, out_new *raw XuFsBlockPtr) bool {
+    if level < 0 || level > 3 { << false }
+    unsafe {
+        buf_pa := pmm.pmm_alloc_frame()
+        if buf_pa == u64(0) { << false }
+        bp := vol_kva(buf_pa)
+        $ok := false
+        if cur.blk == u64(0) {
+            mem.memset(bp, u8(0), XUFS_BLOCK_BYTES)
+            ok = true
+        } else {
+            ok = vol_read_blk(v, cur.blk, bp)
+            if ok && cur.crc32c != u32(0) && fs_crc32c(bp, usize(XUFS_BLOCK_BYTES)) != cur.crc32c { ok = false }
+        }
+        if !ok {
+            pmm.pmm_free_frame(buf_pa)
+            << false
+        }
+        if level == 0 {
+            sub := int(ag_idx & u32(127))
+            dp := ((bp as usize) + usize(sub * 32)) as *raw XuFsAgDesc
+            *dp = *desc
+        } else {
+            $shift := 7
+            if level == 2 { shift = 14 }
+            sub := int((ag_idx >> u32(shift)) & u32(127))
+            pp := ((bp as usize) + usize(sub * 32)) as *raw XuFsBlockPtr
+            $child_new := fs_bptr_zero()
+            if !ag_dir_cow_prereserved(v, *pp, level - 1, ag_idx, desc, res_blks, pos_p, ($&child_new) as *raw XuFsBlockPtr) {
+                pmm.pmm_free_frame(buf_pa)
+                << false
+            }
+            *pp = child_new
+        }
+        pi := *pos_p
+        *pos_p = pi - 1
+        new_blk := *(((res_blks as usize) + usize(pi * 8)) as *raw u64)
+        if !vol_write_blk(v, new_blk, bp) {
+            pmm.pmm_free_frame(buf_pa)
+            << false
+        }
+        crc := fs_crc32c(bp, usize(XUFS_BLOCK_BYTES))
+        pmm.pmm_free_frame(buf_pa)
+        if cur.blk != u64(0) { ag_defer_free(v, cur.blk, u64(1)) }
+        *out_new = XuFsBlockPtr{blk: new_blk, txg: (*v).cur_txg, crc32c: crc, level: u8(level), flags: u8(0), pad: u16(0), reserved: u64(0)}
+        << true
+    }
+}

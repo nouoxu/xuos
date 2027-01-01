@@ -515,8 +515,10 @@ def main() -> int:
         "apps/atelier/xdf_sw.xu",
         "apps/atelier/fb_xuos.xu",
         "apps/folio/fb_xuos.xu",
+        "apps/forge/main.xu",
         "apps/forge/fb_xuos.xu",
         "apps/hallmark/fb_xuos.xu",
+        "apps/prompt/main.xu",
         "apps/prompt/fb_xuos.xu",
         "apps/scope/fb_xuos.xu",
     ):

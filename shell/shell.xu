@@ -478,7 +478,7 @@ fn sh_print_builtins_filtered(kw *raw u8, kw_len int) int {
     if sh_builtin_help_match("diskpart", "Manage GPT partitions (show | auto | custom)", kw, kw_len) { sh_builtin_print_line("diskpart", "Manage GPT partitions (show | auto | custom)")
         hits += 1
     }
-    if sh_builtin_help_match("mkfs.xufs", "Format a GPT partition as scalable XuFS v4", kw, kw_len) { sh_builtin_print_line("mkfs.xufs", "Format a GPT partition as scalable XuFS v4")
+    if sh_builtin_help_match("mkfs.xufs", "Format a GPT partition as scalable XuFS v5", kw, kw_len) { sh_builtin_print_line("mkfs.xufs", "Format a GPT partition as scalable XuFS v5")
         hits += 1
     }
     if sh_builtin_help_match("mkfs.fat32", "Format a GPT partition as FAT32 ESP", kw, kw_len) { sh_builtin_print_line("mkfs.fat32", "Format a GPT partition as FAT32 ESP")
@@ -925,7 +925,7 @@ fn sh64_try_installer_cmds(buf *raw u8, len int) bool {
             fsec := int(fs.fs_free_sectors())
             tsec := int(fs.fs_total_sectors())
             usec := tsec - fsec
-            x64.serial_puts("XUFS v3 (root): total=")
+            x64.serial_puts("XuFS v5 (root): total=")
             x64.serial_put_dec(tsec / 2048)
             x64.serial_puts(" MiB  used=")
             x64.serial_put_dec((usec + 1024) / 2048)
@@ -1042,6 +1042,65 @@ fn sh64_try_installer_cmds(buf *raw u8, len int) bool {
                 }
             } else {
                 x64.serial_puts("Usage: diskpart <disk> <show|auto|custom>\n")
+            }
+            << true
+        }
+        if sh64_bytes_eq(buf, len, "fsck.xufs") {
+            ok := fs.fs_fsck(true)
+            x64.serial_puts("[FSCK.XUFS] verify=")
+            if ok { x64.serial_puts("OK\n") } else { x64.serial_puts("FAIL\n") }
+            << true
+        }
+        if sh64_match_cmd_args(buf, len, "snap.xufs", ($&arg_off) as *raw int) {
+            $pos := arg_off
+            $t0 := 0 as *raw u8
+            $l0 := 0
+            $t1 := 0 as *raw u8
+            $l1 := 0
+            if !sh64_next_tok(buf, len, ($&pos) as *raw int, ($&t0) as *raw *raw u8, ($&l0) as *raw int) {
+                x64.serial_puts("Usage: snap.xufs <list|create|rollback|delete> [name]\n")
+                << true
+            }
+            if sh64_bytes_eq(t0, l0, "list") {
+                cnt := fs.fs_snapshot_count()
+                x64.serial_puts("[SNAP.XUFS] count=")
+                x64.serial_put_dec(cnt)
+                x64.serial_puts("\n")
+                $nb := [68]u8{}
+                for si in 0:cnt {
+                    $sid := u64(0)
+                    $stxg := u64(0)
+                    nl := fs.fs_snapshot_info(si, ($&sid) as *raw u64, ($&stxg) as *raw u64, ($&nb[0]) as *raw u8, 64)
+                    if nl > 0 {
+                        x64.serial_puts("  id=")
+                        x64.serial_put_dec(int(sid))
+                        x64.serial_puts(" txg=")
+                        x64.serial_put_dec(int(stxg))
+                        x64.serial_puts(" name=")
+                        x64.serial_put_buf(($&nb[0]) as *raw u8, nl)
+                        x64.serial_puts("\n")
+                    }
+                }
+                << true
+            }
+            if !sh64_next_tok(buf, len, ($&pos) as *raw int, ($&t1) as *raw *raw u8, ($&l1) as *raw int) {
+                x64.serial_puts("Usage: snap.xufs <list|create|rollback|delete> <name>\n")
+                << true
+            }
+            if sh64_bytes_eq(t0, l0, "create") {
+                ok := fs.fs_snapshot_create(t1, l1)
+                x64.serial_puts("[SNAP.XUFS] create=")
+                if ok { x64.serial_puts("OK\n") } else { x64.serial_puts("FAIL\n") }
+            } else if sh64_bytes_eq(t0, l0, "rollback") {
+                ok := fs.fs_snapshot_rollback(t1, l1)
+                x64.serial_puts("[SNAP.XUFS] rollback=")
+                if ok { x64.serial_puts("OK\n") } else { x64.serial_puts("FAIL\n") }
+            } else if sh64_bytes_eq(t0, l0, "delete") {
+                ok := fs.fs_snapshot_delete(t1, l1)
+                x64.serial_puts("[SNAP.XUFS] delete=")
+                if ok { x64.serial_puts("OK\n") } else { x64.serial_puts("FAIL\n") }
+            } else {
+                x64.serial_puts("Usage: snap.xufs <list|create|rollback|delete> [name]\n")
             }
             << true
         }

@@ -707,6 +707,7 @@ fn rv64_linux_syscall_dispatch(tf *raw task.Rv64TrapFrame) {
         }
         if nr == u64(99) || nr == u64(132) || nr == u64(134) || nr == u64(135) || nr == u64(261) || nr == u64(25) || nr == u64(82) || nr == u64(124) || nr == u64(101) || nr == u64(52) || nr == u64(53) || nr == u64(88) || nr == u64(114) || nr == u64(179) {
             // set_robust_list, sigaltstack, rt_sigaction, rt_sigprocmask, prlimit64, fcntl, fsync, sched_yield, nanosleep, fchmod, fchmodat, utimensat, clock_getres, sysinfo
+            if nr == u64(82) { _ := xkernel.vfs_sync_all() }
             (*tf).x10 = u64(0)
             <<
         }

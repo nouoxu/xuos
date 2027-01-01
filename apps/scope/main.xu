@@ -685,7 +685,7 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
             idx += 1
         }
     } else {
-        // Tab 3: Mounted Block Storage Volumes, Inode Pools & XUFS v3 Page Cache
+        // Tab 3: Mounted Block Storage Volumes, Inode Pools & XUFS v5 Page Cache
         fill_rect(base, 24, 124, 1232, 104, xdf.XU_DARK_SURFACE, 255)
         stroke_rect(base, 24, 124, 1232, 104, xdf.XU_DARK_BORDER, 255)
         draw_text(base, fstack, atl, 40.0, 136.0, 14.0, xdf.XU_SKY, 255, true, scope_tr(&st.loc, "scope.hdr_storage"), 32, 128, 1240, 166)
@@ -699,7 +699,7 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
         }
         sum_line := "Active Mounts: " + str(mounted_cnt) + "/3  ·  XUFS pcache: 128K (hits=" + str(st.xufs_pcache_hits) + ")  ·  Block LRU: 64K WB (hits=" + str(st.blkfs_cache_hits) + "/" + str(bc_tot) + " · " + str(bc_rate) + "% · dirty=" + str(st.blkfs_cache_dirty) + " · bg=" + str(st.blkfs_cache_bg) + " · flushes=" + str(st.blkfs_cache_flushes) + ")"
         draw_text(base, mfstack, matl, 40.0, 168.0, 12.6, xdf.XU_DARK_TEXT, 248, false, sum_line, 36, 164, 1240, 194)
-        sub_line := "Integrity & Ops: CRC32C (XUFS0040)  ·  VFAT LFN + BFS Dirs (FAT32)  ·  Multi-BG Orlov + Doubly/Triply-Indirect + Aged/WM pdflush (ext2 RW)"
+        sub_line := "Integrity & Ops: CRC32C + CoW B+Tree (XUFS0050)  ·  VFAT LFN + BFS Dirs (FAT32)  ·  Multi-BG Orlov + Doubly/Triply-Indirect + Aged/WM pdflush (ext2 RW)"
         draw_text(base, mfstack, matl, 40.0, 196.0, 12.2, xdf.XU_DARK_MUTED, 235, false, sub_line, 36, 192, 1240, 222)
 
         $x_tot := 549 + st.xufs_data_secs
@@ -725,7 +725,7 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
         e_uino := e_tino - e_fino
 
         v_titles := [
-            "XUFS v4 Primary Root & Sandbox  ·  / & /tmp  (XUFS0040 · RW)",
+            "XUFS v5 Primary Root & Sandbox  ·  / & /tmp  (XUFS0050 · RW)",
             "External NVMe / VirtIO Volume  ·  /Volumes/NVMe  (" + sel_s(st.fat32_secs > 0, "FAT32 · VFAT LFN · In-Place Rename · RW", "FAT32 · Not Attached") + ")",
             "External SATA / VirtIO Volume  ·  /Volumes/SATA  (" + sel_s(st.ext2_secs > 0, "ext2 · " + str(max_i(1, st.ext2_groups)) + "-BG Orlov · In-Place Rename · RW", "ext2 · Not Attached") + ")"
         ]

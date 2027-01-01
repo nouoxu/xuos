@@ -1,31 +1,47 @@
-/* Freestanding Read-Only XuFS v4 + GPT XUOS_ROOT Reader (Zero system headers, zero 64-bit div).
- * Expects <stdint.h>-style uint8_t, uint16_t, uint32_t, uint64_t to be defined by the includer.
+/* Freestanding Read-Only XuFS v5 (XUFS0050) + GPT XUOS_ROOT Reader.
+ * Zero system headers, zero 64-bit div/mod, zero recursion (safe for 32-bit BIOS stage2).
+ * Expects uint8_t, uint16_t, uint32_t, uint64_t to be defined by the includer.
  */
 #ifndef XUOS_ARCH_COMMON_XUFS_RO_H
 #define XUOS_ARCH_COMMON_XUFS_RO_H
 
-#define XUFS_RO_MAGIC      0x5346555830303430ULL /* "XUFS0040" LE */
-#define XUFS_RO_EXT_MAGIC  0x3034303058534658ULL /* "XFSX0040" LE */
-#define XUFS_RO_IND_MAGIC  0x58494E44U           /* "XIND" LE */
-#define XUFS_RO_FL_IND     16U
-#define XUFS_RO_VER        4U
-#define XUFS_RO_SUPER_A    3U
-#define XUFS_RO_SUPER_B    4U
+#define XUFS_RO_MAGIC       0x3035303053465558ULL /* "XUFS0050" LE */
+#define XUFS_RO_BTREE_MAGIC 0x4E544258U           /* "XBTN" LE */
+#define XUFS_RO_VER         5U
+#define XUFS_RO_BLK_BYTES   4096U
+#define XUFS_RO_BLK_SECS    8U
+#define XUFS_RO_SUPER_A     1U
+#define XUFS_RO_SUPER_B     2U
+
+#define XUFS_RO_ITEM_INODE  1ULL
+#define XUFS_RO_ITEM_DIRENT 2ULL
+#define XUFS_RO_ITEM_EXTENT 3ULL
+
+#define XUFS_RO_FL_DIR      4U
+#define XUFS_RO_FL_SYMLINK  128U
+#define XUFS_RO_EXT_INLINE  1U
+#define XUFS_RO_EXT_HOLE    2U
 
 typedef int (*XuFsRoReadFn)(void *ctx, uint64_t abs_lba, uint32_t count, uint8_t *dst);
+
+typedef struct {
+    uint64_t oid;
+    uint64_t kind;
+    uint64_t off;
+} XuFsRoKey;
 
 typedef struct {
     XuFsRoReadFn read_fn;
     void *ctx;
     uint64_t part_lba;
-    uint64_t total_sectors64;
-    uint32_t total_sectors;
-    uint32_t inode_start;
-    uint32_t inode_sectors;
-    uint32_t data_start;
-    uint32_t file_count;
-    uint8_t cluster_shift;
+    uint64_t total_blocks;
+    uint64_t data_start_blk;
+    uint64_t total_inodes;
+    uint64_t fs_root_blk;
+    uint32_t fs_root_crc;
+    uint8_t fs_root_lvl;
     uint8_t pad[3];
+    uint8_t node_buf[4096];
 } XuFsRoVol;
 
 static inline uint16_t xufs_ro_u16(const uint8_t *p) {
@@ -48,7 +64,7 @@ static inline void xufs_ro_zero(uint8_t *dst, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) dst[i] = 0;
 }
 
-static inline uint32_t xufs_ro_crc32c(const uint8_t *buf, uint32_t len) {
+static inline uint32_t xufs_ro_crc32c_skip(const uint8_t *buf, uint32_t len, uint32_t skip_off, uint32_t skip_len) {
     static const uint32_t nib[16] = {
         0x00000000U, 0x105EC76FU, 0x20BD8EDEU, 0x30E349B1U,
         0x417B1DBCU, 0x5125DAD3U, 0x61C69362U, 0x7198540DU,
@@ -58,11 +74,44 @@ static inline uint32_t xufs_ro_crc32c(const uint8_t *buf, uint32_t len) {
     if (len == 0U) return 0U;
     uint32_t crc = 0xFFFFFFFFU;
     for (uint32_t i = 0; i < len; i++) {
-        uint8_t b = buf[i];
+        uint8_t b = (skip_len > 0U && i >= skip_off && i < skip_off + skip_len) ? 0U : buf[i];
         crc = (crc >> 4) ^ nib[(crc ^ (b & 0x0FU)) & 0x0FU];
         crc = (crc >> 4) ^ nib[(crc ^ ((b >> 4) & 0x0FU)) & 0x0FU];
     }
     return crc ^ 0xFFFFFFFFU;
+}
+
+static inline uint32_t xufs_ro_crc32c(const uint8_t *buf, uint32_t len) {
+    return xufs_ro_crc32c_skip(buf, len, 0U, 0U);
+}
+
+static inline uint64_t xufs_ro_fnv1a48(const uint8_t *buf, uint32_t len) {
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (uint32_t i = 0; i < len; i++) {
+        h = (h ^ (uint64_t)buf[i]) * 0x100000001B3ULL;
+    }
+    return h & 0x0000FFFFFFFFFFFFULL;
+}
+
+static inline int xufs_ro_key_cmp(const XuFsRoKey *a, const XuFsRoKey *b) {
+    if (a->oid < b->oid) return -1;
+    if (a->oid > b->oid) return 1;
+    if (a->kind < b->kind) return -1;
+    if (a->kind > b->kind) return 1;
+    if (a->off < b->off) return -1;
+    if (a->off > b->off) return 1;
+    return 0;
+}
+
+static inline void xufs_ro_read_key(const uint8_t *p, XuFsRoKey *out) {
+    out->oid = xufs_ro_u64(p);
+    out->kind = xufs_ro_u64(p + 8);
+    out->off = xufs_ro_u64(p + 16);
+}
+
+static inline int xufs_ro_read_blk(XuFsRoVol *v, uint64_t blk, uint8_t *dst) {
+    if (blk >= v->total_blocks) return -1;
+    return v->read_fn(v->ctx, v->part_lba + (blk << 3), XUFS_RO_BLK_SECS, dst);
 }
 
 /* XUOS_ROOT_GUID: 58554F53-524F-4F54-5041-525458554653 */
@@ -106,77 +155,134 @@ static inline int xufs_ro_gpt_find_root(XuFsRoReadFn rd, void *ctx, uint64_t *ou
     return -1;
 }
 
+static inline int xufs_ro_load_node(XuFsRoVol *v, uint64_t blk, uint32_t expect_crc, uint8_t *out_lvl, uint16_t *out_n) {
+    if (xufs_ro_read_blk(v, blk, v->node_buf) != 0) return -1;
+    const uint8_t *nb = v->node_buf;
+    if (xufs_ro_u32(nb) != XUFS_RO_BTREE_MAGIC || xufs_ro_u16(nb + 4) != XUFS_RO_VER) return -1;
+    if (xufs_ro_u64(nb + 24) != blk) return -1;
+    uint32_t stored = xufs_ro_u32(nb + 12);
+    if (expect_crc != 0U && stored != expect_crc) return -1;
+    if (xufs_ro_crc32c_skip(nb, XUFS_RO_BLK_BYTES, 12U, 4U) != stored) return -1;
+    *out_lvl = nb[6];
+    *out_n = xufs_ro_u16(nb + 8);
+    return 0;
+}
+
+/* Search B+Tree for first item >= seek_key. If found, fills found_key, data_off, data_len in v->node_buf. */
+static inline int xufs_ro_btree_ge(XuFsRoVol *v, uint64_t root_blk, uint32_t root_crc,
+                                   const XuFsRoKey *seek, XuFsRoKey *found_key,
+                                   uint16_t *out_off, uint16_t *out_len) {
+    uint64_t cur_blk = root_blk;
+    uint32_t cur_crc = root_crc;
+    for (int depth = 0; depth < 8; depth++) {
+        uint8_t lvl = 0U;
+        uint16_t n = 0U;
+        if (xufs_ro_load_node(v, cur_blk, cur_crc, &lvl, &n) != 0) return -1;
+        if (n == 0U) return -1;
+        const uint8_t *nb = v->node_buf;
+        if (lvl == 0U) {
+            uint32_t lo = 0U, hi = (uint32_t)n;
+            while (lo < hi) {
+                uint32_t mid = (lo + hi) >> 1;
+                XuFsRoKey mk;
+                xufs_ro_read_key(nb + 64U + mid * 32U, &mk);
+                if (xufs_ro_key_cmp(&mk, seek) < 0) lo = mid + 1U;
+                else hi = mid;
+            }
+            if (lo >= (uint32_t)n) return -1;
+            const uint8_t *sl = nb + 64U + lo * 32U;
+            if (found_key) xufs_ro_read_key(sl, found_key);
+            uint16_t doff = xufs_ro_u16(sl + 24);
+            uint16_t dlen = xufs_ro_u16(sl + 26);
+            if ((uint32_t)doff + (uint32_t)dlen > XUFS_RO_BLK_BYTES) return -1;
+            if (out_off) *out_off = doff;
+            if (out_len) *out_len = dlen;
+            return 0;
+        }
+        /* Internal node: pick last child whose first_key <= seek (else 0). */
+        uint32_t chosen = 0U;
+        uint32_t lo = 0U, hi = (uint32_t)n;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) >> 1;
+            XuFsRoKey mk;
+            xufs_ro_read_key(nb + 64U + mid * 48U, &mk);
+            if (xufs_ro_key_cmp(&mk, seek) <= 0) {
+                chosen = mid;
+                lo = mid + 1U;
+            } else {
+                hi = mid;
+            }
+        }
+        /* If seek is strictly greater than max key in subtree? Still descend chosen; if miss in child, return -1. */
+        const uint8_t *pe = nb + 64U + chosen * 48U;
+        cur_blk = xufs_ro_u64(pe + 24);
+        cur_crc = xufs_ro_u32(pe + 40);
+    }
+    return -1;
+}
+
 static inline int xufs_ro_mount(XuFsRoVol *v, XuFsRoReadFn rd, void *ctx, uint64_t part_lba) {
     if (!v || !rd) return -1;
     xufs_ro_zero((uint8_t *)v, (uint32_t)sizeof(*v));
-    uint64_t best_gen = 0;
+    uint64_t best_txg = 0ULL;
     int found = 0;
-    uint8_t sb_best[128];
-    xufs_ro_zero(sb_best, 128U);
+    uint64_t tot_blks = 0ULL, dstart = 0ULL, tot_ino = 0ULL, def_sv = 1ULL;
+    uint64_t rt_blk = 0ULL;
+    uint32_t rt_crc = 0U;
 
     for (uint32_t idx = 0; idx < 2U; idx++) {
-        uint32_t slot = (idx == 0U) ? XUFS_RO_SUPER_A : XUFS_RO_SUPER_B;
-        uint8_t sec[512];
-        if (rd(ctx, part_lba + (uint64_t)slot, 1U, sec) != 0) continue;
-        uint64_t magic = xufs_ro_u64(sec + 0);
-        uint64_t gen = xufs_ro_u64(sec + 8);
-        uint32_t ver = xufs_ro_u32(sec + 16);
-        uint32_t crc = xufs_ro_u32(sec + 60);
-        if (magic != XUFS_RO_MAGIC || ver != XUFS_RO_VER) continue;
-        if (xufs_ro_crc32c(sec, 60U) != crc) continue;
-        if (!found || gen >= best_gen) {
-            best_gen = gen;
+        uint64_t slot = (idx == 0U) ? XUFS_RO_SUPER_A : XUFS_RO_SUPER_B;
+        if (rd(ctx, part_lba + (slot << 3), XUFS_RO_BLK_SECS, v->node_buf) != 0) continue;
+        const uint8_t *sb = v->node_buf;
+        if (xufs_ro_u64(sb) != XUFS_RO_MAGIC) continue;
+        if (xufs_ro_u32(sb + 8) != XUFS_RO_VER) continue;
+        if (xufs_ro_u32(sb + 12) != XUFS_RO_BLK_BYTES) continue;
+        if (xufs_ro_crc32c(sb, 4092U) != xufs_ro_u32(sb + 4092)) continue;
+        uint64_t txg = xufs_ro_u64(sb + 16);
+        if (!found || txg >= best_txg) {
             found = 1;
-            xufs_ro_copy(sb_best, sec, 128U);
+            best_txg = txg;
+            tot_blks = xufs_ro_u64(sb + 24);
+            dstart = xufs_ro_u64(sb + 40);
+            tot_ino = xufs_ro_u64(sb + 56);
+            def_sv = xufs_ro_u64(sb + 88);
+            rt_blk = xufs_ro_u64(sb + 200);
+            rt_crc = xufs_ro_u32(sb + 216);
         }
     }
-    if (!found) return -1;
-
-    uint32_t tot = xufs_ro_u32(sb_best + 20);
-    uint32_t ino_st = xufs_ro_u32(sb_best + 32);
-    uint32_t ino_sc = xufs_ro_u32(sb_best + 36);
-    uint32_t dat_st = xufs_ro_u32(sb_best + 40);
-    uint32_t fcnt = xufs_ro_u32(sb_best + 48);
-    uint8_t cshift = 0U;
-    uint64_t tot_sec64 = (uint64_t)tot;
-    if (xufs_ro_u64(sb_best + 64) == XUFS_RO_EXT_MAGIC &&
-        xufs_ro_crc32c(sb_best + 64, 60U) == xufs_ro_u32(sb_best + 124)) {
-        uint8_t cand_sh = sb_best[92];
-        if (cand_sh > 15U) return -1;
-        cshift = cand_sh;
-        uint64_t ext_tot = xufs_ro_u64(sb_best + 72);
-        if (ext_tot >= 64ULL) tot_sec64 = ext_tot;
-    }
-    if (tot < 64U || ino_sc == 0U || (uint64_t)ino_st + (uint64_t)ino_sc > tot_sec64 || dat_st > tot) return -1;
+    if (!found || tot_blks < 16ULL || rt_blk == 0ULL || rt_blk >= tot_blks) return -1;
 
     v->read_fn = rd;
     v->ctx = ctx;
     v->part_lba = part_lba;
-    v->total_sectors64 = tot_sec64;
-    v->total_sectors = tot;
-    v->inode_start = ino_st;
-    v->inode_sectors = ino_sc;
-    v->data_start = dat_st;
-    v->file_count = fcnt;
-    v->cluster_shift = cshift;
-    return 0;
-}
+    v->total_blocks = tot_blks;
+    v->data_start_blk = dstart;
+    v->total_inodes = tot_ino;
 
-static inline char xufs_ro_norm_ch(char c) {
-    return (c == '\\') ? '/' : c;
+    XuFsRoKey seek = { def_sv, 1ULL, 0ULL };
+    XuFsRoKey fk;
+    uint16_t doff = 0U, dlen = 0U;
+    if (xufs_ro_btree_ge(v, rt_blk, rt_crc, &seek, &fk, &doff, &dlen) != 0) return -1;
+    if (fk.oid != def_sv || fk.kind != 1ULL || dlen < 64U) return -1;
+    const uint8_t *sv = v->node_buf + doff;
+    v->fs_root_blk = xufs_ro_u64(sv + 32);
+    v->fs_root_crc = xufs_ro_u32(sv + 48);
+    v->fs_root_lvl = sv[52];
+    if (v->fs_root_blk == 0ULL || v->fs_root_blk >= tot_blks) return -1;
+    return 0;
 }
 
 static inline char xufs_ro_low_ch(char c) {
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
 
-static inline int xufs_ro_comp_match(const uint8_t *inode_name, uint32_t iname_len,
-                                     const char *comp, uint32_t comp_len, int case_insensitive) {
-    if (iname_len != comp_len || iname_len == 0U || iname_len > 95U) return 0;
-    for (uint32_t i = 0; i < comp_len; i++) {
-        char a = (char)inode_name[i];
+static inline int xufs_ro_comp_match(const uint8_t *iname, uint32_t ilen,
+                                     const char *comp, uint32_t clen, int ci) {
+    if (ilen != clen || ilen == 0U || ilen > 255U) return 0;
+    for (uint32_t i = 0; i < clen; i++) {
+        char a = (char)iname[i];
         char b = comp[i];
-        if (case_insensitive) {
+        if (ci) {
             a = xufs_ro_low_ch(a);
             b = xufs_ro_low_ch(b);
         }
@@ -185,151 +291,149 @@ static inline int xufs_ro_comp_match(const uint8_t *inode_name, uint32_t iname_l
     return 1;
 }
 
-static inline int xufs_ro_find_child(const XuFsRoVol *v, uint32_t parent_ino,
-                                     const char *comp, uint32_t comp_len,
-                                     int want_dir, uint32_t *out_idx, uint8_t out_inode[256]) {
-    uint8_t sec[512];
-    for (int ci = 0; ci < 2; ci++) {
-        for (uint32_t s = 0; s < v->inode_sectors; s++) {
-            if (v->read_fn(v->ctx, v->part_lba + (uint64_t)v->inode_start + (uint64_t)s, 1U, sec) != 0) {
-                return -1;
-            }
-            for (uint32_t slot = 0; slot < 2U; slot++) {
-                const uint8_t *ino = sec + slot * 256U;
-                uint32_t used = xufs_ro_u32(ino + 0);
-                if (used != 1U) continue;
-                uint32_t pin = xufs_ro_u32(ino + 32);
-                if (pin != parent_ino) continue;
-                uint32_t flags = xufs_ro_u32(ino + 16);
-                int is_dir = ((flags & 4U) != 0U);
-                if (is_dir != want_dir) continue;
-                uint32_t nlen = (uint32_t)xufs_ro_u16(ino + 36);
-                if (xufs_ro_comp_match(ino + 40, nlen, comp, comp_len, ci)) {
-                    if (out_idx) *out_idx = (s << 1) | slot;
-                    if (out_inode) xufs_ro_copy(out_inode, ino, 256U);
-                    return 0;
-                }
-            }
+static inline int xufs_ro_find_child(XuFsRoVol *v, uint64_t parent_ino,
+                                     const char *comp, uint32_t clen, uint64_t *out_ino) {
+    uint64_t h48 = xufs_ro_fnv1a48((const uint8_t *)comp, clen);
+    /* Fast path: exact hash lookup */
+    for (uint64_t seq = 0ULL; seq < 16ULL; seq++) {
+        XuFsRoKey seek = { parent_ino, XUFS_RO_ITEM_DIRENT, (h48 << 16) | seq };
+        XuFsRoKey fk;
+        uint16_t doff = 0U, dlen = 0U;
+        if (xufs_ro_btree_ge(v, v->fs_root_blk, v->fs_root_crc, &seek, &fk, &doff, &dlen) != 0) break;
+        if (fk.oid != parent_ino || fk.kind != XUFS_RO_ITEM_DIRENT || (fk.off >> 16) != h48) break;
+        const uint8_t *de = v->node_buf + doff;
+        uint16_t nlen = xufs_ro_u16(de + 10);
+        if (dlen >= 16U + nlen && xufs_ro_comp_match(de + 16U, nlen, comp, clen, 0)) {
+            *out_ino = xufs_ro_u64(de);
+            return 0;
         }
+        if (fk.off == ((h48 << 16) | 0xFFFFULL)) break;
+    }
+    /* Case-insensitive fallback scan over directory entries (UEFI uppercase paths) */
+    XuFsRoKey cursor = { parent_ino, XUFS_RO_ITEM_DIRENT, 0ULL };
+    for (uint32_t guard = 0U; guard < 1024U; guard++) {
+        XuFsRoKey fk;
+        uint16_t doff = 0U, dlen = 0U;
+        if (xufs_ro_btree_ge(v, v->fs_root_blk, v->fs_root_crc, &cursor, &fk, &doff, &dlen) != 0) break;
+        if (fk.oid != parent_ino || fk.kind != XUFS_RO_ITEM_DIRENT) break;
+        const uint8_t *de = v->node_buf + doff;
+        uint16_t nlen = xufs_ro_u16(de + 10);
+        if (dlen >= 16U + nlen && xufs_ro_comp_match(de + 16U, nlen, comp, clen, 1)) {
+            *out_ino = xufs_ro_u64(de);
+            return 0;
+        }
+        if (fk.off == ~0ULL) break;
+        cursor.off = fk.off + 1ULL;
     }
     return -1;
 }
 
-static inline int xufs_ro_find_inode(const XuFsRoVol *v, const char *path, uint8_t out_inode[256]) {
+static inline int xufs_ro_load_inode(XuFsRoVol *v, uint64_t ino, uint8_t out_ino[128]) {
+    XuFsRoKey seek = { ino, XUFS_RO_ITEM_INODE, 0ULL };
+    XuFsRoKey fk;
+    uint16_t doff = 0U, dlen = 0U;
+    if (xufs_ro_btree_ge(v, v->fs_root_blk, v->fs_root_crc, &seek, &fk, &doff, &dlen) != 0) return -1;
+    if (fk.oid != ino || fk.kind != XUFS_RO_ITEM_INODE || dlen < 128U) return -1;
+    xufs_ro_copy(out_ino, v->node_buf + doff, 128U);
+    return 0;
+}
+
+static inline int xufs_ro_find_inode(XuFsRoVol *v, const char *path, uint64_t *out_ino, uint8_t out_inode[128]) {
     if (!v || !v->read_fn || !path) return -1;
-    uint32_t cur_parent = 0U;
+    uint64_t cur = 1ULL; /* XUFS_ROOT_INO */
     uint32_t pos = 0U;
     while (path[pos] == '/' || path[pos] == '\\') pos++;
     if (path[pos] == 0) return -1;
 
     while (path[pos] != 0) {
-        char comp[96];
+        char comp[256];
         uint32_t clen = 0U;
         while (path[pos] != 0 && path[pos] != '/' && path[pos] != '\\') {
-            if (clen >= 95U) return -1;
+            if (clen >= 255U) return -1;
             comp[clen++] = path[pos++];
         }
         comp[clen] = 0;
         while (path[pos] == '/' || path[pos] == '\\') pos++;
         if (clen == 1U && comp[0] == '.') continue;
-        int is_last = (path[pos] == 0);
-        uint32_t child_idx = 0U;
-        if (xufs_ro_find_child(v, cur_parent, comp, clen, is_last ? 0 : 1, &child_idx, is_last ? out_inode : (uint8_t *)0) != 0) {
-            return -1;
+        uint64_t child = 0ULL;
+        if (xufs_ro_find_child(v, cur, comp, clen, &child) != 0) return -1;
+        uint8_t ino_buf[128];
+        if (xufs_ro_load_inode(v, child, ino_buf) != 0) return -1;
+        uint32_t flags = xufs_ro_u32(ino_buf + 32);
+        if (path[pos] != 0) {
+            if ((flags & XUFS_RO_FL_DIR) == 0U) return -1;
+            cur = child;
+        } else {
+            if ((flags & XUFS_RO_FL_DIR) != 0U) return -1;
+            if (out_ino) *out_ino = child;
+            if (out_inode) xufs_ro_copy(out_inode, ino_buf, 128U);
+            return 0;
         }
-        if (is_last) return 0;
-        cur_parent = child_idx;
     }
     return -1;
 }
 
-static inline int xufs_ro_stat(const XuFsRoVol *v, const char *path, uint32_t *out_size) {
-    uint8_t ino[256];
-    if (xufs_ro_find_inode(v, path, ino) != 0) return -1;
-    if (out_size) *out_size = xufs_ro_u32(ino + 4);
+static inline int xufs_ro_stat(XuFsRoVol *v, const char *path, uint32_t *out_size) {
+    uint8_t ino[128];
+    if (xufs_ro_find_inode(v, path, (uint64_t *)0, ino) != 0) return -1;
+    uint64_t sz = xufs_ro_u64(ino + 16);
+    if (sz > 0xFFFFFFFFULL) return -1;
+    if (out_size) *out_size = (uint32_t)sz;
     return 0;
 }
 
-static inline int xufs_ro_read_extent(const XuFsRoVol *v, uint32_t e_start, uint32_t e_units,
-                                      uint8_t **io_wp, uint32_t *io_rem) {
-    if (e_start == 0U || e_units == 0U) return -1;
-    if (e_start < v->data_start || e_start >= v->total_sectors) return -1;
-    uint64_t lba_base = v->part_lba + ((uint64_t)e_start << v->cluster_shift);
-    uint64_t max_secs = (uint64_t)e_units << v->cluster_shift;
-    uint64_t done_sec = 0ULL;
-    while (*io_rem > 0U && done_sec < max_secs) {
-        if (*io_rem >= 512U) {
-            uint32_t full = *io_rem >> 9;
-            uint64_t left64 = max_secs - done_sec;
-            uint32_t batch = (left64 < (uint64_t)full) ? (uint32_t)left64 : full;
-            if (batch > 32U) batch = 32U;
-            if (v->read_fn(v->ctx, lba_base + done_sec, batch, *io_wp) != 0) {
-                return -1;
-            }
-            uint32_t bytes = batch << 9;
-            *io_wp += bytes;
-            *io_rem -= bytes;
-            done_sec += (uint64_t)batch;
-        } else {
-            uint8_t tail[512];
-            if (v->read_fn(v->ctx, lba_base + done_sec, 1U, tail) != 0) {
-                return -1;
-            }
-            xufs_ro_copy(*io_wp, tail, *io_rem);
-            *io_wp += *io_rem;
-            *io_rem = 0U;
-            done_sec += 1ULL;
-        }
-    }
-    return 0;
-}
+static inline int xufs_ro_read_file(XuFsRoVol *v, const char *path, uint8_t *dst, uint32_t max_bytes, uint32_t *out_size) {
+    uint64_t ino_num = 0ULL;
+    uint8_t ino[128];
+    if (xufs_ro_find_inode(v, path, &ino_num, ino) != 0) return -1;
 
-static inline int xufs_ro_read_file(const XuFsRoVol *v, const char *path, uint8_t *dst, uint32_t max_bytes, uint32_t *out_size) {
-    uint8_t ino[256];
-    if (xufs_ro_find_inode(v, path, ino) != 0) return -1;
-
-    uint64_t fsize64 = (uint64_t)xufs_ro_u32(ino + 4) | ((uint64_t)xufs_ro_u16(ino + 38) << 32);
+    uint64_t fsize64 = xufs_ro_u64(ino + 16);
     if (fsize64 > (uint64_t)max_bytes) return -1;
     uint32_t fsize = (uint32_t)fsize64;
     if (out_size) *out_size = fsize;
     if (fsize == 0U) return 0;
 
-    uint32_t flags = xufs_ro_u32(ino + 16);
-    uint32_t ext_cnt = xufs_ro_u32(ino + 24);
-    uint32_t leg_start = xufs_ro_u32(ino + 8);
-    uint32_t leg_secs = xufs_ro_u32(ino + 12);
-    int has_ind = ((flags & XUFS_RO_FL_IND) != 0U);
+    uint32_t need_blks = (fsize + XUFS_RO_BLK_BYTES - 1U) >> 12;
+    xufs_ro_zero(dst, fsize);
 
-    uint32_t rem = fsize;
-    uint8_t *wp = dst;
-
-    if (ext_cnt == 0U || (!has_ind && ext_cnt > 15U) || (has_ind && (ext_cnt <= 15U || ext_cnt > 76U))) {
-        if (xufs_ro_read_extent(v, leg_start, leg_secs, &wp, &rem) != 0) return -1;
-        return (rem == 0U) ? 0 : -1;
-    }
-
-    uint32_t dir_cnt = has_ind ? 14U : ext_cnt;
-    for (uint32_t ei = 0; ei < dir_cnt && rem > 0U; ei++) {
-        uint32_t e_start = xufs_ro_u32(ino + 136U + ei * 8U);
-        uint32_t e_secs = xufs_ro_u32(ino + 136U + ei * 8U + 4U);
-        if (xufs_ro_read_extent(v, e_start, e_secs, &wp, &rem) != 0) return -1;
-    }
-    if (has_ind && rem > 0U) {
-        uint32_t ind_unit = xufs_ro_u32(ino + 136U + 14U * 8U);
-        if (ind_unit < v->data_start || ind_unit >= v->total_sectors) return -1;
-        uint8_t isec[512];
-        if (v->read_fn(v->ctx, v->part_lba + ((uint64_t)ind_unit << v->cluster_shift), 1U, isec) != 0) return -1;
-        if (xufs_ro_u32(isec + 0) != XUFS_RO_IND_MAGIC) return -1;
-        if (xufs_ro_crc32c(isec, 508U) != xufs_ro_u32(isec + 508)) return -1;
-        uint32_t ind_cnt = xufs_ro_u32(isec + 4);
-        if (ind_cnt != ext_cnt - 14U || ind_cnt > 62U) return -1;
-        for (uint32_t ji = 0; ji < ind_cnt && rem > 0U; ji++) {
-            uint32_t e_start = xufs_ro_u32(isec + 8U + ji * 8U);
-            uint32_t e_secs = xufs_ro_u32(isec + 8U + ji * 8U + 4U);
-            if (xufs_ro_read_extent(v, e_start, e_secs, &wp, &rem) != 0) return -1;
+    uint64_t cur_lblk = 0ULL;
+    while (cur_lblk < (uint64_t)need_blks) {
+        XuFsRoKey seek = { ino_num, XUFS_RO_ITEM_EXTENT, cur_lblk };
+        XuFsRoKey fk;
+        uint16_t doff = 0U, dlen = 0U;
+        if (xufs_ro_btree_ge(v, v->fs_root_blk, v->fs_root_crc, &seek, &fk, &doff, &dlen) != 0) break;
+        if (fk.oid != ino_num || fk.kind != XUFS_RO_ITEM_EXTENT) break;
+        const uint8_t *ex = v->node_buf + doff;
+        if (dlen < 16U) return -1;
+        uint32_t eflags = xufs_ro_u32(ex);
+        if ((eflags & XUFS_RO_EXT_INLINE) != 0U) {
+            uint32_t ilen = xufs_ro_u32(ex + 4);
+            if (ilen > fsize) ilen = fsize;
+            if (dlen < 16U + ilen) return -1;
+            xufs_ro_copy(dst, ex + 16U, ilen);
+            return 0;
         }
+        if (dlen < 32U) return -1;
+        uint32_t bcnt = xufs_ro_u32(ex + 4);
+        uint64_t pblk = xufs_ro_u64(ex + 8);
+        uint64_t lstart = fk.off;
+        if ((eflags & XUFS_RO_EXT_HOLE) == 0U && pblk != 0ULL && pblk < v->total_blocks) {
+            for (uint32_t bi = 0U; bi < bcnt && (lstart + (uint64_t)bi) < (uint64_t)need_blks; bi++) {
+                uint64_t lblk = lstart + (uint64_t)bi;
+                uint32_t dst_off = (uint32_t)(lblk << 12);
+                uint32_t take = fsize - dst_off;
+                if (take >= XUFS_RO_BLK_BYTES) {
+                    if (xufs_ro_read_blk(v, pblk + (uint64_t)bi, dst + dst_off) != 0) return -1;
+                } else {
+                    if (xufs_ro_read_blk(v, pblk + (uint64_t)bi, v->node_buf) != 0) return -1;
+                    xufs_ro_copy(dst + dst_off, v->node_buf, take);
+                }
+            }
+        }
+        cur_lblk = lstart + (uint64_t)bcnt;
+        if (bcnt == 0U) break;
     }
-    return (rem == 0U) ? 0 : -1;
+    return 0;
 }
 
 #endif

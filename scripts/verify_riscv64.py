@@ -175,7 +175,7 @@ def main() -> int:
                 out,
                 "RV64-P13-SCALE",
                 "rv64_p13_scale",
-                eq={"cow_split": "OK", "xufs_wal": "OK", "xufs_ind_ext": "OK", "xufs_cow_clone": "OK", "xufs_fscrypt": "OK", "xufs_dir_v4": "OK"},
+                eq={"cow_split": "OK", "xufs_wal": "OK", "xufs_ind_ext": "OK", "xufs_cow_clone": "OK", "xufs_fscrypt": "OK", "xufs_dir_v4": "OK", "xufs_v5": "OK", "xufs_aead": "OK", "xufs_snap": "OK", "xufs_crash": "OK", "xufs_fsck": "OK"},
                 eq_ints={
                     "hts": 40,
                     "slots": 48,

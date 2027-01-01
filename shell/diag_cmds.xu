@@ -2939,7 +2939,7 @@ fn cmd_scaletest_h(coop_ok bool) {
     x64.serial_put_dec(mem_leak)
     x64.serial_puts("\n")
 
-    // 3. Multi-TiB Disk (8 TiB sparse NVMe) + XuFS v4 (cluster_shift=11, max_inodes=65536) + >4 GiB file + >4 TiB LBA
+    // 3. Multi-TiB Disk (8 TiB sparse NVMe) + XuFS v5 (4 KiB blocks, 65,536 AGs) + >4 GiB file + >4 TiB LBA
     saved_ops := fs.fs_cur_blk_ops()
     saved_lba := fs.fs_part_start_lba()
     saved_secs := fs.fs_part_sectors()
@@ -2952,6 +2952,7 @@ fn cmd_scaletest_h(coop_ok bool) {
     $write_ex_ok := false
     $trunc64_ok := false
     $disk_ok := false
+    $scale_ag := u32(0)
     if storage.nvme_has_controller() && storage.nvme_init() {
         nops := storage.nvme_blk_ops()
         disk_secs = nops.total_sectors
@@ -2961,7 +2962,7 @@ fn cmd_scaletest_h(coop_ok bool) {
                 if fs.fs_mount() {
                     cshift = fs.fs_cur_cluster_shift()
                     max_ino = fs.fs_max_inodes()
-                    fs.fs_set_alloc_rover_unit(u32(5000000)) // unit 5M << 11 = LBA 10.24B (5.24 TiB > 4 TiB)
+                    fs.fs_set_alloc_rover_block(u64(1100000000)) // 1.1B * 4K = 4.5 TiB (> 4 TiB)
                     big_p := "/big5g.bin"
                     $bp := [16]u8{}
                     for bi in 0:big_p.len { bp[bi] = u8(big_p[bi] & 255) }
@@ -2988,8 +2989,8 @@ fn cmd_scaletest_h(coop_ok bool) {
                                 sparse_zero_ok = z_ok
                                 rgot := fs.fs_read_at(($&bp[0]) as *raw u8, big_p.len, off5g, rp, 4096)
                                 high_lba_ok = rgot == 4096 && mem.memcmp(wp, rp, 4096) == 0
-                                // Verify fs_write (fs_write_ex) + remount + fs_truncate64 on cluster_shift=11 volume
-                                wx_p := "/wx_c11.bin"
+                                // Verify fs_write + remount + fs_truncate64 on 8 TiB XuFS v5 volume
+                                wx_p := "/wx_v5.bin"
                                 $wxp := [16]u8{}
                                 for wi in 0:wx_p.len { wxp[wi] = u8(wx_p[wi] & 255) }
                                 if fs.fs_write(($&wxp[0]) as *raw u8, wx_p.len, wp, 4096) && fs.fs_mount() {
@@ -3005,7 +3006,8 @@ fn cmd_scaletest_h(coop_ok bool) {
                                    fs.fs_file_size(($&bp[0]) as *raw u8, big_p.len) == 4096 {
                                     trunc64_ok = true
                                 }
-                                disk_ok = file_sz == u64(5368713216) && sparse_zero_ok && high_lba_ok && write_ex_ok && trunc64_ok && cshift == u8(11)
+                                scale_ag = fs.fs_ag_count()
+                                disk_ok = file_sz == u64(5368713216) && sparse_zero_ok && high_lba_ok && write_ex_ok && trunc64_ok && fs.fs_fsck(true) && scale_ag >= u32(65536)
                             }
                         }
                     }
@@ -3019,6 +3021,8 @@ fn cmd_scaletest_h(coop_ok bool) {
     }
     x64.serial_puts("[SCALE-DISK] disk_sectors=")
     x64.serial_put_dec(int(disk_secs))
+    x64.serial_puts(" block_bytes=4096 ag_count=")
+    x64.serial_put_dec(int(scale_ag))
     x64.serial_puts(" cluster_shift=")
     x64.serial_put_dec(int(cshift))
     x64.serial_puts(" max_inodes=")

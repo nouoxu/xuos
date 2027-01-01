@@ -436,26 +436,33 @@ pub fn installer_mkfs_xufs(ops xkernel.BlkDevOps, part_num int) bool {
             hal.arch_serial_puts("[MKFS.XUFS] ERROR: formatting partition failed\n")
             << false
         }
-        $sbuf := [512]u8{}
-        sp := ($&sbuf[0]) as *raw u8
+        sb_pa := pmm.pmm_alloc_frame()
+        if sb_pa == u64(0) {
+            hal.arch_serial_puts("[MKFS.XUFS] ERROR: out of PMM memory verifying superblock\n")
+            << false
+        }
+        sp := usize(hal.arch_pa_to_kva(sb_pa)) as *raw u8
         rf := ops.read_sectors
-        if rf(ops.dev_id, pe.first_lba + u64(XUFS_SUPER_SECTOR_B), 1, sp) == 0 || !fs_validate_super_buf(sp) {
+        if rf(ops.dev_id, pe.first_lba + (XUFS_SUPER_BLK_B << u64(3)), 8, sp) == 0 || !fs_super_validate(sp as *raw XuFsSuperV5) {
+            pmm.pmm_free_frame(sb_pa)
             hal.arch_serial_puts("[MKFS.XUFS] ERROR: read-back superblock check failed\n")
             << false
         }
-        sup := sp as *raw XuFsSuper
+        sup := sp as *raw XuFsSuperV5
+        tot_b := int((*sup).total_blocks)
+        ag_c := int((*sup).ag_count)
+        zil_b := int((*sup).zil_blocks)
+        pmm.pmm_free_frame(sb_pa)
         hal.arch_serial_puts("[MKFS.XUFS] part=")
         hal.arch_serial_put_dec(part_num)
         hal.arch_serial_puts(" lba=")
         hal.arch_serial_put_dec(int(pe.first_lba))
-        hal.arch_serial_puts(" total_sectors=")
-        hal.arch_serial_put_dec(int((*sup).total_sectors))
-        hal.arch_serial_puts(" bitmap_sectors=")
-        hal.arch_serial_put_dec(int((*sup).bitmap_sectors))
-        hal.arch_serial_puts(" inode_sectors=")
-        hal.arch_serial_put_dec(int((*sup).inode_sectors))
-        hal.arch_serial_puts(" max_inodes=")
-        hal.arch_serial_put_dec(int((*sup).inode_sectors) * XUFS_INODES_PER_SECTOR)
+        hal.arch_serial_puts(" total_blocks=")
+        hal.arch_serial_put_dec(tot_b)
+        hal.arch_serial_puts(" ag_count=")
+        hal.arch_serial_put_dec(ag_c)
+        hal.arch_serial_puts(" zil_blocks=")
+        hal.arch_serial_put_dec(zil_b)
         hal.arch_serial_puts(" verify=OK\n")
     }
     << true

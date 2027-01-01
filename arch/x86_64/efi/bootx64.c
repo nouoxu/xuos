@@ -585,7 +585,7 @@ static EFI_STATUS load_bytes_to_pages_x64(
     int use_iso,
     const IsoRoVol *iso,
     int use_xufs,
-    const XuFsRoVol *xufs,
+    XuFsRoVol *xufs,
     EFI_FILE_PROTOCOL *root,
     const char *path,
     uint64_t *out_pa,
@@ -704,7 +704,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     UefiBlkCtx blk_ctx;
     IsoRoVol iso_vol;
-    XuFsRoVol xufs_vol;
+    static XuFsRoVol xufs_vol;
     mem_zero(&blk_ctx, sizeof(blk_ctx));
     mem_zero(&iso_vol, sizeof(iso_vol));
     mem_zero(&xufs_vol, sizeof(xufs_vol));
@@ -786,7 +786,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     con_puts(SystemTable, "  XUOS x86_64 UEFI Bootloader (BOOTX64.EFI)\n");
     con_puts(SystemTable, "====================================================\n");
     if (use_xufs) {
-        con_puts(SystemTable, "[UEFI] Boot source: Native XuFS v4 (GPT XUOS_ROOT)\n");
+        con_puts(SystemTable, "[UEFI] Boot source: Native XuFS v5 (GPT XUOS_ROOT)\n");
     } else if (use_iso) {
         con_puts(SystemTable, "[UEFI] Boot source: Live ISO9660 (gzip RAM-disk)\n");
     }

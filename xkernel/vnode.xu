@@ -7,7 +7,7 @@ $freestanding
 // Unified Cross-Architecture Vnode Layer (`xkernel/vnode.xu`).
 // Provides backend-neutral vnode identity, generation-checked handles, refcounting,
 // LRU caching (evicting zero-ref entries), RO/RW mount enforcement, and lock-safe
-// dispatch across XuFS v3, FAT32, and EXT2 backends without holding vnode locks
+// dispatch across XuFS v5, FAT32, and EXT2 backends without holding vnode locks
 // across underlying block/filesystem I/O.
 
 pub const VNODE_TYPE_NONE = u8(0)

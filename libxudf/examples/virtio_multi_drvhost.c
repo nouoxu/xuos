@@ -422,10 +422,10 @@ static int run_virtio_blk(int32_t drv_h, int32_t srv_chan_h, const xu_drv_host_i
         prx_ok = 1;
     }
 
-    /* virtio_blk_req at +0x2000 (16B), sector data at +0x2400 (512B), status byte at +0x2800 (sector 3 = XuFS v3 Superblock A) */
+    /* virtio_blk_req at +0x2000 (16B), sector data at +0x2400 (512B), status byte at +0x2800 (sector 8 = XuFS v5 Superblock A) */
     volatile uint32_t *req_hdr = (volatile uint32_t *)(dma_va + 0x2000U);
     volatile uint64_t *req_sec = (volatile uint64_t *)(dma_va + 0x2008U);
-    req_hdr[0] = 0U; req_hdr[1] = 0U; *req_sec = 3ULL;
+    req_hdr[0] = 0U; req_hdr[1] = 0U; *req_sec = 8ULL;
     dma_va[0x2800U] = 0xFFU;
 
     volatile virtq_desc_t *d = (volatile virtq_desc_t *)dma_va;
@@ -446,7 +446,7 @@ static int run_virtio_blk(int32_t drv_h, int32_t srv_chan_h, const xu_drv_host_i
         if (*uidx != 0U) { break; }
     }
     uint16_t uval = *uidx;
-    uint64_t sec3_magic = *(volatile uint64_t *)(dma_va + 0x2400U);
+    uint64_t sec8_magic = *(volatile uint64_t *)(dma_va + 0x2400U);
     uint8_t blk_st = dma_va[0x2800U];
 
     wr8(c.common_va, VIO_COMMON_STATUS, 0U);
@@ -456,9 +456,9 @@ static int run_virtio_blk(int32_t drv_h, int32_t srv_chan_h, const xu_drv_host_i
     if (prx_ch[0] > 0) { (void)xudf_handle_close(prx_ch[0]); }
     if (prx_ch[1] > 0) { (void)xudf_handle_close(prx_ch[1]); }
 
-    if (!prx_ok || uval == 0U || blk_st != 0U || cap_secs == 0ULL || sec3_magic != 0x5346555830303430ULL) { return -5; }
+    if (!prx_ok || uval == 0U || blk_st != 0U || cap_secs == 0ULL || sec8_magic != 0x3035303053465558ULL) { return -5; }
     resp->val0 = cap_secs;
-    resp->val1 = sec3_magic >> 32;
+    resp->val1 = (uint32_t)sec8_magic;
     return 0;
 }
 

@@ -80,7 +80,7 @@ def main() -> int:
             must_match_regex(out_surf, r"\[DIAG\]\s+command\s+unavailable\s+in\s+release\s+build", "release_surfinfo")
 
             out_ls = sess.send_cmd("ls")
-            ls_paths = set(re.findall(r"(?m)^\s*\d+\s+\d+\s+\d+\s+0x[0-9A-Fa-f]+\s+(/\S+)", out_ls))
+            ls_paths = set(re.findall(r"(?m)^\[[FDEL]\]\s+(/\S+)\s+\(\d+\s+B\)", out_ls))
             if "/etc/motd" not in ls_paths:
                 raise AssertionError(f"[release_ls] Expected '/etc/motd' in parsed listing {sorted(ls_paths)}:\n{out_ls}")
 

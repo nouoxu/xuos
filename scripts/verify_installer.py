@@ -31,7 +31,8 @@ CRC32C_NIB = (
 ESP_GUID = struct.pack("<IHH8B", 0xC12A7328, 0xF81F, 0x11D2, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B)
 XUOS_ROOT_GUID = struct.pack("<IHH8B", 0x58554F53, 0x524F, 0x4F54, 0x50, 0x41, 0x52, 0x54, 0x58, 0x55, 0x46, 0x53)
 BIOS_BOOT_GUID = struct.pack("<IHH8B", 0x21686148, 0x6449, 0x6E6F, 0x74, 0x4E, 0x65, 0x65, 0x64, 0x45, 0x46, 0x49)
-XUFS_MAGIC = 0x5346555830303430
+from mkdisk import inspect_xufs_bytes
+XUFS_MAGIC = 0x3035303053465558
 
 
 def xufs_crc32c(data: bytes) -> int:
@@ -220,44 +221,18 @@ def verify_host_disk_image(disk_path: Path, arch: str, expected_sectors: int = 5
             break
         assert ent_raw[0:11] != b"BOOT       ", "unexpected /boot directory on FAT32 ESP (should be on XuFS root)"
 
-    # 4. Verify XuFS v4 Superblock B + native /boot/{BOOT.CFG,kernel} on Partition 2
-    sb_off = (f1 + 4) * 512
-    sup = struct.unpack_from("<QQIIIIIIIIIIII", data, sb_off)
-    assert sup[0] == XUFS_MAGIC and sup[2] == 4, "Partition 2 invalid XuFS v4 superblock"
-    assert sup[3] > 131072, f"expected dynamic >64 MiB XuFS superblock, got {sup[3]} sectors"
-    assert xufs_crc32c(data[sb_off : sb_off + 60]) == sup[13], "Partition 2 XuFS superblock CRC32C mismatch"
-
-    ino_start, ino_secs = sup[6], sup[7]
-    ino_off = (f1 + ino_start) * 512
-    max_inos = ino_secs * 2
-    def _ino_hdr(ii: int):
-        off = ino_off + ii * 256
-        return struct.unpack_from("<IIIIIIIIIHH96s", data, off)
-    def _ino_path(ii: int) -> str:
-        if ii == 0:
-            return "/"
-        parts: list[str] = []
-        cur = ii
-        seen: set[int] = set()
-        while cur != 0 and cur != 0xFFFFFFFF and 0 <= cur < max_inos and cur not in seen:
-            seen.add(cur)
-            used, _fsz, _ss, _sc, _fl, _dc, _ec, _mt, pin, nlen, _res, rnm = _ino_hdr(cur)
-            if used != 1:
-                break
-            parts.append(rnm[: min(nlen, 95)].split(b"\x00", 1)[0].decode("ascii", "ignore"))
-            cur = pin
-        parts.reverse()
-        return "/" + "/".join(parts)
-    xufs_files: dict[str, int] = {}
-    for ii in range(max_inos):
-        used, fsize, _ss, _sc, flags = struct.unpack_from("<IIIII", data, ino_off + ii * 256)
-        if used == 1 and (flags & 4) == 0:
-            xufs_files[_ino_path(ii)] = fsize
+    # 4. Verify XuFS v5 Superblock + native /boot/{BOOT.CFG,kernel} on Partition 2
+    part2_bytes = data[f1 * 512 : (l1 + 1) * 512]
+    info = inspect_xufs_bytes(part2_bytes)
+    sb = info["super"]
+    assert sb["version"] == 5 and sb["block_bytes"] == 4096, f"Partition 2 invalid XuFS v5: {sb}"
+    assert sb["total_blocks"] > 16384, f"expected dynamic >64 MiB XuFS v5 root, got {sb['total_blocks']} blocks"
     want_kern = "/boot/OS.ELF" if arch == "x86_64" else "/boot/ARM64.IMG"
-    assert xufs_files.get("/boot/BOOT.CFG", 0) > 0, "missing /boot/BOOT.CFG on XuFS root"
-    assert xufs_files.get(want_kern, 0) > 512 * 1024, f"missing or tiny kernel {want_kern} on XuFS root"
+    files = {p: meta[2] for p, meta in info["paths"].items()}
+    assert files.get("/boot/BOOT.CFG", 0) > 0, "missing /boot/BOOT.CFG on XuFS v5 root"
+    assert files.get(want_kern, 0) > 512 * 1024, f"missing or tiny kernel {want_kern} on XuFS v5 root"
 
-    print(f"[VERIFY-INSTALLER] Host binary GPT+ShimESP+NativeXuFS verified (arch={arch}, esp_lba={f0}, root_lba={f1}, root_sectors={sup[3]}, files={sup[10]}, kern_bytes={xufs_files[want_kern]}): OK")
+    print(f"[VERIFY-INSTALLER] Host binary GPT+ShimESP+NativeXuFSv5 verified (arch={arch}, esp_lba={f0}, root_lba={f1}, root_blocks={sb['total_blocks']}, files={len(files)}, kern_bytes={files[want_kern]}): OK")
     return f0, f1
 
 
@@ -297,9 +272,8 @@ def verify_installer_e2e(arch: str, iso_path: Path) -> None:
 
             sess.send_cmd("mkfs.xufs 0 2")
             xufs_out, _ = sess.read_until_regex(prompt_re, timeout=20.0)
-            must_parse_int(xufs_out, r"total_sectors=(\d+)", f"{arch}:mkfs-xufs-secs", eq_val=262144)
-            must_parse_int(xufs_out, r"bitmap_sectors=(\d+)", f"{arch}:mkfs-xufs-bmap", eq_val=64)
-            must_parse_int(xufs_out, r"max_inodes=(\d+)", f"{arch}:mkfs-xufs-inos", eq_val=1024)
+            must_parse_int(xufs_out, r"total_blocks=(\d+)", f"{arch}:mkfs-xufs-blks", eq_val=32768)
+            must_parse_int(xufs_out, r"ag_count=(\d+)", f"{arch}:mkfs-xufs-ags", eq_val=1)
 
             sess.send_cmd("installer auto 0 console")
             inst_out, _ = sess.read_until_regex(prompt_re, timeout=90.0)
@@ -338,7 +312,7 @@ def verify_installer_e2e(arch: str, iso_path: Path) -> None:
         sess3 = QemuIsoSession(cmd_p3, timeout=45.0)
         try:
             boot3, _ = sess3.read_until_regex(prompt_re, timeout=45.0)
-            must_match_regex(boot3, r"\[UEFI\]\s+Boot source:\s+Native XuFS v4", f"{arch}:p3-native-xufs")
+            must_match_regex(boot3, r"\[UEFI\]\s+Boot source:\s+Native XuFS v5", f"{arch}:p3-native-xufs")
             must_parse_int(boot3, r"XuFS mounted on GPT partition \(lba=(\d+),", f"{arch}:p3-gpt-lba", eq_val=verified_root_lba)
             must_parse_int(boot3, r"(\d+) MiB\)\.", f"{arch}:p3-gpt-mib", min_val=210)
 
@@ -390,7 +364,7 @@ def verify_installer_e2e(arch: str, iso_path: Path) -> None:
             try:
                 boot_bios, _ = sess_bios.read_until_regex(prompt_re, timeout=60.0)
                 must_match_regex(boot_bios, r"\[BIOS\]\s+XUOS Legacy BIOS GPT Stage2", "x86_64:p5-bios-stage2")
-                must_match_regex(boot_bios, r"\[BIOS\]\s+Mounted XuFS v4 root lba=\d+", "x86_64:p5-bios-xufs")
+                must_match_regex(boot_bios, r"\[BIOS\]\s+Mounted XuFS v5 root lba=\d+", "x86_64:p5-bios-xufs")
                 must_match_regex(boot_bios, r"\[BIOS\]\s+Booting kernel entry=0x[0-9a-fA-F]+", "x86_64:p5-bios-entry")
                 must_parse_int(boot_bios, r"XuFS mounted on GPT partition \(lba=(\d+),", "x86_64:p5-bios-gpt-lba", eq_val=verified_root_lba)
 
@@ -512,24 +486,22 @@ def verify_large_disk_install_e2e(arch: str, iso_path: Path) -> None:
             fh.seek(1 * 512)
             gpt_hdr = fh.read(92)
             assert gpt_hdr[0:8] == b"EFI PART", "6 GiB disk missing GPT header"
-            fh.seek((root_lba + 4) * 512)
-            sb = fh.read(128)
-            sup_magic, _gen, sup_ver = struct.unpack_from("<QQI", sb, 0)
-            ext_magic, ext_tot64 = struct.unpack_from("<QQ", sb, 64)
-            ext_cshift = sb[92]
-            ext_crc = struct.unpack_from("<I", sb, 124)[0]
-            assert sup_magic == XUFS_MAGIC and sup_ver == 4
-            assert ext_magic == 0x3034303058534658, f"missing XuFsSuperExt XFSX0040, got {hex(ext_magic)}"
-            assert ext_cshift == 3, f"expected cluster_shift=3 for 6 GiB root, got {ext_cshift}"
-            assert ext_tot64 > 8388608 and ext_tot64 < six_gib_secs
-            assert xufs_crc32c(sb[64:124]) == ext_crc, "XuFsSuperExt CRC32C mismatch"
+            fh.seek((root_lba + 16) * 512)
+            sb = fh.read(4096)
+            sup_magic, sup_ver, blk_bytes, _txg, tot_blocks = struct.unpack_from("<QIIQQ", sb, 0)
+            ag_blocks, ag_count = struct.unpack_from("<II", sb, 64)
+            sb_crc = struct.unpack_from("<I", sb, 4092)[0]
+            assert sup_magic == XUFS_MAGIC and sup_ver == 5 and blk_bytes == 4096
+            assert ag_blocks == 32768 and ag_count >= 40
+            assert tot_blocks > 1048576 and tot_blocks < (six_gib_secs // 8)
+            assert xufs_crc32c(sb[:4092]) == sb_crc, "XuFsSuperV5 CRC32C mismatch"
 
         nonce_6g = f"XUOS-6G-{((0x66000000 ^ (len(arch) * 4099) ^ root_lba) & 0xFFFFFFFF):08X}"
         cmd_b1 = build_qemu_cmd(arch, fw, tmpdir, target_disk, None)
         sess1 = QemuIsoSession(cmd_b1, timeout=60.0)
         try:
             boot1, _ = sess1.read_until_regex(prompt_re, timeout=60.0)
-            must_match_regex(boot1, r"\[UEFI\]\s+Boot source:\s+Native XuFS v4", f"{arch}:p6-native-xufs")
+            must_match_regex(boot1, r"\[UEFI\]\s+Boot source:\s+Native XuFS v5", f"{arch}:p6-native-xufs")
             must_parse_int(boot1, r"XuFS mounted on GPT partition \(lba=(\d+),", f"{arch}:p6-gpt-lba", eq_val=root_lba)
             sess1.send_cmd(f"write /tmp/persist_6g.txt {nonce_6g}")
             sess1.read_until_regex(prompt_re, timeout=15.0)
@@ -551,7 +523,7 @@ def verify_large_disk_install_e2e(arch: str, iso_path: Path) -> None:
             sess2.drain_until_exit(timeout=15.0)
         finally:
             sess2.terminate_cleanly()
-        print(f"[VERIFY-INSTALLER] {arch} Phase 6 (6 GiB cluster_shift=3 install + UEFI cold-boot + persist): OK")
+        print(f"[VERIFY-INSTALLER] {arch} Phase 6 (6 GiB XuFS v5 install + UEFI cold-boot + persist): OK")
 
 
 def main() -> int:

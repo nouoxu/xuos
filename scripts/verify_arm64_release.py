@@ -126,7 +126,7 @@ def main() -> int:
         must_parse_int(out, r"XUOS-ARM64\s+BOOT:\s+EL(\d+)", "arm64_release_boot", eq_val=1)
         must_match_regex(out, r"xuos-arm64>", "arm64_release_prompt")
         must_parse_int(out, r"\[DRV-MGR\][^\r\n]*\bhosts=(\d+)", "arm64_release_hosts", eq_val=0)
-        ls_paths = set(re.findall(r"(?m)^\s*\d+\s+\d+\s+\d+\s+0x[0-9A-Fa-f]+\s+(/\S+)", out))
+        ls_paths = set(re.findall(r"(?m)^\[[FDEL]\]\s+(/\S+)\s+\(\d+\s+B\)", out))
         if "/etc/motd" not in ls_paths:
             raise AssertionError(f"[arm64_release] Missing '/etc/motd' in parsed listing {sorted(ls_paths)}:\n{out}")
         must_match_regex(out, r"/dev/vda\s+on\s+/", "arm64_release_mount")

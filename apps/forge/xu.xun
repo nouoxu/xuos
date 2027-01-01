@@ -1,6 +1,0 @@
-module: xuforge
-version: !ver 0.1.2
-xu: !ver 0.21.8
-
-require:
-  xuos: "file:../.."

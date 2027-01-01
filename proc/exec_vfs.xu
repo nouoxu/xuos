@@ -294,10 +294,7 @@ fn vfs_sync_v9p_tmp_to_xufs(orig *raw u8, orig_len int, rel *raw u8, rel_len int
     if (fmode & u32(0xF000)) != u32(0x8000) || fsize > u64(32768) {
         <<
     }
-    ex := fs.fs_file_size(orig, orig_len)
-    if ex < 0 && fs.fs_file_count() >= fs.fs_max_inodes() - 64 {
-        <<
-    }
+    _ := fs.fs_file_size(orig, orig_len)
     sz := int(fsize)
     $pages := (sz + 4095) / 4096
     if pages < 1 { pages = 1 }
@@ -958,49 +955,25 @@ fn dir_append_lit(dst *raw u8, cap int, cur int, ino u64, dtype u8, lit &string)
 }
 
 fn vfs_populate_xufs_children(dst *raw u8, path *raw u8, path_len int, start_pos int, dedup bool) int {
+    dir_ino := fs.fs_lookup_ino(path, path_len)
+    if dir_ino == u64(0) { << start_pos }
     $pos := start_pos
-    $nbuf := [256]u8{}
+    $nbuf := [260]u8{}
     np := ($&nbuf[0]) as *raw u8
-    plen := path_len + 1
-    $idx := 0
+    $cursor := u64(0)
     unsafe {
-        while idx < fs.fs_max_inodes() {
-            $sz := u32(0)
-            $sc := u32(0)
-            $fl := u32(0)
-            mem.memset(np, u8(0), 256)
-            if fs.fs_inode_summary_ex(idx, true, ($&sz) as *raw u32, ($&sc) as *raw u32, ($&fl) as *raw u32, np, 256) {
-                $nl := 0
-                while nl < 256 && nbuf[nl] != u8(0) { nl += 1 }
-                if nl > plen && nbuf[path_len] == u8(47) {
-                    $pfx_ok := true
-                    $pi := 0
-                    while pi < path_len {
-                        if nbuf[pi] != *(((path as usize) + usize(pi)) as *raw u8) {
-                            pfx_ok = false
-                        }
-                        pi += 1
-                    }
-                    if pfx_ok {
-                        leaf := ((np as usize) + usize(plen)) as *raw u8
-                        leaf_len := nl - plen
-                        $has_sub := false
-                        $si := 0
-                        while si < leaf_len {
-                            if *(((leaf as usize) + usize(si)) as *raw u8) == u8(47) {
-                                has_sub = true
-                            }
-                            si += 1
-                        }
-                        if !has_sub && (!dedup || !dir_buf_has_name(dst, pos, leaf, leaf_len)) {
-                            $dtype := u8(8)
-                            if (fl & fs.XUFS_FLAG_DIR) != u32(0) { dtype = u8(4) }
-                            pos = v9p.v9p_append_dirent64(dst, DIR_SLOT_BYTES, pos, u64(100 + idx), dtype, leaf, leaf_len)
-                        }
-                    }
-                }
+        for _iter in 0:1024 {
+            $cino := u64(0)
+            $dt := u8(0)
+            $nl := 0
+            if !fs.fs_readdir_entry(dir_ino, ($&cursor) as *raw u64, ($&cino) as *raw u64, ($&dt) as *raw u8, np, 256, ($&nl) as *raw int) {
+                <-
             }
-            idx += 1
+            if nl > 0 && (!dedup || !dir_buf_has_name(dst, pos, np, nl)) {
+                $dtype := dt
+                if dtype == u8(0) { dtype = u8(8) }
+                pos = v9p.v9p_append_dirent64(dst, DIR_SLOT_BYTES, pos, cino, dtype, np, nl)
+            }
         }
     }
     << pos
@@ -1940,6 +1913,16 @@ pub fn sys_readlinkat_dfd(dfd i64, path_ptr u64, buf_ptr u64, bufsiz u64) u64 {
                 << 0xFFFFFFFFFFFFFFF2u64
             }
             << u64(n)
+        }
+        $tbuf := [512]u8{}
+        rn := fs.fs_readlink(kp, klen, ($&tbuf[0]) as *raw u8, 512)
+        if rn > 0 {
+            $out_n := rn
+            if u64(out_n) > lim { out_n = int(lim) }
+            if !user_copy_to_user(buf_ptr, ($&tbuf[0]) as *raw u8, usize(out_n)) {
+                << 0xFFFFFFFFFFFFFFF2u64
+            }
+            << u64(out_n)
         }
     }
     << 0xFFFFFFFFFFFFFFEAu64

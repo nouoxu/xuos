@@ -18,8 +18,9 @@ vnet #xuos/drivers/net
 rv64hal #xuos/arch/riscv64/hal
 
 const MAX_RV64_BLK = 4
-const VIRTIO_BLK_T_IN  = u32(0)
-const VIRTIO_BLK_T_OUT = u32(1)
+const VIRTIO_BLK_T_IN    = u32(0)
+const VIRTIO_BLK_T_OUT   = u32(1)
+const VIRTIO_BLK_T_FLUSH = u32(4)
 
 struct Rv64BlkDev {
     ready int
@@ -100,12 +101,15 @@ fn init_mmio_blk_slot(base u64, ver int) bool {
         vw32(base, u64(0x070), u32(3)) // ACK | DRIVER
         if ver == 1 {
             vw32(base, u64(0x028), u32(4096)) // guest_page_size
-            vw32(base, u64(0x020), u32(0))    // guest_features
+            dev_lo := vr32(base, u64(0x010))
+            vw32(base, u64(0x020), dev_lo & u32(512)) // VIRTIO_BLK_F_FLUSH
         } else {
             vw32(base, u64(0x024), u32(1))
             vw32(base, u64(0x020), u32(1)) // VIRTIO_F_VERSION_1
+            vw32(base, u64(0x014), u32(0))
+            dev_lo := vr32(base, u64(0x010))
             vw32(base, u64(0x024), u32(0))
-            vw32(base, u64(0x020), u32(0))
+            vw32(base, u64(0x020), dev_lo & u32(512)) // VIRTIO_BLK_F_FLUSH
             vw32(base, u64(0x070), u32(11)) // | FEATURES_OK
             if (vr32(base, u64(0x070)) & u32(8)) == u32(0) { << false }
         }
@@ -190,7 +194,7 @@ fn blk_io_slot(slot int, lba u64, count int, buf *raw u8, is_write bool) bool {
             if qs == u16(0) {
                 << false
             }
-            ring_slot := int(aidx % qs)
+            ring_slot := int(aidx & (qs - u16(1)))
             *(usize(g_blks[slot].avail_pa + u64(4 + ring_slot * 2)) as *raw u16) = u16(0)
             arch.wmb()
             g_blks[slot].avail_idx = aidx + u16(1)
@@ -326,17 +330,60 @@ fn rv64_blk_write_cb(dev_id u32, lba u64, count int, src *raw u8) int {
     << 0
 }
 
+fn blk_flush_slot(slot int) bool {
+    unsafe {
+        _bg := g_rv64_blk_lock.acquire()
+        if slot < 0 || slot >= g_blk_count || g_blks[slot].ready == 0 { << false }
+        qs := u16(g_blks[slot].q_size)
+        if qs < u16(2) { << false }
+        *(usize(g_blks[slot].req_pa + u64(0)) as *raw u32) = VIRTIO_BLK_T_FLUSH
+        *(usize(g_blks[slot].req_pa + u64(4)) as *raw u32) = u32(0)
+        *(usize(g_blks[slot].req_pa + u64(8)) as *raw u64) = u64(0)
+        *(usize(g_blks[slot].status_pa) as *raw u8) = u8(0xFF)
+
+        vq_write_desc(g_blks[slot].desc_pa, 0, g_blks[slot].req_pa, u32(16), u16(1), u16(1))
+        vq_write_desc(g_blks[slot].desc_pa, 1, g_blks[slot].status_pa, u32(1), u16(2), u16(0))
+
+        aidx := g_blks[slot].avail_idx
+        ring_slot := int(aidx & (qs - u16(1)))
+        *(usize(g_blks[slot].avail_pa + u64(4 + ring_slot * 2)) as *raw u16) = u16(0)
+        arch.wmb()
+        g_blks[slot].avail_idx = aidx + u16(1)
+        *(usize(g_blks[slot].avail_pa + u64(2)) as *raw u16) = g_blks[slot].avail_idx
+        arch.wmb()
+        volatile_write(g_blks[slot].notify_addr as *raw u32, u32(0))
+
+        $spins := 0
+        while spins < 20000000 {
+            arch.rmb()
+            uidx := volatile_read((usize(g_blks[slot].used_pa + u64(2))) as *raw u16)
+            if uidx != g_blks[slot].last_used {
+                g_blks[slot].last_used = uidx
+                <-
+            }
+            spins += 1
+        }
+        << *(usize(g_blks[slot].status_pa) as *raw u8) == u8(0)
+    }
+}
+
+fn rv64_blk_flush_cb(dev_id u32) int {
+    if blk_flush_slot(int(dev_id)) { << 1 }
+    << 0
+}
+
 pub fn rv64_root_blk_ops() xkernel.BlkDevOps {
     unsafe {
         if g_primary_blk < 0 {
-            << xkernel.BlkDevOps{dev_id: u32(0), sector_bytes: u32(512), total_sectors: u64(0), read_sectors: rv64_blk_read_cb, write_sectors: rv64_blk_write_cb}
+            << xkernel.BlkDevOps{dev_id: u32(0), sector_bytes: u32(512), total_sectors: u64(0), read_sectors: rv64_blk_read_cb, write_sectors: rv64_blk_write_cb, flush_dev: rv64_blk_flush_cb}
         }
         << xkernel.BlkDevOps{
             dev_id: u32(g_primary_blk),
             sector_bytes: u32(512),
             total_sectors: g_blks[g_primary_blk].capacity_sectors,
             read_sectors: rv64_blk_read_cb,
-            write_sectors: rv64_blk_write_cb
+            write_sectors: rv64_blk_write_cb,
+            flush_dev: rv64_blk_flush_cb
         }
     }
 }
@@ -865,14 +912,15 @@ pub fn rv64_gpu_scale_self_test(out_w *raw u32, out_h *raw u32, out_flip *raw bo
 pub fn rv64_blk_ops_at(idx int) xkernel.BlkDevOps {
     unsafe {
         if idx < 0 || idx >= g_blk_count || g_blks[idx].ready == 0 {
-            << xkernel.BlkDevOps{dev_id: u32(0), sector_bytes: u32(512), total_sectors: u64(0), read_sectors: rv64_blk_read_cb, write_sectors: rv64_blk_write_cb}
+            << xkernel.BlkDevOps{dev_id: u32(0), sector_bytes: u32(512), total_sectors: u64(0), read_sectors: rv64_blk_read_cb, write_sectors: rv64_blk_write_cb, flush_dev: rv64_blk_flush_cb}
         }
         << xkernel.BlkDevOps{
             dev_id: u32(idx),
             sector_bytes: u32(512),
             total_sectors: g_blks[idx].capacity_sectors,
             read_sectors: rv64_blk_read_cb,
-            write_sectors: rv64_blk_write_cb
+            write_sectors: rv64_blk_write_cb,
+            flush_dev: rv64_blk_flush_cb
         }
     }
 }
@@ -904,7 +952,8 @@ pub fn rv64_mount_external_volumes() int {
                     sector_bytes: u32(512),
                     total_sectors: g_blks[idx].capacity_sectors,
                     read_sectors: rv64_blk_read_cb,
-                    write_sectors: rv64_blk_write_cb
+                    write_sectors: rv64_blk_write_cb,
+                    flush_dev: rv64_blk_flush_cb
                 }
                 $did := false
                 if !xkernel.vfs_is_fat32_mounted() && xkernel.vfs_mount_fat32(ops) {

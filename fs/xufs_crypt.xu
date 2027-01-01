@@ -1,0 +1,600 @@
+@xuos/fs
+$freestanding
+
+#core/mem
+#xuos/xkernel
+
+// XuFS v5 Cryptography: RFC 8439 ChaCha20-Poly1305 AEAD, RFC 5869 HKDF-SHA256,
+// XKEY0050 32-Slot Keybag (master key wrapping, rotation, crypto-shredding, zero default key),
+// Deterministic HMAC-SHA256-SIV Encrypted Directory Names, and CSUM_TAG_TREE helpers.
+
+fn xcr_rotl32(v u32, n u32) u32 {
+    << (v << n) | (v >> (u32(32) - n))
+}
+
+fn xcr_rd32(p *raw u8, off int) u32 {
+    unsafe {
+        b0 := u32(*(((p as usize) + usize(off)) as *raw u8))
+        b1 := u32(*(((p as usize) + usize(off + 1)) as *raw u8))
+        b2 := u32(*(((p as usize) + usize(off + 2)) as *raw u8))
+        b3 := u32(*(((p as usize) + usize(off + 3)) as *raw u8))
+        << b0 | (b1 << u32(8)) | (b2 << u32(16)) | (b3 << u32(24))
+    }
+}
+
+fn xcr_wr32(p *raw u8, off int, v u32) {
+    unsafe {
+        *(((p as usize) + usize(off)) as *raw u8) = u8(v & u32(255))
+        *(((p as usize) + usize(off + 1)) as *raw u8) = u8((v >> u32(8)) & u32(255))
+        *(((p as usize) + usize(off + 2)) as *raw u8) = u8((v >> u32(16)) & u32(255))
+        *(((p as usize) + usize(off + 3)) as *raw u8) = u8((v >> u32(24)) & u32(255))
+    }
+}
+
+fn xcr_wr64(p *raw u8, off int, v u64) {
+    xcr_wr32(p, off, u32(v & 0xFFFFFFFFu64))
+    xcr_wr32(p, off + 4, u32(v >> u64(32)))
+}
+
+fn xcr_qr(s *raw u32, a int, b int, c int, d int) {
+    unsafe {
+        pa := ((s as usize) + usize(a * 4)) as *raw u32
+        pb := ((s as usize) + usize(b * 4)) as *raw u32
+        pc := ((s as usize) + usize(c * 4)) as *raw u32
+        pd := ((s as usize) + usize(d * 4)) as *raw u32
+        *pa = *pa + *pb
+        *pd = xcr_rotl32(*pd ^ *pa, u32(16))
+        *pc = *pc + *pd
+        *pb = xcr_rotl32(*pb ^ *pc, u32(12))
+        *pa = *pa + *pb
+        *pd = xcr_rotl32(*pd ^ *pa, u32(8))
+        *pc = *pc + *pd
+        *pb = xcr_rotl32(*pb ^ *pc, u32(7))
+    }
+}
+
+fn xcr_chacha20_block(key32 *raw u8, nonce12 *raw u8, counter u32, out64 *raw u8) {
+    $init := [16]u32{}
+    init[0] = u32(0x61707865)
+    init[1] = u32(0x3320646e)
+    init[2] = u32(0x79622d32)
+    init[3] = u32(0x6b206574)
+    for k in 0:8 { init[4 + k] = xcr_rd32(key32, k * 4) }
+    init[12] = counter
+    init[13] = xcr_rd32(nonce12, 0)
+    init[14] = xcr_rd32(nonce12, 4)
+    init[15] = xcr_rd32(nonce12, 8)
+    $work := [16]u32{}
+    for i in 0:16 { work[i] = init[i] }
+    unsafe {
+        wp := ($&work[0]) as *raw u32
+        for _r in 0:10 {
+            xcr_qr(wp, 0, 4, 8, 12)
+            xcr_qr(wp, 1, 5, 9, 13)
+            xcr_qr(wp, 2, 6, 10, 14)
+            xcr_qr(wp, 3, 7, 11, 15)
+            xcr_qr(wp, 0, 5, 10, 15)
+            xcr_qr(wp, 1, 6, 11, 12)
+            xcr_qr(wp, 2, 7, 8, 13)
+            xcr_qr(wp, 3, 4, 9, 14)
+        }
+    }
+    for i in 0:16 { xcr_wr32(out64, i * 4, work[i] + init[i]) }
+}
+
+pub fn xcr_chacha20_xor(key32 *raw u8, nonce12 *raw u8, counter u32, buf *raw u8, len int) {
+    if len <= 0 { << }
+    $ks := [64]u8{}
+    $off := 0
+    $ctr := counter
+    unsafe {
+        kp := ($&ks[0]) as *raw u8
+        while off < len {
+            xcr_chacha20_block(key32, nonce12, ctr, kp)
+            $take := len - off
+            if take > 64 { take = 64 }
+            for i in 0:take {
+                bp := ((buf as usize) + usize(off + i)) as *raw u8
+                *bp = *bp ^ ks[i]
+            }
+            off += take
+            ctr += u32(1)
+        }
+    }
+}
+
+// RFC 8439 §2.5 Poly1305 (5 x 26-bit limb arithmetic, constant-time, zero heap/bignum deps)
+struct Poly1305State {
+    r [5]u64
+    h [5]u64
+    pad [4]u32
+}
+
+fn poly1305_init(st *raw Poly1305State, key32 *raw u8) {
+    t0 := xcr_rd32(key32, 0) & u32(0x0FFFFFFF)
+    t1 := xcr_rd32(key32, 4) & u32(0x0FFFFFFC)
+    t2 := xcr_rd32(key32, 8) & u32(0x0FFFFFFC)
+    t3 := xcr_rd32(key32, 12) & u32(0x0FFFFFFC)
+    unsafe {
+        rp := ((st as usize) + usize(offsetof(Poly1305State, r))) as *raw u64
+        hp := ((st as usize) + usize(offsetof(Poly1305State, h))) as *raw u64
+        pp := ((st as usize) + usize(offsetof(Poly1305State, pad))) as *raw u32
+        *rp = u64(t0 & u32(0x03FFFFFF))
+        *(((rp as usize) + usize(8)) as *raw u64) = u64(((t0 >> u32(26)) | (t1 << u32(6))) & u32(0x03FFFFFF))
+        *(((rp as usize) + usize(16)) as *raw u64) = u64(((t1 >> u32(20)) | (t2 << u32(12))) & u32(0x03FFFFFF))
+        *(((rp as usize) + usize(24)) as *raw u64) = u64(((t2 >> u32(14)) | (t3 << u32(18))) & u32(0x03FFFFFF))
+        *(((rp as usize) + usize(32)) as *raw u64) = u64((t3 >> u32(8)) & u32(0x03FFFFFF))
+        for i in 0:5 { *(((hp as usize) + usize(i * 8)) as *raw u64) = u64(0) }
+        for i in 0:4 { *(((pp as usize) + usize(i * 4)) as *raw u32) = xcr_rd32(key32, 16 + i * 4) }
+    }
+}
+
+fn poly1305_block(st *raw Poly1305State, blk16 *raw u8, hibit u64) {
+    unsafe {
+        r0 := (*st).r[0]
+        r1 := (*st).r[1]
+        r2 := (*st).r[2]
+        r3 := (*st).r[3]
+        r4 := (*st).r[4]
+        s1 := r1 * u64(5)
+        s2 := r2 * u64(5)
+        s3 := r3 * u64(5)
+        s4 := r4 * u64(5)
+        b0 := u64(xcr_rd32(blk16, 0))
+        b1 := u64(xcr_rd32(blk16, 4))
+        b2 := u64(xcr_rd32(blk16, 8))
+        b3 := u64(xcr_rd32(blk16, 12))
+        $h0 := (*st).h[0] + (b0 & u64(0x03FFFFFF))
+        $h1 := (*st).h[1] + (((b0 >> u64(26)) | (b1 << u64(6))) & u64(0x03FFFFFF))
+        $h2 := (*st).h[2] + (((b1 >> u64(20)) | (b2 << u64(12))) & u64(0x03FFFFFF))
+        $h3 := (*st).h[3] + (((b2 >> u64(14)) | (b3 << u64(18))) & u64(0x03FFFFFF))
+        $h4 := (*st).h[4] + (b3 >> u64(8)) + (hibit << u64(24))
+
+        d0 := h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        $d1 := h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        $d2 := h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        $d3 := h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        $d4 := h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+        $c := d0 >> u64(26)
+        h0 = d0 & u64(0x03FFFFFF)
+        d1 += c
+        c = d1 >> u64(26)
+        h1 = d1 & u64(0x03FFFFFF)
+        d2 += c
+        c = d2 >> u64(26)
+        h2 = d2 & u64(0x03FFFFFF)
+        d3 += c
+        c = d3 >> u64(26)
+        h3 = d3 & u64(0x03FFFFFF)
+        d4 += c
+        c = d4 >> u64(26)
+        h4 = d4 & u64(0x03FFFFFF)
+        h0 += c * u64(5)
+        c = h0 >> u64(26)
+        h0 = h0 & u64(0x03FFFFFF)
+        h1 += c
+        hp := ((st as usize) + usize(offsetof(Poly1305State, h))) as *raw u64
+        *hp = h0
+        *(((hp as usize) + usize(8)) as *raw u64) = h1
+        *(((hp as usize) + usize(16)) as *raw u64) = h2
+        *(((hp as usize) + usize(24)) as *raw u64) = h3
+        *(((hp as usize) + usize(32)) as *raw u64) = h4
+    }
+}
+
+fn poly1305_finish(st *raw Poly1305State, out16 *raw u8) {
+    unsafe {
+        $h0 := (*st).h[0]
+        $h1 := (*st).h[1]
+        $h2 := (*st).h[2]
+        $h3 := (*st).h[3]
+        $h4 := (*st).h[4]
+        $c := h1 >> u64(26)
+        h1 = h1 & u64(0x03FFFFFF)
+        h2 += c
+        c = h2 >> u64(26)
+        h2 = h2 & u64(0x03FFFFFF)
+        h3 += c
+        c = h3 >> u64(26)
+        h3 = h3 & u64(0x03FFFFFF)
+        h4 += c
+        c = h4 >> u64(26)
+        h4 = h4 & u64(0x03FFFFFF)
+        h0 += c * u64(5)
+        c = h0 >> u64(26)
+        h0 = h0 & u64(0x03FFFFFF)
+        h1 += c
+
+        $g0 := h0 + u64(5)
+        c = g0 >> u64(26)
+        g0 = g0 & u64(0x03FFFFFF)
+        $g1 := h1 + c
+        c = g1 >> u64(26)
+        g1 = g1 & u64(0x03FFFFFF)
+        $g2 := h2 + c
+        c = g2 >> u64(26)
+        g2 = g2 & u64(0x03FFFFFF)
+        $g3 := h3 + c
+        c = g3 >> u64(26)
+        g3 = g3 & u64(0x03FFFFFF)
+        $g4 := h4 + c - (u64(1) << u64(26))
+
+        mask := (g4 >> u64(63)) - u64(1)
+        g0 = g0 & mask
+        g1 = g1 & mask
+        g2 = g2 & mask
+        g3 = g3 & mask
+        g4 = g4 & mask
+        nmask := mask ^ 0xFFFFFFFFFFFFFFFFu64
+        h0 = (h0 & nmask) | g0
+        h1 = (h1 & nmask) | g1
+        h2 = (h2 & nmask) | g2
+        h3 = (h3 & nmask) | g3
+        h4 = (h4 & nmask) | g4
+
+        w0 := u64((h0 | (h1 << u64(26))) & 0xFFFFFFFFu64) + u64((*st).pad[0])
+        $cc := w0 >> u64(32)
+        w1 := u64(((h1 >> u64(6)) | (h2 << u64(20))) & 0xFFFFFFFFu64) + u64((*st).pad[1]) + cc
+        cc = w1 >> u64(32)
+        w2 := u64(((h2 >> u64(12)) | (h3 << u64(14))) & 0xFFFFFFFFu64) + u64((*st).pad[2]) + cc
+        cc = w2 >> u64(32)
+        w3 := u64(((h3 >> u64(18)) | (h4 << u64(8))) & 0xFFFFFFFFu64) + u64((*st).pad[3]) + cc
+        xcr_wr32(out16, 0, u32(w0 & 0xFFFFFFFFu64))
+        xcr_wr32(out16, 4, u32(w1 & 0xFFFFFFFFu64))
+        xcr_wr32(out16, 8, u32(w2 & 0xFFFFFFFFu64))
+        xcr_wr32(out16, 12, u32(w3 & 0xFFFFFFFFu64))
+    }
+}
+
+struct Poly1305Stream {
+    st Poly1305State
+    buf [16]u8
+    buf_len int
+}
+
+fn p1305_s_init(s *raw Poly1305Stream, key32 *raw u8) {
+    unsafe {
+        poly1305_init(((s as usize) + usize(offsetof(Poly1305Stream, st))) as *raw Poly1305State, key32)
+        (*s).buf_len = 0
+    }
+}
+
+fn p1305_s_feed(s *raw Poly1305Stream, data *raw u8, len int) {
+    $off := 0
+    unsafe {
+        if (*s).buf_len > 0 {
+            $take := 16 - (*s).buf_len
+            if take > len { take = len }
+            mem.memcpy(((s as usize) + usize(offsetof(Poly1305Stream, buf)) + usize((*s).buf_len)) as *raw u8, data, take)
+            (*s).buf_len += take
+            off += take
+            if (*s).buf_len == 16 {
+                poly1305_block(((s as usize) + usize(offsetof(Poly1305Stream, st))) as *raw Poly1305State, ((s as usize) + usize(offsetof(Poly1305Stream, buf))) as *raw u8, u64(1))
+                (*s).buf_len = 0
+            }
+        }
+        while off + 16 <= len {
+            poly1305_block(((s as usize) + usize(offsetof(Poly1305Stream, st))) as *raw Poly1305State, ((data as usize) + usize(off)) as *raw u8, u64(1))
+            off += 16
+        }
+        if off < len {
+            rem := len - off
+            mem.memcpy(((s as usize) + usize(offsetof(Poly1305Stream, buf))) as *raw u8, ((data as usize) + usize(off)) as *raw u8, rem)
+            (*s).buf_len = rem
+        }
+    }
+}
+
+fn p1305_s_pad16(s *raw Poly1305Stream, part_len int) {
+    rem := part_len & 15
+    if rem == 0 { << }
+    $z := [16]u8{}
+    unsafe { p1305_s_feed(s, ($&z[0]) as *raw u8, 16 - rem) }
+}
+
+fn p1305_s_final(s *raw Poly1305Stream, out16 *raw u8) {
+    unsafe {
+        if (*s).buf_len > 0 {
+            bp := ((s as usize) + usize(offsetof(Poly1305Stream, buf))) as *raw u8
+            for i in (*s).buf_len:16 { *(((bp as usize) + usize(i)) as *raw u8) = u8(0) }
+            *(((bp as usize) + usize((*s).buf_len)) as *raw u8) = u8(1)
+            poly1305_block(((s as usize) + usize(offsetof(Poly1305Stream, st))) as *raw Poly1305State, bp, u64(0))
+            (*s).buf_len = 0
+        }
+        poly1305_finish(((s as usize) + usize(offsetof(Poly1305Stream, st))) as *raw Poly1305State, out16)
+    }
+}
+
+fn poly1305_aead_stream(poly_key32 *raw u8, aad *raw u8, aad_len int, ct *raw u8, ct_len int, out_tag16 *raw u8) {
+    $s := Poly1305Stream{st: Poly1305State{r: [5]u64{}, h: [5]u64{}, pad: [4]u32{}}, buf: [16]u8{}, buf_len: 0}
+    $lens := [16]u8{}
+    unsafe {
+        sp := ($&s) as *raw Poly1305Stream
+        p1305_s_init(sp, poly_key32)
+        if aad_len > 0 {
+            p1305_s_feed(sp, aad, aad_len)
+            p1305_s_pad16(sp, aad_len)
+        }
+        if ct_len > 0 {
+            p1305_s_feed(sp, ct, ct_len)
+            p1305_s_pad16(sp, ct_len)
+        }
+        xcr_wr64(($&lens[0]) as *raw u8, 0, u64(aad_len))
+        xcr_wr64(($&lens[0]) as *raw u8, 8, u64(ct_len))
+        p1305_s_feed(sp, ($&lens[0]) as *raw u8, 16)
+        p1305_s_final(sp, out_tag16)
+    }
+}
+
+pub fn xcr_ct_eq16(a *raw u8, b *raw u8) bool {
+    $diff := u8(0)
+    unsafe {
+        for i in 0:16 {
+            diff = diff | (*(((a as usize) + usize(i)) as *raw u8) ^ *(((b as usize) + usize(i)) as *raw u8))
+        }
+    }
+    << diff == u8(0)
+}
+
+pub fn xcr_aead_seal(key32 *raw u8, nonce12 *raw u8, aad *raw u8, aad_len int, buf *raw u8, len int, out_tag16 *raw u8) {
+    $pk := [64]u8{}
+    unsafe {
+        xcr_chacha20_block(key32, nonce12, u32(0), ($&pk[0]) as *raw u8)
+        xcr_chacha20_xor(key32, nonce12, u32(1), buf, len)
+        poly1305_aead_stream(($&pk[0]) as *raw u8, aad, aad_len, buf, len, out_tag16)
+        mem.memset(($&pk[0]) as *raw u8, u8(0), 64)
+    }
+}
+
+pub fn xcr_aead_open(key32 *raw u8, nonce12 *raw u8, aad *raw u8, aad_len int, buf *raw u8, len int, tag16 *raw u8) bool {
+    $pk := [64]u8{}
+    $calc := [16]u8{}
+    unsafe {
+        xcr_chacha20_block(key32, nonce12, u32(0), ($&pk[0]) as *raw u8)
+        poly1305_aead_stream(($&pk[0]) as *raw u8, aad, aad_len, buf, len, ($&calc[0]) as *raw u8)
+        mem.memset(($&pk[0]) as *raw u8, u8(0), 64)
+        if !xcr_ct_eq16(($&calc[0]) as *raw u8, tag16) {
+            << false
+        }
+        xcr_chacha20_xor(key32, nonce12, u32(1), buf, len)
+        << true
+    }
+}
+
+pub fn xcr_hkdf_sha256(salt *raw u8, salt_len int, ikm *raw u8, ikm_len int, info *raw u8, info_len int, out32 *raw u8) {
+    $prk := [32]u8{}
+    $msg := [128]u8{}
+    $mlen := info_len
+    if mlen > 127 { mlen = 127 }
+    unsafe {
+        xkernel.auth_hmac_sha256(salt, salt_len, ikm, ikm_len, ($&prk[0]) as *raw u8)
+        if mlen > 0 {
+            mem.memcpy(($&msg[0]) as *raw u8, info, mlen)
+        }
+        msg[mlen] = u8(1)
+        xkernel.auth_hmac_sha256(($&prk[0]) as *raw u8, 32, ($&msg[0]) as *raw u8, mlen + 1, out32)
+        mem.memset(($&prk[0]) as *raw u8, u8(0), 32)
+    }
+}
+
+pub fn xcr_derive_kek(master32 *raw u8, salt16 *raw u8, out32 *raw u8) {
+    info := "xufs-v5-keybag-kek"
+    $ib := [24]u8{}
+    for i in 0:info.len { ib[i] = u8(info[i] & 255) }
+    unsafe { xcr_hkdf_sha256(salt16, 16, master32, 32, ($&ib[0]) as *raw u8, info.len, out32) }
+}
+
+pub fn xcr_derive_file_key(dek32 *raw u8, file_nonce16 *raw u8, ino u64, out32 *raw u8) {
+    info := "xufs-v5-file:"
+    $ib := [24]u8{}
+    for i in 0:info.len { ib[i] = u8(info[i] & 255) }
+    unsafe {
+        xcr_wr64(($&ib[0]) as *raw u8, info.len, ino)
+        xcr_hkdf_sha256(file_nonce16, 16, dek32, 32, ($&ib[0]) as *raw u8, info.len + 8, out32)
+    }
+}
+
+pub fn xcr_build_block_nonce_aad(vol_uuid16 *raw u8, ino u64, lblk u64, write_txg u64, out_nonce12 *raw u8, out_aad40 *raw u8) {
+    unsafe {
+        // 12B injective nonce: [0..6) low 48b lblk, [6..12) low 48b write_txg
+        for i in 0:6 {
+            *(((out_nonce12 as usize) + usize(i)) as *raw u8) = u8((lblk >> u64(i * 8)) & u64(0xFF))
+            *(((out_nonce12 as usize) + usize(6 + i)) as *raw u8) = u8((write_txg >> u64(i * 8)) & u64(0xFF))
+        }
+        mem.memcpy(out_aad40, vol_uuid16, 16)
+        xcr_wr64(out_aad40, 16, ino)
+        xcr_wr64(out_aad40, 24, lblk)
+        xcr_wr64(out_aad40, 32, write_txg)
+    }
+}
+
+// Deterministic HMAC-SHA256-SIV encrypted directory entry names (wire = tag16 || ciphertext)
+pub fn xcr_encrypt_dirent_name(dir_key32 *raw u8, dir_ino u64, plain *raw u8, plen int, out_wire *raw u8) int {
+    if plen <= 0 || plen > XUFS_MAX_COMP { << -1 }
+    $siv_msg := [272]u8{}
+    $mac := [32]u8{}
+    unsafe {
+        xcr_wr64(($&siv_msg[0]) as *raw u8, 0, dir_ino)
+        mem.memcpy(($&siv_msg[8]) as *raw u8, plain, plen)
+        xkernel.auth_hmac_sha256(dir_key32, 32, ($&siv_msg[0]) as *raw u8, 8 + plen, ($&mac[0]) as *raw u8)
+        mem.memcpy(out_wire, ($&mac[0]) as *raw u8, 16)
+        mem.memcpy(((out_wire as usize) + usize(16)) as *raw u8, plain, plen)
+        xcr_chacha20_xor(dir_key32, ($&mac[0]) as *raw u8, u32(1), ((out_wire as usize) + usize(16)) as *raw u8, plen)
+    }
+    << 16 + plen
+}
+
+pub fn xcr_decrypt_dirent_name(dir_key32 *raw u8, dir_ino u64, wire *raw u8, wlen int, out_plain *raw u8) int {
+    if wlen <= 16 || wlen > 16 + XUFS_MAX_COMP { << -1 }
+    plen := wlen - 16
+    $siv_msg := [272]u8{}
+    $mac := [32]u8{}
+    unsafe {
+        mem.memcpy(out_plain, ((wire as usize) + usize(16)) as *raw u8, plen)
+        xcr_chacha20_xor(dir_key32, wire, u32(1), out_plain, plen)
+        xcr_wr64(($&siv_msg[0]) as *raw u8, 0, dir_ino)
+        mem.memcpy(($&siv_msg[8]) as *raw u8, out_plain, plen)
+        xkernel.auth_hmac_sha256(dir_key32, 32, ($&siv_msg[0]) as *raw u8, 8 + plen, ($&mac[0]) as *raw u8)
+        if !xcr_ct_eq16(wire, ($&mac[0]) as *raw u8) {
+            mem.memset(out_plain, u8(0), plen)
+            << -1
+        }
+    }
+    << plen
+}
+
+// ===== XKEY0050 Keybag Operations =====
+
+pub fn keybag_load(v *raw XuFsVolume) bool {
+    unsafe {
+        if (*v).super.keybag_ptr.blk == u64(0) {
+            kb := vol_kva((*v).keybag_pa) as *raw XuFsKeybagV5
+            mem.memset(kb as *raw u8, u8(0), XUFS_BLOCK_BYTES)
+            (*kb).magic = XUFS_KEYBAG_MAGIC
+            (*kb).version = u32(XUFS_VERSION)
+            (*kb).slot_count = u32(XUFS_MAX_KEYBAG_SLOTS)
+            vol_fill_nonce(((kb as usize) + usize(offsetof(XuFsKeybagV5, salt))) as *raw u8, 16)
+            (*v).keybag_dirty = u8(0)
+            << true
+        }
+        kp := vol_kva((*v).keybag_pa)
+        if !vol_read_blk(v, (*v).super.keybag_ptr.blk, kp) { << false }
+        kb := kp as *raw XuFsKeybagV5
+        if (*kb).magic != XUFS_KEYBAG_MAGIC || (*kb).version != u32(XUFS_VERSION) { << false }
+        if fs_crc32c(kp, usize(4092)) != (*kb).keybag_crc32c { << false }
+        (*v).keybag_dirty = u8(0)
+        << true
+    }
+}
+
+pub fn keybag_commit(v *raw XuFsVolume) bool {
+    unsafe {
+        if (*v).keybag_dirty == u8(0) { << true }
+        kb := vol_kva((*v).keybag_pa) as *raw XuFsKeybagV5
+        (*kb).magic = XUFS_KEYBAG_MAGIC
+        (*kb).version = u32(XUFS_VERSION)
+        (*kb).slot_count = u32(XUFS_MAX_KEYBAG_SLOTS)
+        (*kb).keybag_crc32c = fs_crc32c(kb as *raw u8, usize(4092))
+        $new_blk := u64(0)
+        if !ag_alloc_one(v, u32(0), ($&new_blk) as *raw u64) { << false }
+        if !vol_write_blk(v, new_blk, kb as *raw u8) {
+            ag_defer_free(v, new_blk, u64(1))
+            << false
+        }
+        old_blk := (*v).super.keybag_ptr.blk
+        (*v).super.keybag_ptr = XuFsBlockPtr{
+            blk: new_blk,
+            txg: (*v).cur_txg,
+            crc32c: (*kb).keybag_crc32c,
+            level: u8(0),
+            flags: u8(0),
+            pad: u16(0),
+            reserved: u64(0)
+        }
+        if old_blk != u64(0) { ag_defer_free(v, old_blk, u64(1)) }
+        (*v).keybag_dirty = u8(0)
+        << true
+    }
+}
+
+pub fn keybag_unwrap_slot_dek(v *raw XuFsVolume, slot_id u32, out_dek32 *raw u8) bool {
+    unsafe {
+        if (*v).keybag_unlocked == u8(0) || slot_id >= u32(XUFS_MAX_KEYBAG_SLOTS) { << false }
+        kb := vol_kva((*v).keybag_pa) as *raw XuFsKeybagV5
+        sl := ((kb as usize) + usize(offsetof(XuFsKeybagV5, slots)) + usize(int(slot_id) * sizeof(XuFsKeybagSlot))) as *raw XuFsKeybagSlot
+        if (*sl).used == u32(0) { << false }
+        $kek := [32]u8{}
+        $aad := [24]u8{}
+        xcr_derive_kek(((v as usize) + usize(offsetof(XuFsVolume, master_key))) as *raw u8, ((kb as usize) + usize(offsetof(XuFsKeybagV5, salt))) as *raw u8, ($&kek[0]) as *raw u8)
+        mem.memcpy(($&aad[0]) as *raw u8, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, uuid))) as *raw u8, 16)
+        xcr_wr32(($&aad[0]) as *raw u8, 16, slot_id)
+        xcr_wr32(($&aad[0]) as *raw u8, 20, (*sl).key_epoch)
+        mem.memcpy(out_dek32, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, wrapped_dek))) as *raw u8, 32)
+        ok := xcr_aead_open(($&kek[0]) as *raw u8, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, nonce))) as *raw u8, ($&aad[0]) as *raw u8, 24, out_dek32, 32, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, tag))) as *raw u8)
+        mem.memset(($&kek[0]) as *raw u8, u8(0), 32)
+        if !ok { mem.memset(out_dek32, u8(0), 32) }
+        << ok
+    }
+}
+
+pub fn keybag_ensure_slot_dek(v *raw XuFsVolume, slot_id u32, out_dek32 *raw u8) bool {
+    if keybag_unwrap_slot_dek(v, slot_id, out_dek32) { << true }
+    unsafe {
+        if (*v).keybag_unlocked == u8(0) || slot_id >= u32(XUFS_MAX_KEYBAG_SLOTS) { << false }
+        kb := vol_kva((*v).keybag_pa) as *raw XuFsKeybagV5
+        sl := ((kb as usize) + usize(offsetof(XuFsKeybagV5, slots)) + usize(int(slot_id) * sizeof(XuFsKeybagSlot))) as *raw XuFsKeybagSlot
+        if (*sl).used != u32(0) { << false } // exists but failed auth -> refuse overwrite!
+        vol_fill_nonce(out_dek32, 32)
+        $kek := [32]u8{}
+        $aad := [24]u8{}
+        xcr_derive_kek(((v as usize) + usize(offsetof(XuFsVolume, master_key))) as *raw u8, ((kb as usize) + usize(offsetof(XuFsKeybagV5, salt))) as *raw u8, ($&kek[0]) as *raw u8)
+        (*sl).used = u32(1)
+        (*sl).slot_id = slot_id
+        (*sl).key_epoch = (*v).keybag_epoch
+        (*sl).flags = u32(0)
+        vol_fill_nonce(((sl as usize) + usize(offsetof(XuFsKeybagSlot, nonce))) as *raw u8, 16)
+        mem.memcpy(((sl as usize) + usize(offsetof(XuFsKeybagSlot, wrapped_dek))) as *raw u8, out_dek32, 32)
+        mem.memcpy(($&aad[0]) as *raw u8, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, uuid))) as *raw u8, 16)
+        xcr_wr32(($&aad[0]) as *raw u8, 16, slot_id)
+        xcr_wr32(($&aad[0]) as *raw u8, 20, (*sl).key_epoch)
+        xcr_aead_seal(($&kek[0]) as *raw u8, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, nonce))) as *raw u8, ($&aad[0]) as *raw u8, 24, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, wrapped_dek))) as *raw u8, 32, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, tag))) as *raw u8)
+        mem.memset(($&kek[0]) as *raw u8, u8(0), 32)
+        (*v).keybag_dirty = u8(1)
+        << true
+    }
+}
+
+pub fn keybag_rotate_master_key(v *raw XuFsVolume, new_key32 *raw u8, new_epoch u32) bool {
+    unsafe {
+        if (*v).keybag_unlocked == u8(0) { << false }
+        kb := vol_kva((*v).keybag_pa) as *raw XuFsKeybagV5
+        $deks_valid := [XUFS_MAX_KEYBAG_SLOTS]u8{}
+        $deks_buf := [1024]u8{}
+        dbp := ($&deks_buf[0]) as *raw u8
+        for i in 0:XUFS_MAX_KEYBAG_SLOTS {
+            if (*kb).slots[i].used != u32(0) {
+                if !keybag_unwrap_slot_dek(v, u32(i), ((dbp as usize) + usize(i * 32)) as *raw u8) {
+                    mem.memset(dbp, u8(0), XUFS_MAX_KEYBAG_SLOTS * 32)
+                    << false
+                }
+                deks_valid[i] = u8(1)
+            }
+        }
+        $new_salt := [16]u8{}
+        vol_fill_nonce(($&new_salt[0]) as *raw u8, 16)
+        $new_kek := [32]u8{}
+        xcr_derive_kek(new_key32, ($&new_salt[0]) as *raw u8, ($&new_kek[0]) as *raw u8)
+        $aad := [24]u8{}
+        mem.memcpy(($&aad[0]) as *raw u8, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, uuid))) as *raw u8, 16)
+        for i in 0:XUFS_MAX_KEYBAG_SLOTS {
+            if deks_valid[i] != u8(0) {
+                sl := ((kb as usize) + usize(offsetof(XuFsKeybagV5, slots)) + usize(i * sizeof(XuFsKeybagSlot))) as *raw XuFsKeybagSlot
+                (*sl).key_epoch = new_epoch
+                vol_fill_nonce(((sl as usize) + usize(offsetof(XuFsKeybagSlot, nonce))) as *raw u8, 16)
+                mem.memcpy(((sl as usize) + usize(offsetof(XuFsKeybagSlot, wrapped_dek))) as *raw u8, ((dbp as usize) + usize(i * 32)) as *raw u8, 32)
+                xcr_wr32(($&aad[0]) as *raw u8, 16, u32(i))
+                xcr_wr32(($&aad[0]) as *raw u8, 20, new_epoch)
+                xcr_aead_seal(($&new_kek[0]) as *raw u8, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, nonce))) as *raw u8, ($&aad[0]) as *raw u8, 24, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, wrapped_dek))) as *raw u8, 32, ((sl as usize) + usize(offsetof(XuFsKeybagSlot, tag))) as *raw u8)
+            }
+        }
+        mem.memset(($&deks_buf[0]) as *raw u8, u8(0), XUFS_MAX_KEYBAG_SLOTS * 32)
+        mem.memset(($&new_kek[0]) as *raw u8, u8(0), 32)
+        mem.memcpy(((kb as usize) + usize(offsetof(XuFsKeybagV5, salt))) as *raw u8, ($&new_salt[0]) as *raw u8, 16)
+        (*kb).master_epoch = new_epoch
+        mem.memcpy(((v as usize) + usize(offsetof(XuFsVolume, master_key))) as *raw u8, new_key32, 32)
+        (*v).keybag_epoch = new_epoch
+        (*v).keybag_dirty = u8(1)
+        << true
+    }
+}
+
+pub fn keybag_destroy_slot(v *raw XuFsVolume, slot_id u32) bool {
+    if slot_id >= u32(XUFS_MAX_KEYBAG_SLOTS) { << false }
+    unsafe {
+        kb := vol_kva((*v).keybag_pa) as *raw XuFsKeybagV5
+        mem.memset((((kb as usize) + usize(offsetof(XuFsKeybagV5, slots)) + usize(int(slot_id) * sizeof(XuFsKeybagSlot))) as *raw XuFsKeybagSlot) as *raw u8, u8(0), sizeof(XuFsKeybagSlot))
+        (*v).keybag_dirty = u8(1)
+        << true
+    }
+}

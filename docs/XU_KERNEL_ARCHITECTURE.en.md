@@ -752,3 +752,19 @@ P11.2 upgrades `displayd` from a single-process prototype smoke test into a live
    - Adds Bochs VBE VRAM check + refcount-safe `old_back` release and live `cursorq` wiring in `drivers/display/fb.xu`, conditional `scale=2` + `cursorq` reclaim on `ARM64`, and `VIRTIO_GPU_CMD_GET_DISPLAY_INFO` on `RISC-V 64`.
 4. **Verification Hardening**:
    - Extends `scaletest` and `scripts/verify_scale.py` with `xuring_high_ok=1`, `write_ex_ok=1`, `trunc64_ok=1`, and 4K `(3200, 1800)` Z-buffer occlusion checks; adds Phase 6 (`6 GiB` sparse GPT `cluster_shift=3` install, host `"XFSX0040"` verification, and dual UEFI cold-boot persistence check) to `scripts/verify_installer.py`.
+
+## 48. Wave 22 (`v0.83.0`): Clean-Slate **XuFS v5 (`XUFS0050`)** CoW B+Tree Filesystem
+
+1. **Modular Kernel Engine (9 `@xuos/fs` modules, zero v4 compatibility cruft)**:
+   - `fs/xufs_format.xu`: 4 KiB block layout, `XuFsSuperV5` (dual primary SBs at Blocks 1/2 + backup SB at `total_blocks - 1` when `>= 4096`), `XuFsBlockPtr`, `XuFsKey`, `"XBTN"` B+Tree headers, `XuFsInodeV5`, `XuFsExtentV5`, `XuFsKeybagV5` (`"XKEY0050"`), `XuFsZilRecord` (`"XZIL0050"`), and CRC-32C/FNV-1a;
+   - `fs/xufs_vol.xu`: 8-volume instance table, `XuFsRwLock`, pre-allocated 150-frame PMM pools, HHDM-safe `vol_kva()`, and `BlkDevOps.flush_dev` hardware flush barrier contract;
+   - `fs/xufs_alloc.xu`: 128 MiB Allocation Groups (`32,768` × 4 KiB blocks), 128-way Merkle AG-Dir, Virgin-AG lazy bitmap hydration (O(1) instant format up to 256 TiB), and deferred-free ring;
+   - `fs/xufs_btree.xu`: Unified CoW B+Tree (`ROOT`/`FS`/`REFCOUNT`/`CSUM`, max height 6, bottom-up Merkle CRC-32C flush, `bt_ncache_invalidate_blk` block-reuse guard, heterogeneous `bt_seek_ge`/`bt_seek_le` copy semantics), and Rodeh (2008) lazy refcount pushdown for O(1) writable snapshots and `fs_clone_cow`;
+   - `fs/xufs_cache.xu`: `CSUM_TAG_TREE` CRC-32C (256×u32) / AEAD tag (64×16B), 4-way Tier-1 + `ZONE_HIGH` Tier-2 page cache, `XZIL0050` intent ring, and atomic 7-step CoW TXG commit with dual hardware flush barriers;
+   - `fs/xufs_crypt.xu`: RFC 8439 `ChaCha20-Poly1305` AEAD (`(lblk, write_txg)` injective nonces), RFC 5869 `HKDF-SHA256`, `HMAC-SHA256-SIV` encrypted dirents, and `XKEY0050` 32-slot keybag (zero default key, master-key rotation without data rewrite, crypto-shredding);
+   - `fs/xufs_fsck.xu`: `fs_fsck(repair)` verifying dual SBs, full Merkle tree CRCs & key ordering, AG-Dir bitmap CRCs, and orphan inode reclamation (`fs_free_all_inode_items`);
+   - `fs/xufs.xu` & `fs/xufs_selftest.xu` (`$!cfg(release)`): iterative `fs_resolve_path` (no symlink-cycle stack overflow), `fs_ensure_parent_dirs_locked`, ExecGuard quarantine hooks, POSIX metadata (UTF-8 255B components, 4095B paths, symlink/hardlink/xattr/fallocate/flock), 4-page streaming `XuFsTargetWriter`, and 8 adversarial self-tests including 1..20-step power-loss injection (`fs_crash_powerloss_self_test`).
+2. **Tooling, Bootloaders & Shell Integration**:
+   - `scripts/mkdisk.py` and `scripts/package_images.py` build/inject `XUFS0050`; `arch/common/xufs_ro.h` rewritten as an iterative zero-64-bit-div/mod B+Tree reader (`BIOS_ST2.BIN` `10,498 B <= 24,576 B`);
+   - `shell/shell.xu`, `arch/arm64/shell/shell_arm64.xu`, and `arch/riscv64/shell/shell_rv64.xu` expose `fsck.xufs` and `snap.xufs`;
+   - Full verification green: `make WITH_HORIZON=0 verify` (122/122), `verify-release`, `verify-initrd`, `verify-arm64`, `verify-arm64-release`, `verify-arm64-mobile`, `verify-riscv64`, `verify-riscv64-release`, `verify-scale` (8 TiB / `65,536` AGs across all 3 archs), `verify-installer` (Phases 1..6 on x86_64 & ARM64 incl. 6 GiB UEFI cold-boot), `verify-embedded`, and default `make check-all`.

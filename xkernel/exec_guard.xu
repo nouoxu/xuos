@@ -14,7 +14,7 @@ $freestanding
 //     `XU_SYS_EXEC_GUARD_CTL` with `EXEC_GUARD_OPT_USER_CONFIRMED` and
 //     anti-self-approval checks.
 //
-// On XuFS v3, quarantine is also persisted on disk via `XUFS_FLAG_QUARANTINE`
+// On XuFS v5, quarantine is also persisted on disk via `XUFS_FLAG_QUARANTINE`
 // so it survives reboots and metadata renames and resists in-memory eviction.
 // On non-XuFS mounts, table overflow latches `g_eg_non_xufs_overflow` to fail closed.
 

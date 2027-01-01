@@ -1748,8 +1748,8 @@ fn (d $&AqDesktop) run_term_single_cmd(raw_stage string, out $&[]string) {
         d.refresh_telemetry()
         if c0 == "mount" {
             if aq_is_arm64() {
-                out.push("/dev/vda on / (xufs3, local, multi-extent, dual-sb, pcache, crc32c)")
-                out.push("xufs3-rw on /tmp (persistent-dir, least-privilege)  |  virtiofs on /mnt/virtiofs (dax)")
+                out.push("/dev/vda on / (xufs5, local, multi-extent, dual-sb, pcache, crc32c)")
+                out.push("xufs5-rw on /tmp (persistent-dir, least-privilege)  |  virtiofs on /mnt/virtiofs (dax)")
                 if d.vol_fat32_secs > 0 {
                     out.push("/dev/vdb1 on /Volumes/NVMe (fat32, rw, vfat-lfn, gpt, virtio-mmio-blk)")
                 }
@@ -1758,7 +1758,7 @@ fn (d $&AqDesktop) run_term_single_cmd(raw_stage string, out $&[]string) {
                 }
                 out.push("procfs on /proc (telemetry, ro)  |  devfs on /dev (xucore, ro)")
             } else {
-                out.push("/dev/vda1 on / (xufs3, local, multi-extent, dual-sb, pcache, crc32c)")
+                out.push("/dev/vda1 on / (xufs5, local, multi-extent, dual-sb, pcache, crc32c)")
                 out.push("/dev/nvme0n1p1 on /Volumes/NVMe (fat32, rw, vfat-lfn, gpt, pcie-nvme)")
                 out.push("/dev/sda1 on /Volumes/SATA (ext2, rw, ahci-dma)")
                 out.push("hostshare on /Volumes/HostShare (9p2000.L, fid-cache)  |  virtiofs on /mnt/virtiofs (dax)")
@@ -1858,7 +1858,7 @@ fn (d $&AqDesktop) run_term_single_cmd(raw_stage string, out $&[]string) {
             } else {
                 out.push("virtio-9p        " + aq_pad_left(aq_sel_s(use_k, "536870", "512.0G"), 6) + " " + aq_pad_left(aq_sel_s(use_k, "67108", "64.0G"), 6) + " " + aq_pad_left(aq_sel_s(use_k, "469762", "448.0G"), 6) + "   13%      n/a    n/a  /Volumes/HostShare")
             }
-            out.push("XUFS v3: free_sectors=" + str(fsec) + "/" + str(dsec) + " | inodes=" + str(uino) + "/" + str(maxi) + " (" + str(fino) + " free) | pcache=" + str(d.fs_cache_hits) + " | bcache=" + str(d.blkfs_cache_hits) + " (dirty=" + str(d.blkfs_cache_dirty) + ", flushes=" + str(d.blkfs_cache_flushes) + ", bg=" + str(d.blkfs_cache_bg) + ")")
+            out.push("XUFS v5: free_sectors=" + str(fsec) + "/" + str(dsec) + " | inodes=" + str(uino) + "/" + str(maxi) + " (" + str(fino) + " free) | pcache=" + str(d.fs_cache_hits) + " | bcache=" + str(d.blkfs_cache_hits) + " (dirty=" + str(d.blkfs_cache_dirty) + ", flushes=" + str(d.blkfs_cache_flushes) + ", bg=" + str(d.blkfs_cache_bg) + ")")
         }
     } else if c0 == "sync" {
         write_cmd("sync")
@@ -2344,7 +2344,7 @@ pub fn (d &AqDesktop) spotlight_hits() []AqSpotHit {
             } else if bp == "/apps/XuHallmark.xapp" {
                 all.push(AqSpotHit{title: nm + aq_tr3(&d.locale_code, " — About XUOS & Settings", " — 关于本机与系统设置", " — システム情報と設定"), subtitle: aq_tr3(&d.locale_code, "/apps/XuHallmark.xapp · System Identity & Locale", "/apps/XuHallmark.xapp · 系统规格、外观与三语切换", "/apps/XuHallmark.xapp · システム仕様・外観・言語設定") + cap_sfx, cmd: "app_about", badge_rgb: XU_AMBER})
             } else if bp == "/apps/XuInstaller.xapp" {
-                all.push(AqSpotHit{title: nm + aq_tr3(&d.locale_code, " — System Installer", " — 系统安装向导", " — システムインストーラー"), subtitle: aq_tr3(&d.locale_code, "/apps/XuInstaller.xapp · GPT, FAT32 & XuFS v4 Installer", "/apps/XuInstaller.xapp · GPT 分区、FAT32 与 XuFS v4 安装向导", "/apps/XuInstaller.xapp · GPT・FAT32・XuFS v4 導入") + cap_sfx, cmd: "app_installer", badge_rgb: XU_BRAND_500})
+                all.push(AqSpotHit{title: nm + aq_tr3(&d.locale_code, " — System Installer", " — 系统安装向导", " — システムインストーラー"), subtitle: aq_tr3(&d.locale_code, "/apps/XuInstaller.xapp · GPT, FAT32 & XuFS v5 Installer", "/apps/XuInstaller.xapp · GPT 分区、FAT32 与 XuFS v5 安装向导", "/apps/XuInstaller.xapp · GPT・FAT32・XuFS v5 導入") + cap_sfx, cmd: "app_installer", badge_rgb: XU_BRAND_500})
             } else {
                 badge := aq_sel_i(cols[4] == "gui", XU_SKY, XU_SUCCESS)
                 all.push(AqSpotHit{title: nm + " (" + bp + ")", subtitle: aq_tr3(&d.locale_code, "Native XUCORE .xapp · " + cols[1], "原生 XUCORE .xapp · " + cols[1], "ネイティブ XUCORE .xapp · " + cols[1]) + cap_sfx, cmd: "xapp:" + bp, badge_rgb: badge})

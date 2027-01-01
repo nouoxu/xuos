@@ -46,6 +46,12 @@ pub struct BlkDevOps {
     pub total_sectors u64
     pub read_sectors fn(u32, u64, int, *raw u8) int
     pub write_sectors fn(u32, u64, int, *raw u8) int
+    pub flush_dev fn(u32) int
+}
+
+pub fn blkfs_nop_flush(dev_id u32) int {
+    _ := dev_id
+    << 1
 }
 
 @repr("C")
@@ -682,6 +688,25 @@ fn blkfs_cache_sync_slot_locked(slot int) bool {
         }
         $ok := true
         _ := blkfs_bcache_flush_tag_sorted_locked(($&d_idx[0]) as *raw u8, dn, false, ($&ok) as *raw bool)
+        if ok && g_blkfs_dev_valid[s] != u8(0) {
+            $rc := 1
+            if s == 0 {
+                ff := g_blkfs_dev0.flush_dev
+                rc = ff(g_blkfs_dev0.dev_id)
+            } else if s == 1 {
+                ff := g_blkfs_dev1.flush_dev
+                rc = ff(g_blkfs_dev1.dev_id)
+            } else if s == 2 {
+                ff := g_blkfs_dev2.flush_dev
+                rc = ff(g_blkfs_dev2.dev_id)
+            } else {
+                ff := g_blkfs_dev3.flush_dev
+                rc = ff(g_blkfs_dev3.dev_id)
+            }
+            if rc == 0 {
+                ok = false
+            }
+        }
         << ok
     }
 }

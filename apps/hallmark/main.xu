@@ -249,7 +249,7 @@ fn render_hallmark(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl
             "Toolchain & ABI  : Xu v0.18.4 · XUCORE .xex / .xapp (Zero-Copy FB)",
             "Installed Apps   : " + str(st.apps.len) + " least-privilege .xapp bundles",
             "Physical Memory  : " + str(free_fr * 4 / 1024) + " MiB free / " + str(tot_fr * 4 / 1024) + " MiB total",
-            "XUFS v3 Storage  : " + str(files) + "/" + str(max_ino) + " inodes · " + free_mib_s + " MiB free · pcache=" + str(chits),
+            "XUFS v5 Storage  : " + str(files) + "/" + str(max_ino) + " inodes · " + free_mib_s + " MiB free · pcache=" + str(chits),
             "Active Tasks     : " + str(tasks) + "   ·   Kernel Uptime: " + str(ticks / 1000) + " s",
             "Brand Manual     : XU VI_MANUAL v2.6.0 · APP_NAMING v2.0",
             "Active Locale    : " + st.loc

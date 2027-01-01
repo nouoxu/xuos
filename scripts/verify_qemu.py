@@ -225,6 +225,12 @@ def main() -> int:
     xubrowser_xex = os.path.join(build_dir, "xubrowser.xex")
     env_wh = os.environ.get("WITH_HORIZON")
     with_horizon = (env_wh == "1") if (env_wh is not None and env_wh != "") else os.path.isfile(xubrowser_xex)
+    xuforge_xex = os.path.join(build_dir, "xuforge.xex")
+    env_wf = os.environ.get("WITH_FORGE")
+    with_forge = (env_wf == "1") if (env_wf is not None and env_wf != "") else os.path.isfile(xuforge_xex)
+    xuprompt_xex = os.path.join(build_dir, "xuprompt.xex")
+    env_wp = os.environ.get("WITH_PROMPT")
+    with_prompt = (env_wp == "1") if (env_wp is not None and env_wp != "") else os.path.isfile(xuprompt_xex)
     kernel = os.path.join(build_dir, "os.elf")
     hello_elf = os.path.join(build_dir, "hello.elf")
     fault_elf = os.path.join(build_dir, "fault.elf")
@@ -264,8 +270,10 @@ def main() -> int:
     horizon_root = os.environ.get("HORIZON_ROOT", os.path.join(os.path.dirname(root_dir), "horizon"))
     xubrowser_manifest = os.path.join(horizon_root, "manifest.xun")
     xuscope_manifest = os.path.join(root_dir, "apps", "scope", "manifest.xun")
-    xuforge_manifest = os.path.join(root_dir, "apps", "forge", "manifest.xun")
-    xuprompt_manifest = os.path.join(root_dir, "apps", "prompt", "manifest.xun")
+    forge_root = os.environ.get("FORGE_ROOT", os.path.join(os.path.dirname(root_dir), "forge"))
+    xuforge_manifest = os.path.join(forge_root, "manifest.xun")
+    prompt_root = os.environ.get("PROMPT_ROOT", os.path.join(os.path.dirname(root_dir), "prompt"))
+    xuprompt_manifest = os.path.join(prompt_root, "manifest.xun")
     xufolio_manifest = os.path.join(root_dir, "apps", "folio", "manifest.xun")
     xuatelier_manifest = os.path.join(root_dir, "apps", "atelier", "manifest.xun")
     xuhallmark_manifest = os.path.join(root_dir, "apps", "hallmark", "manifest.xun")
@@ -314,8 +322,6 @@ def main() -> int:
         xucore_native_xex,
         xuos_hosted_xex,
         xuscope_xex,
-        xuforge_xex,
-        xuprompt_xex,
         xufolio_xex,
         xuatelier_xex,
         xuhallmark_xex,
@@ -337,8 +343,6 @@ def main() -> int:
         xunative_manifest,
         xuhosted_manifest,
         xuscope_manifest,
-        xuforge_manifest,
-        xuprompt_manifest,
         xufolio_manifest,
         xuatelier_manifest,
         xuhallmark_manifest,
@@ -373,6 +377,10 @@ def main() -> int:
     ]
     if with_horizon:
         req_paths.extend([xubrowser_xex, xubrowser_manifest])
+    if with_forge:
+        req_paths.extend([xuforge_xex, xuforge_manifest])
+    if with_prompt:
+        req_paths.extend([xuprompt_xex, xuprompt_manifest])
     for p in req_paths:
         if not os.path.exists(p):
             print(f"Required build artifact not found: {p}", file=sys.stderr)
@@ -402,10 +410,6 @@ def main() -> int:
             f"/apps/XuHosted.xapp/bin/main-x64.xex={xuos_hosted_xex}",
             f"/apps/XuScope.xapp/manifest.xun={xuscope_manifest}",
             f"/apps/XuScope.xapp/bin/main-x64.xex={xuscope_xex}",
-            f"/apps/XuForge.xapp/manifest.xun={xuforge_manifest}",
-            f"/apps/XuForge.xapp/bin/main-x64.xex={xuforge_xex}",
-            f"/apps/XuPrompt.xapp/manifest.xun={xuprompt_manifest}",
-            f"/apps/XuPrompt.xapp/bin/main-x64.xex={xuprompt_xex}",
             f"/apps/XuFolio.xapp/manifest.xun={xufolio_manifest}",
             f"/apps/XuFolio.xapp/bin/main-x64.xex={xufolio_xex}",
             f"/apps/XuAtelier.xapp/manifest.xun={xuatelier_manifest}",
@@ -461,6 +465,20 @@ def main() -> int:
                 [
                     f"/apps/XuBrowser.xapp/manifest.xun={xubrowser_manifest}",
                     f"/apps/XuBrowser.xapp/bin/main-x64.xex={xubrowser_xex}",
+                ]
+            )
+        if with_forge:
+            disk_args.extend(
+                [
+                    f"/apps/XuForge.xapp/manifest.xun={xuforge_manifest}",
+                    f"/apps/XuForge.xapp/bin/main-x64.xex={xuforge_xex}",
+                ]
+            )
+        if with_prompt:
+            disk_args.extend(
+                [
+                    f"/apps/XuPrompt.xapp/manifest.xun={xuprompt_manifest}",
+                    f"/apps/XuPrompt.xapp/bin/main-x64.xex={xuprompt_xex}",
                 ]
             )
         subprocess.check_call(disk_args)
@@ -781,7 +799,15 @@ def main() -> int:
                 raise AssertionError(f"[uitest] Expected [UI-DESKTOP] ABIs ['xuos', 'linux', 'macos'], got {ui_abis}:\n{out_ui}")
             if not re.search(r"\[UI-DESKTOP\] ABI=xuos xdf_bytes=\d+ h1=\d+ h2=\d+ zcfb=1 ninp=1 nspawn=1 nloc=1 npwr=1 nxlist=1 nnet=1 ntel=1 OK", out_ui):
                 raise AssertionError(f"[uitest] Missing xuos desktop capability vector:\n{out_ui}")
-            ui_tags = ["XUSCOPE", "XUFORGE", "XUPROMPT", "XUFOLIO", "XUATELIER", "XUHALLMARK", "XUINSTALLER"]
+            ui_tags = ["XUSCOPE", "XUFOLIO", "XUATELIER", "XUHALLMARK", "XUINSTALLER"]
+            if with_prompt:
+                ui_tags.insert(0, "XUPROMPT")
+            else:
+                must_parse_kv(out_ui, "XUPROMPT", "uitest:XUPROMPT", eq={"external": "absent"})
+            if with_forge:
+                ui_tags.insert(0, "XUFORGE")
+            else:
+                must_parse_kv(out_ui, "XUFORGE", "uitest:XUFORGE", eq={"external": "absent"})
             if with_horizon:
                 ui_tags.insert(0, "XUBROWSER")
             else:
@@ -1525,7 +1551,7 @@ def main() -> int:
                 out_p13,
                 "P13-SCALE",
                 "p13test",
-                eq={"cow_split": "OK", "xufs_wal": "OK", "xufs_ind_ext": "OK", "xufs_cow_clone": "OK", "xufs_fscrypt": "OK", "xufs_dir_v4": "OK"},
+                eq={"cow_split": "OK", "xufs_wal": "OK", "xufs_ind_ext": "OK", "xufs_cow_clone": "OK", "xufs_fscrypt": "OK", "xufs_dir_v4": "OK", "xufs_v5": "OK", "xufs_aead": "OK", "xufs_snap": "OK", "xufs_crash": "OK", "xufs_fsck": "OK"},
                 eq_ints={
                     "hts": 40,
                     "slots": 48,

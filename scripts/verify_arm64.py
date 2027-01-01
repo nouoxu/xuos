@@ -55,18 +55,22 @@ XEX_FILES = [
 ]
 
 
-def detect_with_horizon(xex_path: Path) -> bool:
-    env_val = os.environ.get("WITH_HORIZON")
+def detect_external_xex(env_name: str, xex_path: Path) -> bool:
+    env_val = os.environ.get(env_name)
     if env_val is not None and env_val != "":
         return env_val == "1"
     return xex_path.is_file()
 
 
 def active_xex_files() -> list[Path]:
-    with_horizon = detect_with_horizon(BUILD_ARM64 / "xubrowser_arm64.xex")
-    if with_horizon:
-        return list(XEX_FILES)
-    return [p for p in XEX_FILES if p.name != "xubrowser_arm64.xex"]
+    skip_names = set()
+    if not detect_external_xex("WITH_HORIZON", BUILD_ARM64 / "xubrowser_arm64.xex"):
+        skip_names.add("xubrowser_arm64.xex")
+    if not detect_external_xex("WITH_FORGE", BUILD_ARM64 / "xuforge_arm64.xex"):
+        skip_names.add("xuforge_arm64.xex")
+    if not detect_external_xex("WITH_PROMPT", BUILD_ARM64 / "xuprompt_arm64.xex"):
+        skip_names.add("xuprompt_arm64.xex")
+    return [p for p in XEX_FILES if p.name not in skip_names]
 
 
 class PipeEchoWorker:
@@ -640,8 +644,10 @@ def verify_qemu_arm64() -> tuple[bool, str]:
         must_match_regex(out, r"XUOS-ARM64\s+VIRTIO-NET:\s+PASS", "arm64_net")
         must_match_regex(out, r"XUOS-ARM64\s+XUNATIVE\.XAPP:\s+PASS", "arm64_xunative")
         must_match_regex(out, r"XUOS-ARM64\s+XUHOSTED\.XAPP:\s+PASS", "arm64_xuhosted")
-        with_horizon = detect_with_horizon(BUILD_ARM64 / "xubrowser_arm64.xex")
-        want_gui = 11 if with_horizon else 10
+        with_horizon = detect_external_xex("WITH_HORIZON", BUILD_ARM64 / "xubrowser_arm64.xex")
+        with_forge = detect_external_xex("WITH_FORGE", BUILD_ARM64 / "xuforge_arm64.xex")
+        with_prompt = detect_external_xex("WITH_PROMPT", BUILD_ARM64 / "xuprompt_arm64.xex")
+        want_gui = 8 + int(with_horizon) + int(with_forge) + int(with_prompt)
         if not with_horizon:
             must_parse_kv(out, "XUBROWSER", "arm64_xubrowser_skip", eq={"external": "absent"})
         else:
@@ -651,6 +657,28 @@ def verify_qemu_arm64() -> tuple[bool, str]:
                 "arm64_xubrowser",
                 eq={"ABI": "xuos"},
                 eq_ints={"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "ntel": 1, "nipc": 1, "nvfs": 1},
+                min_ints={"h1": 1},
+            )
+        if not with_forge:
+            must_parse_kv(out, "XUFORGE", "arm64_xuforge_skip", eq={"external": "absent"})
+        else:
+            must_parse_kv(
+                out,
+                "XUFORGE",
+                "arm64_xuforge",
+                eq={"ABI": "xuos"},
+                eq_ints={"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "ntel": 1, "nipc": 1},
+                min_ints={"h1": 1},
+            )
+        if not with_prompt:
+            must_parse_kv(out, "XUPROMPT", "arm64_xuprompt_skip", eq={"external": "absent"})
+        else:
+            must_parse_kv(
+                out,
+                "XUPROMPT",
+                "arm64_xuprompt",
+                eq={"ABI": "xuos"},
+                eq_ints={"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "ntel": 1, "nipc": 1},
                 min_ints={"h1": 1},
             )
         must_parse_kv(out, "DESKTOP-COMP", "arm64_desktop_comp", eq={"work_area": "1280x708", "insets": "28/64", "snap_crc": "OK", "tamper_reject": "OK"})
@@ -1010,7 +1038,7 @@ def verify_qemu_arm64() -> tuple[bool, str]:
             out,
             "A64-P13-SCALE",
             "arm64_p13_scale",
-            eq={"cow_split": "OK", "xufs_wal": "OK", "xufs_ind_ext": "OK", "xufs_cow_clone": "OK", "xufs_fscrypt": "OK", "xufs_dir_v4": "OK"},
+            eq={"cow_split": "OK", "xufs_wal": "OK", "xufs_ind_ext": "OK", "xufs_cow_clone": "OK", "xufs_fscrypt": "OK", "xufs_dir_v4": "OK", "xufs_v5": "OK", "xufs_aead": "OK", "xufs_snap": "OK", "xufs_crash": "OK", "xufs_fsck": "OK"},
             eq_ints={
                 "hts": 40,
                 "slots": 48,

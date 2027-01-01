@@ -617,14 +617,15 @@ fn a64_sh_print_help(kw *raw u8, kw_len int) {
     cnt += a64_sh_help_entry("uname", "Print AArch64 kernel & SMP info", kw, kw_len)
     cnt += a64_sh_help_entry("free", "Show physical frame allocator status", kw, kw_len)
     cnt += a64_sh_help_entry("drvinfo", "Show registered ARM64 VirtIO/MMIO drivers", kw, kw_len)
-    cnt += a64_sh_help_entry("ls / df [-h]", "List files or show live XuFS v4 / FAT32 / ext2 usage", kw, kw_len)
+    cnt += a64_sh_help_entry("ls / df [-h]", "List files or show live XuFS v5 / FAT32 / ext2 usage", kw, kw_len)
     cnt += a64_sh_help_entry("cat <path>", "Print file contents from XuFS or /Volumes/*", kw, kw_len)
     cnt += a64_sh_help_entry("write <path> <text>", "Write file under /tmp/*, /Volumes/NVMe/*, or /Volumes/SATA/*", kw, kw_len)
     cnt += a64_sh_help_entry("mv <src> <dst>", "Zero-copy atomic rename under /tmp/* or /Volumes/{NVMe,SATA}/*", kw, kw_len)
     cnt += a64_sh_help_entry("mkdir / rm <path>", "Create dir or unlink under /tmp/* or /Volumes/{NVMe,SATA}/*", kw, kw_len)
     cnt += a64_sh_help_entry("sync", "Flush 64 KiB write-back block cache dirty sectors to disk", kw, kw_len)
     cnt += a64_sh_help_entry("lsblk / diskpart", "List physical disks or manage GPT partition tables", kw, kw_len)
-    cnt += a64_sh_help_entry("mkfs.xufs / .fat32", "Format a GPT partition as scalable XuFS v4 or FAT32 ESP", kw, kw_len)
+    cnt += a64_sh_help_entry("mkfs.xufs / .fat32", "Format a GPT partition as scalable XuFS v5 or FAT32 ESP", kw, kw_len)
+    cnt += a64_sh_help_entry("fsck.xufs / snap.xufs", "Verify XuFS v5 Merkle trees or manage O(1) snapshots", kw, kw_len)
     cnt += a64_sh_help_entry("xuinstall", "Partition, format ESP+XuFS, and install XUOS to disk", kw, kw_len)
     cnt += a64_sh_help_entry("run </apps/X.xapp>", "Execute an ARM64 .xapp bundle in EL0", kw, kw_len)
     cnt += a64_sh_help_entry("appguard", "Dropped-app launch guard (status|list|allow|deny|revoke)", kw, kw_len)
@@ -781,7 +782,7 @@ pub fn arm64_interactive_shell() {
                     a64hal.serial_puts("]\n")
                 }
             } else if sh_cmd_is(lp, n, "uname") {
-                a64hal.serial_puts("XUOS v0.82.4 aarch64 EL1/EL0 (XuCore Microkernel, profile=")
+                a64hal.serial_puts("XUOS v0.83.0 aarch64 EL1/EL0 (XuCore Microkernel, profile=")
                 a64hal.serial_puts(kconfig.OS_PROFILE_NAME)
                 a64hal.serial_puts(", SMP=2, MMU=48-bit 4K, Timer=")
                 a64hal.a64_put_u64(a64hal.arm64_cntfrq_khz())
@@ -850,8 +851,8 @@ pub fn arm64_interactive_shell() {
                 }
             } else if arm64_shell_try_diag_cmd(lp, n) {
             } else if sh_cmd_is(lp, n, "mount") {
-                a64hal.serial_puts("/dev/vda on / (xufs3, local, multi-extent, dual-sb, pcache)\n")
-                a64hal.serial_puts("xufs3-rw on /tmp (persistent-dir, least-privilege)\n")
+                a64hal.serial_puts("/dev/vda on / (xufs5, local, multi-extent, dual-sb, pcache)\n")
+                a64hal.serial_puts("xufs5-rw on /tmp (persistent-dir, least-privilege)\n")
                 if xkernel.vfs_is_fat32_mounted() {
                     a64hal.serial_puts("/dev/vdb1 on /Volumes/NVMe (fat32, rw, gpt, virtio-mmio-blk)\n")
                 }
@@ -865,7 +866,7 @@ pub fn arm64_interactive_shell() {
                 tsec := int(fs.fs_total_sectors())
                 usec := tsec - fsec
                 files := fs.fs_file_count()
-                a64hal.serial_puts("XUFS v3 (/dev/vda on /): total=")
+                a64hal.serial_puts("XuFS v5 (/dev/vda on /): total=")
                 a64hal.serial_put_dec(tsec / 2048)
                 a64hal.serial_puts(" MiB  used=")
                 a64hal.serial_put_dec((usec + 1024) / 2048)
@@ -985,6 +986,55 @@ pub fn arm64_interactive_shell() {
                             a64hal.serial_puts("Usage: diskpart <disk> <show|auto|custom>\n")
                         }
                     }
+                }
+            } else if sh_cmd_is(lp, n, "fsck.xufs") {
+                ok := fs.fs_fsck(true)
+                a64hal.serial_puts("[FSCK.XUFS] verify=")
+                if ok { a64hal.serial_puts("OK\n") } else { a64hal.serial_puts("FAIL\n") }
+            } else if sh_cmd_arg(lp, n, "snap.xufs", ($&arg_off) as *raw int) {
+                $pos := arg_off
+                $t0 := 0 as *raw u8
+                $l0 := 0
+                $t1 := 0 as *raw u8
+                $l1 := 0
+                if !a64_sh_tok(lp, n, ($&pos) as *raw int, ($&t0) as *raw *raw u8, ($&l0) as *raw int) {
+                    a64hal.serial_puts("Usage: snap.xufs <list|create|rollback|delete> [name]\n")
+                } else if sh_cmd_is(t0, l0, "list") {
+                    cnt := fs.fs_snapshot_count()
+                    a64hal.serial_puts("[SNAP.XUFS] count=")
+                    a64hal.serial_put_dec(cnt)
+                    a64hal.serial_puts("\n")
+                    $nb := [68]u8{}
+                    for si in 0:cnt {
+                        $sid := u64(0)
+                        $stxg := u64(0)
+                        nl := fs.fs_snapshot_info(si, ($&sid) as *raw u64, ($&stxg) as *raw u64, ($&nb[0]) as *raw u8, 64)
+                        if nl > 0 {
+                            a64hal.serial_puts("  id=")
+                            a64hal.serial_put_dec(int(sid))
+                            a64hal.serial_puts(" txg=")
+                            a64hal.serial_put_dec(int(stxg))
+                            a64hal.serial_puts(" name=")
+                            a64hal.serial_put_buf(($&nb[0]) as *raw u8, nl)
+                            a64hal.serial_puts("\n")
+                        }
+                    }
+                } else if !a64_sh_tok(lp, n, ($&pos) as *raw int, ($&t1) as *raw *raw u8, ($&l1) as *raw int) {
+                    a64hal.serial_puts("Usage: snap.xufs <list|create|rollback|delete> <name>\n")
+                } else if sh_cmd_is(t0, l0, "create") {
+                    ok := fs.fs_snapshot_create(t1, l1)
+                    a64hal.serial_puts("[SNAP.XUFS] create=")
+                    if ok { a64hal.serial_puts("OK\n") } else { a64hal.serial_puts("FAIL\n") }
+                } else if sh_cmd_is(t0, l0, "rollback") {
+                    ok := fs.fs_snapshot_rollback(t1, l1)
+                    a64hal.serial_puts("[SNAP.XUFS] rollback=")
+                    if ok { a64hal.serial_puts("OK\n") } else { a64hal.serial_puts("FAIL\n") }
+                } else if sh_cmd_is(t0, l0, "delete") {
+                    ok := fs.fs_snapshot_delete(t1, l1)
+                    a64hal.serial_puts("[SNAP.XUFS] delete=")
+                    if ok { a64hal.serial_puts("OK\n") } else { a64hal.serial_puts("FAIL\n") }
+                } else {
+                    a64hal.serial_puts("Usage: snap.xufs <list|create|rollback|delete> [name]\n")
                 }
             } else if sh_cmd_arg(lp, n, "mkfs.xufs", ($&arg_off) as *raw int) ||
                       sh_cmd_arg(lp, n, "mkfs.fat32", ($&arg_off) as *raw int) {

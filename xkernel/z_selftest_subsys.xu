@@ -794,14 +794,16 @@ pub fn block_fs_selftest() bool {
         sector_bytes: u32(512),
         total_sectors: u64(64),
         read_sectors: selftest_ramdisk_read_f32,
-        write_sectors: selftest_ramdisk_write_f32
+        write_sectors: selftest_ramdisk_write_f32,
+        flush_dev: blkfs_nop_flush
     }
     ops_ext2 := BlkDevOps{
         dev_id: u32(1),
         sector_bytes: u32(512),
         total_sectors: u64(46),
         read_sectors: selftest_ramdisk_read_ext2,
-        write_sectors: selftest_ramdisk_write_ext2
+        write_sectors: selftest_ramdisk_write_ext2,
+        flush_dev: blkfs_nop_flush
     }
 
     saved_f32 := vfs_save_fat32_mount()
@@ -1174,7 +1176,8 @@ pub fn block_fs_selftest() bool {
             sector_bytes: u32(512),
             total_sectors: u64(5000),
             read_sectors: selftest_wb_evict_read,
-            write_sectors: selftest_wb_evict_write
+            write_sectors: selftest_wb_evict_write,
+            flush_dev: blkfs_nop_flush
         }
         unsafe {
             $ti := 0

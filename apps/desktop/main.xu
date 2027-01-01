@@ -1360,6 +1360,10 @@ fn desktop_run_smoke(
     $nnet := "0"
     $ntel := "0"
     if is_xuos {
+        xl := xapp_native_list()
+        has_br := strings.contains(&xl, "/apps/XuBrowser.xapp")
+        has_fg := strings.contains(&xl, "/apps/XuForge.xapp")
+        has_pm := strings.contains(&xl, "/apps/XuPrompt.xapp")
         child_bundle := "/apps/XuHosted.xapp"
         forge_bundle := "/apps/XuForge.xapp"
         forge_msg := "theme=light;path=/tmp/hello.xu"
@@ -1371,30 +1375,35 @@ fn desktop_run_smoke(
         atelier_msg := "theme=light;tab=1"
         hallmark_bundle := "/apps/XuHallmark.xapp"
         hallmark_msg := "theme=light;wp=2"
-        if xapp_native_spawn(&child_bundle) == 0 && xapp_native_spawn_msg(&forge_bundle, &forge_msg) == 0 {
+        $fg_ok := !has_fg
+        if has_fg && xapp_native_spawn_msg(&forge_bundle, &forge_msg) == 0 {
             fg_reply := xapp_native_last_reply()
-            if strings.contains(&fg_reply, "path=/tmp/hello.xu") && strings.contains(&fg_reply, "theme=dark") &&
-               xapp_native_spawn_msg(&prompt_bundle, &prompt_msg) == 0 {
-                pm_reply := xapp_native_last_reply()
-                if strings.contains(&pm_reply, "cwd=/etc") && strings.contains(&pm_reply, "theme=dark") &&
-                   xapp_native_spawn_msg(&folio_bundle, &folio_msg) == 0 {
-                    fl_reply := xapp_native_last_reply()
-                    if strings.contains(&fl_reply, "sect=2") && strings.contains(&fl_reply, "theme=dark") &&
-                       xapp_native_spawn_msg(&atelier_bundle, &atelier_msg) == 0 {
-                        at_reply := xapp_native_last_reply()
-                        if strings.contains(&at_reply, "tab=1") && strings.contains(&at_reply, "theme=dark") &&
-                           xapp_native_spawn_msg(&hallmark_bundle, &hallmark_msg) == 0 {
-                            hm_reply := xapp_native_last_reply()
-                            if strings.contains(&hm_reply, "wp=2") && strings.contains(&hm_reply, "theme=dark") && strings.contains(&hm_reply, "locale=en-US") {
-                                nspawn = "1"
-                            }
-                        }
+            if strings.contains(&fg_reply, "path=/tmp/hello.xu") && strings.contains(&fg_reply, "theme=dark") {
+                fg_ok = true
+            }
+        }
+        $pm_ok := !has_pm
+        if has_pm && xapp_native_spawn_msg(&prompt_bundle, &prompt_msg) == 0 {
+            pm_reply := xapp_native_last_reply()
+            if strings.contains(&pm_reply, "cwd=/etc") && strings.contains(&pm_reply, "theme=dark") {
+                pm_ok = true
+            }
+        }
+        if xapp_native_spawn(&child_bundle) == 0 && fg_ok && pm_ok &&
+           xapp_native_spawn_msg(&folio_bundle, &folio_msg) == 0 {
+            fl_reply := xapp_native_last_reply()
+            if strings.contains(&fl_reply, "sect=2") && strings.contains(&fl_reply, "theme=dark") &&
+               xapp_native_spawn_msg(&atelier_bundle, &atelier_msg) == 0 {
+                at_reply := xapp_native_last_reply()
+                if strings.contains(&at_reply, "tab=1") && strings.contains(&at_reply, "theme=dark") &&
+                   xapp_native_spawn_msg(&hallmark_bundle, &hallmark_msg) == 0 {
+                    hm_reply := xapp_native_last_reply()
+                    if strings.contains(&hm_reply, "wp=2") && strings.contains(&hm_reply, "theme=dark") && strings.contains(&hm_reply, "locale=en-US") {
+                        nspawn = "1"
                     }
                 }
             }
         }
-        xl := xapp_native_list()
-        has_br := strings.contains(&xl, "/apps/XuBrowser.xapp")
         loc0 := locale_native_get()
         zh := "zh-CN"
         ja := "ja-JP"
@@ -1412,11 +1421,13 @@ fn desktop_run_smoke(
                     sc_zh := aq_xapp_display_name("/apps/XuScope.xapp", true, "")
                     fg_zh := aq_xapp_display_name("/apps/XuForge.xapp", true, "")
                     pm_zh := aq_xapp_display_name("/apps/XuPrompt.xapp", true, "")
+                    fg_loc_ok := !has_fg || fg_zh == "天工"
+                    pm_loc_ok := !has_pm || pm_zh == "令台"
                     fl_zh := aq_xapp_display_name("/apps/XuFolio.xapp", true, "")
                     at_zh := aq_xapp_display_name("/apps/XuAtelier.xapp", true, "")
                     hm_zh := aq_xapp_display_name("/apps/XuHallmark.xapp", true, "")
                     ja_menu := xuui_menu_items(4, is_macos, true, 0, &ja)
-                    if loc3 == "en-US" && br_loc_ok && sc_zh == "观象" && fg_zh == "天工" && pm_zh == "令台" && fl_zh == "归藏" && at_zh == "营造" && hm_zh == "器铭" &&
+                    if loc3 == "en-US" && br_loc_ok && sc_zh == "观象" && fg_loc_ok && pm_loc_ok && fl_zh == "归藏" && at_zh == "营造" && hm_zh == "器铭" &&
                        i18n_tr(&zh, "xuui.mb.app") == "营造" &&
                        i18n_tr(&zh, "xuui.mb.theme") == "主题" &&
                        i18n_tr(&ja, "xuui.mb.theme") == "テーマ" &&
@@ -1438,19 +1449,19 @@ fn desktop_run_smoke(
             npwr = "1"
         }
         br_list_ok := !has_br || (strings.contains(&xl, "/apps/XuBrowser.xapp") && strings.contains(&xl, "观澜") && strings.contains(&xl, "Horizon"))
+        fg_list_ok := !has_fg || (strings.contains(&xl, "/apps/XuForge.xapp") && strings.contains(&xl, "天工"))
+        pm_list_ok := !has_pm || (strings.contains(&xl, "/apps/XuPrompt.xapp") && strings.contains(&xl, "令台"))
         if strings.contains(&xl, "/apps/XuDesktop.xapp") &&
            br_list_ok &&
            strings.contains(&xl, "/apps/XuScope.xapp") &&
-           strings.contains(&xl, "/apps/XuForge.xapp") &&
-           strings.contains(&xl, "/apps/XuPrompt.xapp") &&
+           fg_list_ok &&
+           pm_list_ok &&
            strings.contains(&xl, "/apps/XuFolio.xapp") &&
            strings.contains(&xl, "/apps/XuAtelier.xapp") &&
            strings.contains(&xl, "/apps/XuHallmark.xapp") &&
            strings.contains(&xl, "/apps/XuHosted.xapp") &&
            strings.contains(&xl, "/apps/XuNative.xapp") &&
            strings.contains(&xl, "观象") &&
-           strings.contains(&xl, "天工") &&
-           strings.contains(&xl, "令台") &&
            strings.contains(&xl, "归藏") &&
            strings.contains(&xl, "营造") &&
            strings.contains(&xl, "器铭") &&

@@ -1,0 +1,1315 @@
+@xuos/fs
+$freestanding
+
+#core/mem
+#xuos/hal/pmm
+
+// Unified Copy-on-Write B+Tree Engine ("XBTN", 4 KiB Merkle CRC-32C nodes, max height 6)
+// + Rodeh (2008) Top-Down Lazy Reference Counting ("REFCOUNT_TREE") for O(1) Snapshots & Clones.
+
+const BT_PAYLOAD_END = 4096
+const BT_DIRTY_WATERMARK = 44
+
+pub fn bt_node_ptr(v *raw XuFsVolume, slot int) *raw u8 {
+    unsafe { << vol_kva((*v).ncache_pa[slot]) }
+}
+
+pub fn bt_leaf_slot_ptr(node *raw u8, i int) *raw XuFsLeafSlot {
+    unsafe { << ((node as usize) + usize(XUFS_BTREE_HDR_BYTES + i * XUFS_LEAF_SLOT_BYTES)) as *raw XuFsLeafSlot }
+}
+
+pub fn bt_int_entry_ptr(node *raw u8, i int) *raw XuFsPtrEntry {
+    unsafe { << ((node as usize) + usize(XUFS_BTREE_HDR_BYTES + i * XUFS_PTR_ENTRY_BYTES)) as *raw XuFsPtrEntry }
+}
+
+pub fn bt_dirty_count(v *raw XuFsVolume) int {
+    $c := 0
+    unsafe {
+        for i in 0:XUFS_NCACHE_SLOTS {
+            if (*v).ncache_tags[i].valid != u8(0) && (*v).ncache_tags[i].dirty != u8(0) {
+                c += 1
+            }
+        }
+    }
+    << c
+}
+
+pub fn bt_needs_txg_flush(v *raw XuFsVolume) bool {
+    << bt_dirty_count(v) >= BT_DIRTY_WATERMARK
+}
+
+pub fn bt_ncache_invalidate_all(v *raw XuFsVolume) {
+    unsafe {
+        for i in 0:XUFS_NCACHE_SLOTS {
+            (*v).ncache_tags[i].valid = u8(0)
+            (*v).ncache_tags[i].dirty = u8(0)
+            (*v).ncache_tags[i].ref_cnt = u32(0)
+            (*v).ncache_tags[i].blk = u64(0)
+            (*v).ncache_tags[i].txg = u64(0)
+            (*v).ncache_tags[i].crc32c = u32(0)
+            (*v).ncache_tags[i].lru_tick = u64(0)
+        }
+    }
+}
+
+pub fn bt_ncache_invalidate_blk(v *raw XuFsVolume, blk u64) {
+    if blk == u64(0) { << }
+    unsafe {
+        for i in 0:XUFS_NCACHE_SLOTS {
+            if (*v).ncache_tags[i].valid != u8(0) && (*v).ncache_tags[i].blk == blk {
+                (*v).ncache_tags[i].valid = u8(0)
+                (*v).ncache_tags[i].dirty = u8(0)
+                (*v).ncache_tags[i].ref_cnt = u32(0)
+                (*v).ncache_tags[i].blk = u64(0)
+                (*v).ncache_tags[i].txg = u64(0)
+                (*v).ncache_tags[i].crc32c = u32(0)
+            }
+        }
+    }
+}
+
+fn bt_ncache_find_blk(v *raw XuFsVolume, blk u64) int {
+    if blk == u64(0) { << -1 }
+    unsafe {
+        for i in 0:XUFS_NCACHE_SLOTS {
+            if (*v).ncache_tags[i].valid != u8(0) && (*v).ncache_tags[i].blk == blk {
+                << i
+            }
+        }
+    }
+    << -1
+}
+
+fn bt_ncache_alloc_slot(v *raw XuFsVolume) int {
+    unsafe {
+        (*v).ncache_tick += u64(1)
+        now := (*v).ncache_tick
+        $victim := -1
+        $best_t := 0xFFFFFFFFFFFFFFFFu64
+        for i in 0:XUFS_NCACHE_SLOTS {
+            if (*v).ncache_tags[i].valid == u8(0) {
+                (*v).ncache_tags[i].lru_tick = now
+                << i
+            }
+            if (*v).ncache_tags[i].dirty == u8(0) && (*v).ncache_tags[i].ref_cnt == u32(0) {
+                if (*v).ncache_tags[i].lru_tick < best_t {
+                    best_t = (*v).ncache_tags[i].lru_tick
+                    victim = i
+                }
+            }
+        }
+        if victim >= 0 {
+            (*v).ncache_tags[victim].valid = u8(0)
+            (*v).ncache_tags[victim].lru_tick = now
+        }
+        << victim
+    }
+}
+
+pub fn bt_node_pin(v *raw XuFsVolume, slot int) {
+    if slot >= 0 && slot < XUFS_NCACHE_SLOTS {
+        unsafe { (*v).ncache_tags[slot].ref_cnt += u32(1) }
+    }
+}
+
+pub fn bt_node_unpin(v *raw XuFsVolume, slot int) {
+    if slot >= 0 && slot < XUFS_NCACHE_SLOTS {
+        unsafe {
+            if (*v).ncache_tags[slot].ref_cnt > u32(0) {
+                (*v).ncache_tags[slot].ref_cnt -= u32(1)
+            }
+        }
+    }
+}
+
+pub fn bt_node_get(v *raw XuFsVolume, blk u64, expect_crc u32, expect_lvl u8, expect_kind u8) int {
+    if blk == u64(0) { << -1 }
+    unsafe {
+        if blk >= (*v).super.total_blocks { << -1 }
+        hit := bt_ncache_find_blk(v, blk)
+        if hit >= 0 {
+            (*v).ncache_tick += u64(1)
+            (*v).ncache_tags[hit].lru_tick = (*v).ncache_tick
+            if expect_lvl != u8(0xFF) && (*v).ncache_tags[hit].level != expect_lvl { << -1 }
+            if expect_kind != u8(0xFF) && (*v).ncache_tags[hit].tree_kind != expect_kind { << -1 }
+            << hit
+        }
+        slot := bt_ncache_alloc_slot(v)
+        if slot < 0 { << -1 }
+        np := bt_node_ptr(v, slot)
+        if !vol_read_blk(v, blk, np) { << -1 }
+        hdr := np as *raw XuFsBtreeHdr
+        if (*hdr).magic != XUFS_BTREE_MAGIC || (*hdr).version != u16(XUFS_VERSION) { << -1 }
+        if (*hdr).self_blk != blk { << -1 }
+        if expect_lvl != u8(0xFF) && (*hdr).level != expect_lvl { << -1 }
+        if expect_kind != u8(0xFF) && (*hdr).tree_kind != expect_kind { << -1 }
+        if int((*hdr).nitems) > 128 { << -1 }
+        calc := fs_crc32c_node4k(np)
+        if calc != (*hdr).node_crc32c { << -1 }
+        if expect_crc != u32(0) && calc != expect_crc { << -1 }
+        (*v).ncache_tags[slot].valid = u8(1)
+        (*v).ncache_tags[slot].dirty = u8(0)
+        (*v).ncache_tags[slot].level = (*hdr).level
+        (*v).ncache_tags[slot].tree_kind = (*hdr).tree_kind
+        (*v).ncache_tags[slot].blk = blk
+        (*v).ncache_tags[slot].txg = (*hdr).txg
+        (*v).ncache_tags[slot].crc32c = calc
+        (*v).ncache_tags[slot].ref_cnt = u32(0)
+        << slot
+    }
+}
+
+pub fn bt_node_alloc_new(v *raw XuFsVolume, ag_hint u32, level u8, tree_kind u8, owner_id u64, out_blk *raw u64) int {
+    slot := bt_ncache_alloc_slot(v)
+    if slot < 0 { << -1 }
+    $nblk := u64(0)
+    if !ag_alloc_one(v, ag_hint, ($&nblk) as *raw u64) { << -1 }
+    bt_ncache_invalidate_blk(v, nblk)
+    np := bt_node_ptr(v, slot)
+    unsafe {
+        mem.memset(np, u8(0), XUFS_BLOCK_BYTES)
+        hdr := np as *raw XuFsBtreeHdr
+        (*hdr).magic = XUFS_BTREE_MAGIC
+        (*hdr).version = u16(XUFS_VERSION)
+        (*hdr).level = level
+        (*hdr).tree_kind = tree_kind
+        (*hdr).nitems = u16(0)
+        (*hdr).free_off = u16(BT_PAYLOAD_END)
+        (*hdr).node_crc32c = u32(0)
+        (*hdr).txg = (*v).cur_txg
+        (*hdr).self_blk = nblk
+        (*hdr).owner_id = owner_id
+        (*v).ncache_tags[slot].valid = u8(1)
+        (*v).ncache_tags[slot].dirty = u8(1)
+        (*v).ncache_tags[slot].level = level
+        (*v).ncache_tags[slot].tree_kind = tree_kind
+        (*v).ncache_tags[slot].blk = nblk
+        (*v).ncache_tags[slot].txg = (*v).cur_txg
+        (*v).ncache_tags[slot].crc32c = u32(0)
+        (*v).ncache_tags[slot].ref_cnt = u32(0)
+        *out_blk = nblk
+    }
+    << slot
+}
+
+fn bt_leaf_bsearch(node *raw u8, nitems int, key *raw XuFsKey, out_exact *raw bool) int {
+    $lo := 0
+    $hi := nitems
+    unsafe {
+        while lo < hi {
+            mid := (lo + hi) >> 1
+            sl := bt_leaf_slot_ptr(node, mid)
+            c := fs_key_cmp(((sl as usize) + usize(offsetof(XuFsLeafSlot, key))) as *raw XuFsKey, key)
+            if c < 0 {
+                lo = mid + 1
+            } else if c > 0 {
+                hi = mid
+            } else {
+                *out_exact = true
+                << mid
+            }
+        }
+        *out_exact = false
+    }
+    << lo
+}
+
+fn bt_int_choose_child(node *raw u8, nitems int, key *raw XuFsKey) int {
+    if nitems <= 1 { << 0 }
+    $lo := 0
+    $hi := nitems - 1
+    unsafe {
+        while lo < hi {
+            mid := (lo + hi + 1) >> 1
+            ep := bt_int_entry_ptr(node, mid)
+            if fs_key_cmp(((ep as usize) + usize(offsetof(XuFsPtrEntry, key))) as *raw XuFsKey, key) <= 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+    }
+    << lo
+}
+
+fn bt_leaf_free_bytes(node *raw u8) int {
+    unsafe {
+        hdr := node as *raw XuFsBtreeHdr
+        used_slots := XUFS_BTREE_HDR_BYTES + int((*hdr).nitems) * XUFS_LEAF_SLOT_BYTES
+        fo := int((*hdr).free_off)
+        if fo <= used_slots { << 0 }
+        << fo - used_slots
+    }
+}
+
+fn bt_leaf_compact(node *raw u8) bool {
+    tmp_pa := pmm.pmm_alloc_frame()
+    if tmp_pa == u64(0) { << false }
+    tp := vol_kva(tmp_pa)
+    unsafe {
+        hdr := node as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        mem.memcpy(tp, node, XUFS_BTREE_HDR_BYTES + n * XUFS_LEAF_SLOT_BYTES)
+        $fo := BT_PAYLOAD_END
+        for i in 0:n {
+            sl := bt_leaf_slot_ptr(tp, i)
+            dl := int((*sl).data_len)
+            if dl > 0 {
+                fo -= dl
+                mem.memcpy(((tp as usize) + usize(fo)) as *raw u8, ((node as usize) + usize((*sl).data_off)) as *raw u8, dl)
+                (*sl).data_off = u16(fo)
+            } else {
+                (*sl).data_off = u16(fo)
+            }
+        }
+        if fo < XUFS_BTREE_HDR_BYTES + n * XUFS_LEAF_SLOT_BYTES {
+            pmm.pmm_free_frame(tmp_pa)
+            << false
+        }
+        if fo > XUFS_BTREE_HDR_BYTES + n * XUFS_LEAF_SLOT_BYTES {
+            mem.memset(((tp as usize) + usize(XUFS_BTREE_HDR_BYTES + n * XUFS_LEAF_SLOT_BYTES)) as *raw u8, u8(0), fo - (XUFS_BTREE_HDR_BYTES + n * XUFS_LEAF_SLOT_BYTES))
+        }
+        thdr := tp as *raw XuFsBtreeHdr
+        (*thdr).free_off = u16(fo)
+        mem.memcpy(node, tp, XUFS_BLOCK_BYTES)
+    }
+    pmm.pmm_free_frame(tmp_pa)
+    << true
+}
+
+// ===== Public Lookup & Range-Seek Helpers =====
+
+pub fn bt_lookup_copy(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, key *raw XuFsKey, out_buf *raw u8, out_cap int, out_len *raw int) bool {
+    unsafe {
+        if (*root).blk == u64(0) { << false }
+        $cur_blk := (*root).blk
+        $cur_crc := (*root).crc32c
+        $cur_lvl := (*root).level
+        $hops := 0
+        while hops <= XUFS_BTREE_MAX_HEIGHT {
+            slot := bt_node_get(v, cur_blk, cur_crc, cur_lvl, tree_kind)
+            if slot < 0 { << false }
+            np := bt_node_ptr(v, slot)
+            hdr := np as *raw XuFsBtreeHdr
+            n := int((*hdr).nitems)
+            if (*hdr).level == u8(0) {
+                $exact := false
+                idx := bt_leaf_bsearch(np, n, key, ($&exact) as *raw bool)
+                if !exact { << false }
+                sl := bt_leaf_slot_ptr(np, idx)
+                dl := int((*sl).data_len)
+                if dl > out_cap { << false }
+                if dl > 0 && (out_buf as usize) != usize(0) {
+                    mem.memcpy(out_buf, ((np as usize) + usize((*sl).data_off)) as *raw u8, dl)
+                }
+                if (out_len as usize) != usize(0) { *out_len = dl }
+                << true
+            }
+            if n <= 0 { << false }
+            ci := bt_int_choose_child(np, n, key)
+            ep := bt_int_entry_ptr(np, ci)
+            cur_blk = (*ep).child_blk
+            cur_crc = (*ep).child_crc32c
+            cur_lvl = (*ep).child_level
+            hops += 1
+        }
+    }
+    << false
+}
+
+// Finds the first item with key >= target_key. Returns true and copies key + payload.
+pub fn bt_seek_ge(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, target *raw XuFsKey, out_key *raw XuFsKey, out_buf *raw u8, out_cap int, out_len *raw int) bool {
+    unsafe {
+        if (*root).blk == u64(0) { << false }
+        $path_slot := [7]int{}
+        $path_idx := [7]int{}
+        $depth := 0
+        $cur_blk := (*root).blk
+        $cur_crc := (*root).crc32c
+        $cur_lvl := (*root).level
+        while depth <= XUFS_BTREE_MAX_HEIGHT {
+            slot := bt_node_get(v, cur_blk, cur_crc, cur_lvl, tree_kind)
+            if slot < 0 {
+                for pi in 0:depth { bt_node_unpin(v, path_slot[pi]) }
+                << false
+            }
+            bt_node_pin(v, slot)
+            np := bt_node_ptr(v, slot)
+            hdr := np as *raw XuFsBtreeHdr
+            n := int((*hdr).nitems)
+            if (*hdr).level == u8(0) {
+                $exact := false
+                $idx := bt_leaf_bsearch(np, n, target, ($&exact) as *raw bool)
+                path_slot[depth] = slot
+                path_idx[depth] = idx
+                if idx < n {
+                    sl := bt_leaf_slot_ptr(np, idx)
+                    dl := int((*sl).data_len)
+                    if (out_key as usize) != usize(0) { *out_key = (*sl).key }
+                    if (out_len as usize) != usize(0) { *out_len = dl }
+                    $copy_len := dl
+                    if copy_len > out_cap { copy_len = out_cap }
+                    if copy_len > 0 && (out_buf as usize) != usize(0) {
+                        mem.memcpy(out_buf, ((np as usize) + usize((*sl).data_off)) as *raw u8, copy_len)
+                    }
+                    for pi in 0:(depth + 1) { bt_node_unpin(v, path_slot[pi]) }
+                    << true
+                }
+                // Advance up the path to the next sibling subtree
+                $up := depth - 1
+                $found := false
+                while up >= 0 {
+                    up_np := bt_node_ptr(v, path_slot[up])
+                    up_n := int((*(up_np as *raw XuFsBtreeHdr)).nitems)
+                    if path_idx[up] + 1 < up_n {
+                        $next_i := path_idx[up] + 1
+                        ep := bt_int_entry_ptr(up_np, next_i)
+                        $cblk := (*ep).child_blk
+                        $ccrc := (*ep).child_crc32c
+                        $clvl := (*ep).child_level
+                        // Descend leftmost from this sibling
+                        while true {
+                            cslot := bt_node_get(v, cblk, ccrc, clvl, tree_kind)
+                            if cslot < 0 { <- }
+                            cnp := bt_node_ptr(v, cslot)
+                            chdr := cnp as *raw XuFsBtreeHdr
+                            if (*chdr).level == u8(0) {
+                                if int((*chdr).nitems) > 0 {
+                                    sl := bt_leaf_slot_ptr(cnp, 0)
+                                    dl := int((*sl).data_len)
+                                    if (out_key as usize) != usize(0) { *out_key = (*sl).key }
+                                    if (out_len as usize) != usize(0) { *out_len = dl }
+                                    $copy_len := dl
+                                    if copy_len > out_cap { copy_len = out_cap }
+                                    if copy_len > 0 && (out_buf as usize) != usize(0) {
+                                        mem.memcpy(out_buf, ((cnp as usize) + usize((*sl).data_off)) as *raw u8, copy_len)
+                                    }
+                                    found = true
+                                }
+                                <-
+                            }
+                            if int((*chdr).nitems) <= 0 { <- }
+                            cep := bt_int_entry_ptr(cnp, 0)
+                            cblk = (*cep).child_blk
+                            ccrc = (*cep).child_crc32c
+                            clvl = (*cep).child_level
+                        }
+                        <-
+                    }
+                    up -= 1
+                }
+                for pi in 0:(depth + 1) { bt_node_unpin(v, path_slot[pi]) }
+                << found
+            }
+            if n <= 0 {
+                for pi in 0:(depth + 1) { bt_node_unpin(v, path_slot[pi]) }
+                << false
+            }
+            ci := bt_int_choose_child(np, n, target)
+            path_slot[depth] = slot
+            path_idx[depth] = ci
+            ep := bt_int_entry_ptr(np, ci)
+            cur_blk = (*ep).child_blk
+            cur_crc = (*ep).child_crc32c
+            cur_lvl = (*ep).child_level
+            depth += 1
+        }
+    }
+    << false
+}
+
+// Finds the largest item with key <= target_key (used by extent lookup and refcount lookup).
+pub fn bt_seek_le(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, target *raw XuFsKey, out_key *raw XuFsKey, out_buf *raw u8, out_cap int, out_len *raw int) bool {
+    unsafe {
+        if (*root).blk == u64(0) { << false }
+        $path_slot := [7]int{}
+        $path_idx := [7]int{}
+        $depth := 0
+        $cur_blk := (*root).blk
+        $cur_crc := (*root).crc32c
+        $cur_lvl := (*root).level
+        while depth <= XUFS_BTREE_MAX_HEIGHT {
+            slot := bt_node_get(v, cur_blk, cur_crc, cur_lvl, tree_kind)
+            if slot < 0 {
+                for pi in 0:depth { bt_node_unpin(v, path_slot[pi]) }
+                << false
+            }
+            bt_node_pin(v, slot)
+            np := bt_node_ptr(v, slot)
+            hdr := np as *raw XuFsBtreeHdr
+            n := int((*hdr).nitems)
+            if (*hdr).level == u8(0) {
+                $exact := false
+                idx := bt_leaf_bsearch(np, n, target, ($&exact) as *raw bool)
+                $pick := idx
+                if !exact { pick = idx - 1 }
+                $found := false
+                if pick >= 0 && pick < n {
+                    sl := bt_leaf_slot_ptr(np, pick)
+                    dl := int((*sl).data_len)
+                    if (out_key as usize) != usize(0) { *out_key = (*sl).key }
+                    if (out_len as usize) != usize(0) { *out_len = dl }
+                    $copy_len := dl
+                    if copy_len > out_cap { copy_len = out_cap }
+                    if copy_len > 0 && (out_buf as usize) != usize(0) {
+                        mem.memcpy(out_buf, ((np as usize) + usize((*sl).data_off)) as *raw u8, copy_len)
+                    }
+                    found = true
+                } else {
+                    // Walk up to previous sibling's rightmost leaf item
+                    $up := depth - 1
+                    while up >= 0 {
+                        if path_idx[up] > 0 {
+                            up_np := bt_node_ptr(v, path_slot[up])
+                            ep := bt_int_entry_ptr(up_np, path_idx[up] - 1)
+                            $cblk := (*ep).child_blk
+                            $ccrc := (*ep).child_crc32c
+                            $clvl := (*ep).child_level
+                            while true {
+                                cslot := bt_node_get(v, cblk, ccrc, clvl, tree_kind)
+                                if cslot < 0 { <- }
+                                cnp := bt_node_ptr(v, cslot)
+                                chdr := cnp as *raw XuFsBtreeHdr
+                                cn := int((*chdr).nitems)
+                                if (*chdr).level == u8(0) {
+                                    if cn > 0 {
+                                        sl := bt_leaf_slot_ptr(cnp, cn - 1)
+                                        dl := int((*sl).data_len)
+                                        if (out_key as usize) != usize(0) { *out_key = (*sl).key }
+                                        if (out_len as usize) != usize(0) { *out_len = dl }
+                                        $copy_len := dl
+                                        if copy_len > out_cap { copy_len = out_cap }
+                                        if copy_len > 0 && (out_buf as usize) != usize(0) {
+                                            mem.memcpy(out_buf, ((cnp as usize) + usize((*sl).data_off)) as *raw u8, copy_len)
+                                        }
+                                        found = true
+                                    }
+                                    <-
+                                }
+                                if cn <= 0 { <- }
+                                cep := bt_int_entry_ptr(cnp, cn - 1)
+                                cblk = (*cep).child_blk
+                                ccrc = (*cep).child_crc32c
+                                clvl = (*cep).child_level
+                            }
+                            <-
+                        }
+                        up -= 1
+                    }
+                }
+                for pi in 0:(depth + 1) { bt_node_unpin(v, path_slot[pi]) }
+                << found
+            }
+            if n <= 0 {
+                for pi in 0:(depth + 1) { bt_node_unpin(v, path_slot[pi]) }
+                << false
+            }
+            ci := bt_int_choose_child(np, n, target)
+            path_slot[depth] = slot
+            path_idx[depth] = ci
+            ep := bt_int_entry_ptr(np, ci)
+            cur_blk = (*ep).child_blk
+            cur_crc = (*ep).child_crc32c
+            cur_lvl = (*ep).child_level
+            depth += 1
+        }
+    }
+    << false
+}
+
+// ===== Rodeh (2008) REFCOUNT_TREE (kind=0 data extents, kind=1 B+Tree nodes) =====
+
+// Lookup refcount for a single physical block (absent => implicit refcount 1).
+pub fn rc_get_blk(v *raw XuFsVolume, phys_blk u64, is_node bool) u32 {
+    unsafe {
+        if (*v).super.refcount_tree.blk == u64(0) { << u32(1) }
+        $kind := u64(0)
+        if is_node { kind = u64(1) }
+        $q := XuFsKey{oid: phys_blk, kind: kind, offset: u64(0)}
+        $fk := fs_key_zero()
+        $item := XuFsRefcountItem{block_count: u32(0), refcount: u32(0)}
+        $fl := 0
+        if bt_seek_le(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, ($&q) as *raw XuFsKey, ($&fk) as *raw XuFsKey, (($&item) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem), ($&fl) as *raw int) {
+            if fk.kind == kind && fl == sizeof(XuFsRefcountItem) {
+                if phys_blk >= fk.oid && phys_blk < fk.oid + u64(item.block_count) {
+                    << item.refcount
+                }
+            }
+        }
+    }
+    << u32(1)
+}
+
+// Helper: mutate REFCOUNT_TREE directly without recursion into node pushdown (REFCOUNT_TREE is unshared).
+pub fn rc_update_node_ref(v *raw XuFsVolume, node_blk u64, delta i32) u32 {
+    if node_blk == u64(0) { << u32(0) }
+    unsafe {
+        $k := XuFsKey{oid: node_blk, kind: u64(1), offset: u64(0)}
+        $cur_rc := rc_get_blk(v, node_blk, true)
+        $next_rc := i64(cur_rc) + i64(delta)
+        if next_rc < i64(0) { next_rc = i64(0) }
+        if next_rc == i64(1) {
+            _ := bt_delete(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&k) as *raw XuFsKey)
+            << u32(1)
+        }
+        if next_rc == i64(0) {
+            _ := bt_delete(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&k) as *raw XuFsKey)
+            bt_ncache_invalidate_blk(v, node_blk)
+            ag_defer_free(v, node_blk, u64(1))
+            << u32(0)
+        }
+        $it := XuFsRefcountItem{block_count: u32(1), refcount: u32(next_rc)}
+        _ := bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&k) as *raw XuFsKey, (($&it) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem))
+        << u32(next_rc)
+    }
+}
+
+// Adjust refcount of contiguous data blocks [phys_blk, phys_blk + block_count).
+// Splits overlapping intervals cleanly. Blocks dropping to 0 are pushed to ag_defer_free.
+pub fn rc_adjust_data_range(v *raw XuFsVolume, phys_blk u64, block_count u64, delta i32) bool {
+    if phys_blk == u64(0) || block_count == u64(0) || delta == i32(0) { << true }
+    unsafe {
+        $cur := phys_blk
+        end := phys_blk + block_count
+        while cur < end {
+            // Find any existing interval covering cur or starting after cur before end
+            $qk := XuFsKey{oid: cur, kind: u64(0), offset: u64(0)}
+            $fk := fs_key_zero()
+            $it := XuFsRefcountItem{block_count: u32(0), refcount: u32(0)}
+            $fl := 0
+            $hit_cover := false
+            if bt_seek_le(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, ($&qk) as *raw XuFsKey, ($&fk) as *raw XuFsKey, (($&it) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem), ($&fl) as *raw int) {
+                if fk.kind == u64(0) && fl == sizeof(XuFsRefcountItem) && cur >= fk.oid && cur < fk.oid + u64(it.block_count) {
+                    hit_cover = true
+                }
+            }
+            if hit_cover {
+                iv_start := fk.oid
+                iv_end := fk.oid + u64(it.block_count)
+                old_rc := it.refcount
+                $seg_end := end
+                if seg_end > iv_end { seg_end = iv_end }
+                // Delete old interval and re-insert untouched left/right pieces + updated middle
+                _ := bt_delete(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&fk) as *raw XuFsKey)
+                if iv_start < cur {
+                    $lk := XuFsKey{oid: iv_start, kind: u64(0), offset: u64(0)}
+                    $lit := XuFsRefcountItem{block_count: u32(cur - iv_start), refcount: old_rc}
+                    if !bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&lk) as *raw XuFsKey, (($&lit) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem)) { << false }
+                }
+                if seg_end < iv_end {
+                    $rk := XuFsKey{oid: seg_end, kind: u64(0), offset: u64(0)}
+                    $rit := XuFsRefcountItem{block_count: u32(iv_end - seg_end), refcount: old_rc}
+                    if !bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&rk) as *raw XuFsKey, (($&rit) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem)) { << false }
+                }
+                $new_rc := i64(old_rc) + i64(delta)
+                if new_rc <= i64(0) {
+                    ag_defer_free(v, cur, seg_end - cur)
+                } else if new_rc > i64(1) {
+                    $mk := XuFsKey{oid: cur, kind: u64(0), offset: u64(0)}
+                    $mit := XuFsRefcountItem{block_count: u32(seg_end - cur), refcount: u32(new_rc)}
+                    if !bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&mk) as *raw XuFsKey, (($&mit) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem)) { << false }
+                }
+                cur = seg_end
+            } else {
+                // Unrecorded gap starting at cur (implicit refcount = 1). Check next interval start.
+                $seg_end := end
+                if bt_seek_ge(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, ($&qk) as *raw XuFsKey, ($&fk) as *raw XuFsKey, (($&it) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem), ($&fl) as *raw int) {
+                    if fk.kind == u64(0) && fk.oid > cur && fk.oid < seg_end {
+                        seg_end = fk.oid
+                    }
+                }
+                $new_rc := i64(1) + i64(delta)
+                if new_rc <= i64(0) {
+                    ag_defer_free(v, cur, seg_end - cur)
+                } else if new_rc > i64(1) {
+                    $mk := XuFsKey{oid: cur, kind: u64(0), offset: u64(0)}
+                    $mit := XuFsRefcountItem{block_count: u32(seg_end - cur), refcount: u32(new_rc)}
+                    if !bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, u64(0), ($&mk) as *raw XuFsKey, (($&mit) as *raw XuFsRefcountItem) as *raw u8, sizeof(XuFsRefcountItem)) { << false }
+                }
+                cur = seg_end
+            }
+        }
+    }
+    << true
+}
+
+// Push down refcount from a shared FS_TREE node to its direct children before CoW split/mutation.
+fn bt_pushdown_shared_fs_node(v *raw XuFsVolume, np *raw u8) bool {
+    unsafe {
+        hdr := np as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        if (*hdr).level > u8(0) {
+            for i in 0:n {
+                ep := bt_int_entry_ptr(np, i)
+                _ := rc_update_node_ref(v, (*ep).child_blk, i32(1))
+            }
+            << true
+        }
+        // Leaf node: bump refcount of every regular non-inline non-hole extent item
+        for i in 0:n {
+            sl := bt_leaf_slot_ptr(np, i)
+            if (*sl).key.kind == XUFS_ITEM_EXTENT && int((*sl).data_len) == sizeof(XuFsExtentV5) {
+                ext := ((np as usize) + usize((*sl).data_off)) as *raw XuFsExtentV5
+                if ((*ext).flags & (XUFS_EXT_INLINE | XUFS_EXT_HOLE)) == u32(0) && (*ext).phys_blk != u64(0) {
+                    if !rc_adjust_data_range(v, (*ext).phys_blk, u64((*ext).block_count), i32(1)) {
+                        << false
+                    }
+                }
+            }
+        }
+    }
+    << true
+}
+
+// Decrement refcount of a FS_TREE subtree (used on snapshot delete / rollback).
+// Only recurses into children whose refcount hits 0, freeing unreferenced data extents & nodes.
+fn bt_drop_fs_subtree_rec(v *raw XuFsVolume, ptr *raw XuFsBlockPtr, depth int) bool {
+    if depth > XUFS_BTREE_MAX_HEIGHT { << false }
+    unsafe {
+        if (*ptr).blk == u64(0) { << true }
+        rc := rc_get_blk(v, (*ptr).blk, true)
+        if rc > u32(1) {
+            _ := rc_update_node_ref(v, (*ptr).blk, i32(-1))
+            << true
+        }
+        // Last owner: read node, drop children/extents, then free node block itself.
+        slot := bt_node_get(v, (*ptr).blk, (*ptr).crc32c, (*ptr).level, XUFS_TREE_FS)
+        if slot < 0 { << false }
+        bt_node_pin(v, slot)
+        np := bt_node_ptr(v, slot)
+        hdr := np as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        lvl := (*hdr).level
+        // Snapshot child list before recursing (slot could stay pinned safely!)
+        if lvl > u8(0) {
+            for i in 0:n {
+                ep := bt_int_entry_ptr(np, i)
+                $cp := XuFsBlockPtr{blk: (*ep).child_blk, txg: (*ep).child_txg, crc32c: (*ep).child_crc32c, level: (*ep).child_level, flags: u8(0), pad: u16(0), reserved: u64(0)}
+                _ := bt_drop_fs_subtree_rec(v, ($&cp) as *raw XuFsBlockPtr, depth + 1)
+            }
+        } else {
+            for i in 0:n {
+                sl := bt_leaf_slot_ptr(np, i)
+                if (*sl).key.kind == XUFS_ITEM_EXTENT && int((*sl).data_len) == sizeof(XuFsExtentV5) {
+                    ext := ((np as usize) + usize((*sl).data_off)) as *raw XuFsExtentV5
+                    if ((*ext).flags & (XUFS_EXT_INLINE | XUFS_EXT_HOLE)) == u32(0) && (*ext).phys_blk != u64(0) {
+                        _ := rc_adjust_data_range(v, (*ext).phys_blk, u64((*ext).block_count), i32(-1))
+                    }
+                }
+            }
+        }
+        bt_node_unpin(v, slot)
+        (*v).ncache_tags[slot].dirty = u8(0)
+        (*v).ncache_tags[slot].valid = u8(0)
+        _ := rc_update_node_ref(v, (*ptr).blk, i32(-1))
+    }
+    << true
+}
+
+pub fn bt_drop_fs_subtree(v *raw XuFsVolume, ptr *raw XuFsBlockPtr) bool {
+    << bt_drop_fs_subtree_rec(v, ptr, 0)
+}
+
+// ===== CoW Node Copy, Insert, Split, Delete & Collapse =====
+
+fn bt_cow_node(v *raw XuFsVolume, old_blk u64, old_crc u32, old_lvl u8, tree_kind u8, owner_id u64, out_slot *raw int, out_blk *raw u64) bool {
+    unsafe {
+        src_slot := bt_node_get(v, old_blk, old_crc, old_lvl, tree_kind)
+        if src_slot < 0 { << false }
+        // Fast path: reuse dirty node created in this TXG if it is NOT shared by a snapshot!
+        $is_shared := false
+        if tree_kind == XUFS_TREE_FS && rc_get_blk(v, old_blk, true) > u32(1) {
+            is_shared = true
+        }
+        if !is_shared && (*v).ncache_tags[src_slot].dirty != u8(0) && (*v).ncache_tags[src_slot].txg == (*v).cur_txg {
+            *out_slot = src_slot
+            *out_blk = old_blk
+            << true
+        }
+        bt_node_pin(v, src_slot)
+        src_np := bt_node_ptr(v, src_slot)
+        // Rodeh lazy pushdown: if this FS_TREE node is shared with a snapshot, bump children first
+        // BEFORE copying the node into a private CoW block.
+        if is_shared {
+            if !bt_pushdown_shared_fs_node(v, src_np) {
+                bt_node_unpin(v, src_slot)
+                << false
+            }
+            _ := rc_update_node_ref(v, old_blk, i32(-1))
+        }
+        dst_slot := bt_ncache_alloc_slot(v)
+        if dst_slot < 0 {
+            bt_node_unpin(v, src_slot)
+            << false
+        }
+        $nblk := u64(0)
+        ag_hint := u32(old_blk >> u64(15))
+        if !ag_alloc_one(v, ag_hint, ($&nblk) as *raw u64) {
+            bt_node_unpin(v, src_slot)
+            << false
+        }
+        bt_ncache_invalidate_blk(v, nblk)
+        dst_np := bt_node_ptr(v, dst_slot)
+        mem.memcpy(dst_np, src_np, XUFS_BLOCK_BYTES)
+        bt_node_unpin(v, src_slot)
+        hdr := dst_np as *raw XuFsBtreeHdr
+        (*hdr).txg = (*v).cur_txg
+        (*hdr).self_blk = nblk
+        (*hdr).owner_id = owner_id
+        (*hdr).node_crc32c = u32(0)
+        (*v).ncache_tags[dst_slot].valid = u8(1)
+        (*v).ncache_tags[dst_slot].dirty = u8(1)
+        (*v).ncache_tags[dst_slot].level = (*hdr).level
+        (*v).ncache_tags[dst_slot].tree_kind = (*hdr).tree_kind
+        (*v).ncache_tags[dst_slot].blk = nblk
+        (*v).ncache_tags[dst_slot].txg = (*v).cur_txg
+        (*v).ncache_tags[dst_slot].crc32c = u32(0)
+        (*v).ncache_tags[dst_slot].ref_cnt = u32(0)
+        if !is_shared {
+            (*v).ncache_tags[src_slot].valid = u8(0)
+            (*v).ncache_tags[src_slot].dirty = u8(0)
+            (*v).ncache_tags[src_slot].blk = u64(0)
+            ag_defer_free(v, old_blk, u64(1))
+        }
+        *out_slot = dst_slot
+        *out_blk = nblk
+    }
+    << true
+}
+
+fn bt_leaf_insert_into(node *raw u8, idx int, key *raw XuFsKey, data *raw u8, data_len int) bool {
+    unsafe {
+        hdr := node as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        need := XUFS_LEAF_SLOT_BYTES + data_len
+        if bt_leaf_free_bytes(node) < need {
+            if !bt_leaf_compact(node) { << false }
+            if bt_leaf_free_bytes(node) < need { << false }
+        }
+        // Shift slots [idx..n) up by 1
+        $i := n
+        while i > idx {
+            *bt_leaf_slot_ptr(node, i) = *bt_leaf_slot_ptr(node, i - 1)
+            i -= 1
+        }
+        fo := int((*hdr).free_off) - data_len
+        if data_len > 0 && (data as usize) != usize(0) {
+            mem.memcpy(((node as usize) + usize(fo)) as *raw u8, data, data_len)
+        }
+        (*hdr).free_off = u16(fo)
+        (*hdr).nitems = u16(n + 1)
+        sl := bt_leaf_slot_ptr(node, idx)
+        (*sl).key = *key
+        (*sl).data_off = u16(fo)
+        (*sl).data_len = u16(data_len)
+        (*sl).flags = u32(0)
+    }
+    << true
+}
+
+fn bt_leaf_remove_at(node *raw u8, idx int) {
+    unsafe {
+        hdr := node as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        if idx < 0 || idx >= n { << }
+        $i := idx
+        while i + 1 < n {
+            *bt_leaf_slot_ptr(node, i) = *bt_leaf_slot_ptr(node, i + 1)
+            i += 1
+        }
+        (*hdr).nitems = u16(n - 1)
+    }
+}
+
+struct BtSplitOut {
+    split bool
+    sep_key XuFsKey
+    right_blk u64
+    right_lvl u8
+}
+
+fn bt_leaf_rebuild_split(v *raw XuFsVolume, left_slot int, tree_kind u8, owner_id u64, ins_idx int, replace_existing bool, key *raw XuFsKey, data *raw u8, data_len int, out_split *raw BtSplitOut) bool {
+    tmp_pa := pmm.pmm_alloc_frame()
+    if tmp_pa == u64(0) { << false }
+    tp := vol_kva(tmp_pa)
+    $rblk := u64(0)
+    unsafe {
+        lnp := bt_node_ptr(v, left_slot)
+        lhdr := lnp as *raw XuFsBtreeHdr
+        old_n := int((*lhdr).nitems)
+        $tot := old_n + 1
+        if replace_existing { tot = old_n }
+        // Build combined sorted item list inside tmp frame? Better: allocate right node now and copy split!
+        rslot := bt_node_alloc_new(v, u32((*lhdr).self_blk >> u64(15)), u8(0), tree_kind, owner_id, ($&rblk) as *raw u64)
+        if rslot < 0 {
+            pmm.pmm_free_frame(tmp_pa)
+            << false
+        }
+        rnp := bt_node_ptr(v, rslot)
+        mem.memcpy(tp, lnp, XUFS_BLOCK_BYTES)
+        mem.memset(((lnp as usize) + usize(XUFS_BTREE_HDR_BYTES)) as *raw u8, u8(0), XUFS_BLOCK_BYTES - XUFS_BTREE_HDR_BYTES)
+        (*lhdr).nitems = u16(0)
+        (*lhdr).free_off = u16(BT_PAYLOAD_END)
+        rhdr := rnp as *raw XuFsBtreeHdr
+        (*rhdr).nitems = u16(0)
+        (*rhdr).free_off = u16(BT_PAYLOAD_END)
+
+        // Stream virtual merged sequence [0..tot) into left until ~half bytes, then into right.
+        $total_bytes := 0
+        $oi := 0
+        $vi := 0
+        while vi < tot {
+            if vi == ins_idx {
+                total_bytes += XUFS_LEAF_SLOT_BYTES + data_len
+                if replace_existing { oi += 1 }
+            } else {
+                sl := bt_leaf_slot_ptr(tp, oi)
+                total_bytes += XUFS_LEAF_SLOT_BYTES + int((*sl).data_len)
+                oi += 1
+            }
+            vi += 1
+        }
+        half_target := total_bytes / 2
+        $left_used := 0
+        $on_right := false
+        $li := 0
+        $ri := 0
+        oi = 0
+        vi = 0
+        while vi < tot {
+            $item_k := fs_key_zero()
+            $item_p := 0 as *raw u8
+            $item_len := 0
+            if vi == ins_idx {
+                item_k = *key
+                item_p = data
+                item_len = data_len
+                if replace_existing { oi += 1 }
+            } else {
+                sl := bt_leaf_slot_ptr(tp, oi)
+                item_k = (*sl).key
+                item_p = ((tp as usize) + usize((*sl).data_off)) as *raw u8
+                item_len = int((*sl).data_len)
+                oi += 1
+            }
+            item_cost := XUFS_LEAF_SLOT_BYTES + item_len
+            if !on_right && li > 0 && (vi == tot - 1 || (left_used + item_cost > half_target && left_used > 0) || bt_leaf_free_bytes(lnp) < item_cost) {
+                on_right = true
+            }
+            if !on_right {
+                if !bt_leaf_insert_into(lnp, li, ($&item_k) as *raw XuFsKey, item_p, item_len) {
+                    pmm.pmm_free_frame(tmp_pa)
+                    << false
+                }
+                li += 1
+                left_used += item_cost
+            } else {
+                if !bt_leaf_insert_into(rnp, ri, ($&item_k) as *raw XuFsKey, item_p, item_len) {
+                    pmm.pmm_free_frame(tmp_pa)
+                    << false
+                }
+                ri += 1
+            }
+            vi += 1
+        }
+        r0 := bt_leaf_slot_ptr(rnp, 0)
+        (*out_split).split = true
+        (*out_split).sep_key = (*r0).key
+        (*out_split).right_blk = rblk
+        (*out_split).right_lvl = u8(0)
+    }
+    pmm.pmm_free_frame(tmp_pa)
+    << true
+}
+
+fn bt_upsert_rec(v *raw XuFsVolume, blk u64, crc u32, lvl u8, tree_kind u8, owner_id u64, key *raw XuFsKey, data *raw u8, data_len int, depth int, out_new_blk *raw u64, out_split *raw BtSplitOut) bool {
+    if depth > XUFS_BTREE_MAX_HEIGHT { << false }
+    unsafe {
+        (*out_split).split = false
+        $slot := -1
+        $nblk := u64(0)
+        if !bt_cow_node(v, blk, crc, lvl, tree_kind, owner_id, ($&slot) as *raw int, ($&nblk) as *raw u64) {
+            << false
+        }
+        bt_node_pin(v, slot)
+        np := bt_node_ptr(v, slot)
+        hdr := np as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        if (*hdr).level == u8(0) {
+            $exact := false
+            idx := bt_leaf_bsearch(np, n, key, ($&exact) as *raw bool)
+            if exact {
+                sl := bt_leaf_slot_ptr(np, idx)
+                old_len := int((*sl).data_len)
+                if data_len == old_len {
+                    if data_len > 0 && (data as usize) != usize(0) {
+                        mem.memcpy(((np as usize) + usize((*sl).data_off)) as *raw u8, data, data_len)
+                    }
+                    bt_node_unpin(v, slot)
+                    *out_new_blk = nblk
+                    << true
+                }
+                if bt_leaf_free_bytes(np) + old_len >= data_len {
+                    bt_leaf_remove_at(np, idx)
+                    if bt_leaf_insert_into(np, idx, key, data, data_len) {
+                        bt_node_unpin(v, slot)
+                        *out_new_blk = nblk
+                        << true
+                    }
+                }
+                ok := bt_leaf_rebuild_split(v, slot, tree_kind, owner_id, idx, true, key, data, data_len, out_split)
+                bt_node_unpin(v, slot)
+                *out_new_blk = nblk
+                << ok
+            }
+            if bt_leaf_free_bytes(np) >= XUFS_LEAF_SLOT_BYTES + data_len {
+                ok := bt_leaf_insert_into(np, idx, key, data, data_len)
+                bt_node_unpin(v, slot)
+                *out_new_blk = nblk
+                << ok
+            }
+            ok := bt_leaf_rebuild_split(v, slot, tree_kind, owner_id, idx, false, key, data, data_len, out_split)
+            bt_node_unpin(v, slot)
+            *out_new_blk = nblk
+            << ok
+        }
+        // Internal node
+        ci := bt_int_choose_child(np, n, key)
+        ep := bt_int_entry_ptr(np, ci)
+        $child_new := u64(0)
+        $csplit := BtSplitOut{split: false, sep_key: fs_key_zero(), right_blk: u64(0), right_lvl: u8(0)}
+        if !bt_upsert_rec(v, (*ep).child_blk, (*ep).child_crc32c, (*ep).child_level, tree_kind, owner_id, key, data, data_len, depth + 1, ($&child_new) as *raw u64, ($&csplit) as *raw BtSplitOut) {
+            bt_node_unpin(v, slot)
+            << false
+        }
+        (*ep).child_blk = child_new
+        (*ep).child_txg = (*v).cur_txg
+        (*ep).child_crc32c = u32(0) // finalized bottom-up in bt_flush_dirty_nodes
+        if ci == 0 && fs_key_cmp(key, ((ep as usize) + usize(offsetof(XuFsPtrEntry, key))) as *raw XuFsKey) < 0 {
+            (*ep).key = *key
+        }
+        if !csplit.split {
+            bt_node_unpin(v, slot)
+            *out_new_blk = nblk
+            << true
+        }
+        $ins_ent := XuFsPtrEntry{
+            key: csplit.sep_key,
+            child_blk: csplit.right_blk,
+            child_txg: (*v).cur_txg,
+            child_crc32c: u32(0),
+            child_level: csplit.right_lvl,
+            pad0: u8(0),
+            pad1: u16(0)
+        }
+        if n < XUFS_BTREE_MAX_INTERNAL {
+            $j := n
+            while j > ci + 1 {
+                *bt_int_entry_ptr(np, j) = *bt_int_entry_ptr(np, j - 1)
+                j -= 1
+            }
+            *bt_int_entry_ptr(np, ci + 1) = ins_ent
+            (*hdr).nitems = u16(n + 1)
+            bt_node_unpin(v, slot)
+            *out_new_blk = nblk
+            << true
+        }
+        // Internal split: 85 entries -> left 42, right 43
+        $rblk := u64(0)
+        rslot := bt_node_alloc_new(v, u32(nblk >> u64(15)), (*hdr).level, tree_kind, owner_id, ($&rblk) as *raw u64)
+        if rslot < 0 {
+            bt_node_unpin(v, slot)
+            << false
+        }
+        rnp := bt_node_ptr(v, rslot)
+        tmp_pa := pmm.pmm_alloc_frame()
+        if tmp_pa == u64(0) {
+            bt_node_unpin(v, slot)
+            << false
+        }
+        tp := vol_kva(tmp_pa)
+        $wi := 0
+        for oi in 0:n {
+            *(((tp as usize) + usize(wi * XUFS_PTR_ENTRY_BYTES)) as *raw XuFsPtrEntry) = *bt_int_entry_ptr(np, oi)
+            wi += 1
+            if oi == ci {
+                *(((tp as usize) + usize(wi * XUFS_PTR_ENTRY_BYTES)) as *raw XuFsPtrEntry) = ins_ent
+                wi += 1
+            }
+        }
+        half := wi / 2
+        for i in 0:half {
+            *bt_int_entry_ptr(np, i) = *(((tp as usize) + usize(i * XUFS_PTR_ENTRY_BYTES)) as *raw XuFsPtrEntry)
+        }
+        (*hdr).nitems = u16(half)
+        rhdr := rnp as *raw XuFsBtreeHdr
+        $ri := 0
+        for i in half:wi {
+            *bt_int_entry_ptr(rnp, ri) = *(((tp as usize) + usize(i * XUFS_PTR_ENTRY_BYTES)) as *raw XuFsPtrEntry)
+            ri += 1
+        }
+        (*rhdr).nitems = u16(ri)
+        pmm.pmm_free_frame(tmp_pa)
+        (*out_split).split = true
+        (*out_split).sep_key = (*bt_int_entry_ptr(rnp, 0)).key
+        (*out_split).right_blk = rblk
+        (*out_split).right_lvl = (*hdr).level
+        bt_node_unpin(v, slot)
+        *out_new_blk = nblk
+    }
+    << true
+}
+
+pub fn bt_upsert(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, owner_id u64, key *raw XuFsKey, data *raw u8, data_len int) bool {
+    if data_len < 0 || data_len > 2048 { << false }
+    unsafe {
+        if (*root).blk == u64(0) {
+            $nblk := u64(0)
+            slot := bt_node_alloc_new(v, u32(0), u8(0), tree_kind, owner_id, ($&nblk) as *raw u64)
+            if slot < 0 { << false }
+            np := bt_node_ptr(v, slot)
+            if !bt_leaf_insert_into(np, 0, key, data, data_len) { << false }
+            *root = XuFsBlockPtr{blk: nblk, txg: (*v).cur_txg, crc32c: u32(0), level: u8(0), flags: u8(0), pad: u16(0), reserved: u64(0)}
+            << true
+        }
+        $nblk := u64(0)
+        $sp := BtSplitOut{split: false, sep_key: fs_key_zero(), right_blk: u64(0), right_lvl: u8(0)}
+        if !bt_upsert_rec(v, (*root).blk, (*root).crc32c, (*root).level, tree_kind, owner_id, key, data, data_len, 0, ($&nblk) as *raw u64, ($&sp) as *raw BtSplitOut) {
+            << false
+        }
+        if !sp.split {
+            (*root).blk = nblk
+            (*root).txg = (*v).cur_txg
+            (*root).crc32c = u32(0)
+            << true
+        }
+        if int((*root).level) + 1 > XUFS_BTREE_MAX_HEIGHT { << false }
+        $new_root_blk := u64(0)
+        new_lvl := (*root).level + u8(1)
+        rslot := bt_node_alloc_new(v, u32(0), new_lvl, tree_kind, owner_id, ($&new_root_blk) as *raw u64)
+        if rslot < 0 { << false }
+        rnp := bt_node_ptr(v, rslot)
+        // Left entry key = first key of left child
+        lslot := bt_node_get(v, nblk, u32(0), (*root).level, tree_kind)
+        if lslot < 0 { << false }
+        lnp := bt_node_ptr(v, lslot)
+        $lkey := fs_key_zero()
+        if (*root).level == u8(0) {
+            lkey = (*bt_leaf_slot_ptr(lnp, 0)).key
+        } else {
+            lkey = (*bt_int_entry_ptr(lnp, 0)).key
+        }
+        *bt_int_entry_ptr(rnp, 0) = XuFsPtrEntry{key: lkey, child_blk: nblk, child_txg: (*v).cur_txg, child_crc32c: u32(0), child_level: (*root).level, pad0: u8(0), pad1: u16(0)}
+        *bt_int_entry_ptr(rnp, 1) = XuFsPtrEntry{key: sp.sep_key, child_blk: sp.right_blk, child_txg: (*v).cur_txg, child_crc32c: u32(0), child_level: sp.right_lvl, pad0: u8(0), pad1: u16(0)}
+        (*(rnp as *raw XuFsBtreeHdr)).nitems = u16(2)
+        *root = XuFsBlockPtr{blk: new_root_blk, txg: (*v).cur_txg, crc32c: u32(0), level: new_lvl, flags: u8(0), pad: u16(0), reserved: u64(0)}
+    }
+    << true
+}
+
+fn bt_delete_rec(v *raw XuFsVolume, blk u64, crc u32, lvl u8, tree_kind u8, owner_id u64, key *raw XuFsKey, depth int, out_new_blk *raw u64, out_empty *raw bool, out_deleted *raw bool) bool {
+    if depth > XUFS_BTREE_MAX_HEIGHT { << false }
+    unsafe {
+        *out_empty = false
+        *out_deleted = false
+        // Fast check without CoW if key doesn't exist
+        src_slot := bt_node_get(v, blk, crc, lvl, tree_kind)
+        if src_slot < 0 { << false }
+        src_np := bt_node_ptr(v, src_slot)
+        src_hdr := src_np as *raw XuFsBtreeHdr
+        src_n := int((*src_hdr).nitems)
+        if (*src_hdr).level == u8(0) {
+            $exact := false
+            _ := bt_leaf_bsearch(src_np, src_n, key, ($&exact) as *raw bool)
+            if !exact {
+                *out_new_blk = blk
+                << true
+            }
+        }
+        $slot := -1
+        $nblk := u64(0)
+        if !bt_cow_node(v, blk, crc, lvl, tree_kind, owner_id, ($&slot) as *raw int, ($&nblk) as *raw u64) {
+            << false
+        }
+        bt_node_pin(v, slot)
+        np := bt_node_ptr(v, slot)
+        hdr := np as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        if (*hdr).level == u8(0) {
+            $exact := false
+            idx := bt_leaf_bsearch(np, n, key, ($&exact) as *raw bool)
+            if exact {
+                bt_leaf_remove_at(np, idx)
+                *out_deleted = true
+                if int((*hdr).nitems) == 0 {
+                    *out_empty = true
+                }
+            }
+            bt_node_unpin(v, slot)
+            *out_new_blk = nblk
+            << true
+        }
+        ci := bt_int_choose_child(np, n, key)
+        ep := bt_int_entry_ptr(np, ci)
+        $child_new := u64(0)
+        $cempty := false
+        $cdel := false
+        if !bt_delete_rec(v, (*ep).child_blk, (*ep).child_crc32c, (*ep).child_level, tree_kind, owner_id, key, depth + 1, ($&child_new) as *raw u64, ($&cempty) as *raw bool, ($&cdel) as *raw bool) {
+            bt_node_unpin(v, slot)
+            << false
+        }
+        *out_deleted = cdel
+        if !cdel {
+            bt_node_unpin(v, slot)
+            *out_new_blk = nblk
+            << true
+        }
+        if cempty {
+            // Free empty child node block and remove entry from internal node
+            ag_defer_free(v, child_new, u64(1))
+            cslot := bt_ncache_find_blk(v, child_new)
+            if cslot >= 0 {
+                (*v).ncache_tags[cslot].dirty = u8(0)
+                (*v).ncache_tags[cslot].valid = u8(0)
+            }
+            $j := ci
+            while j + 1 < n {
+                *bt_int_entry_ptr(np, j) = *bt_int_entry_ptr(np, j + 1)
+                j += 1
+            }
+            (*hdr).nitems = u16(n - 1)
+            if n - 1 == 0 { *out_empty = true }
+        } else {
+            (*ep).child_blk = child_new
+            (*ep).child_txg = (*v).cur_txg
+            (*ep).child_crc32c = u32(0)
+        }
+        bt_node_unpin(v, slot)
+        *out_new_blk = nblk
+    }
+    << true
+}
+
+pub fn bt_delete(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, owner_id u64, key *raw XuFsKey) bool {
+    unsafe {
+        if (*root).blk == u64(0) { << false }
+        $nblk := u64(0)
+        $empty := false
+        $deleted := false
+        if !bt_delete_rec(v, (*root).blk, (*root).crc32c, (*root).level, tree_kind, owner_id, key, 0, ($&nblk) as *raw u64, ($&empty) as *raw bool, ($&deleted) as *raw bool) {
+            << false
+        }
+        if !deleted { << false }
+        if empty {
+            // Keep tree root valid as an empty leaf node (or 0 for refcount/csum)
+            if tree_kind == XUFS_TREE_REFCOUNT || tree_kind == XUFS_TREE_CSUM {
+                ag_defer_free(v, nblk, u64(1))
+                ns := bt_ncache_find_blk(v, nblk)
+                if ns >= 0 {
+                    (*v).ncache_tags[ns].dirty = u8(0)
+                    (*v).ncache_tags[ns].valid = u8(0)
+                }
+                *root = fs_bptr_zero()
+            } else {
+                ns := bt_ncache_find_blk(v, nblk)
+                if ns >= 0 {
+                    np := bt_node_ptr(v, ns)
+                    hdr := np as *raw XuFsBtreeHdr
+                    (*hdr).level = u8(0)
+                    (*hdr).nitems = u16(0)
+                    (*hdr).free_off = u16(BT_PAYLOAD_END)
+                    (*v).ncache_tags[ns].level = u8(0)
+                }
+                (*root).blk = nblk
+                (*root).level = u8(0)
+                (*root).txg = (*v).cur_txg
+                (*root).crc32c = u32(0)
+            }
+            << true
+        }
+        // Collapse single-child internal root nodes
+        $cur_blk := nblk
+        $cur_lvl := (*root).level
+        while cur_lvl > u8(0) {
+            rs := bt_node_get(v, cur_blk, u32(0), cur_lvl, tree_kind)
+            if rs < 0 { <- }
+            rnp := bt_node_ptr(v, rs)
+            rhdr := rnp as *raw XuFsBtreeHdr
+            if int((*rhdr).nitems) != 1 { <- }
+            ep := bt_int_entry_ptr(rnp, 0)
+            next_blk := (*ep).child_blk
+            next_lvl := (*ep).child_level
+            (*v).ncache_tags[rs].dirty = u8(0)
+            (*v).ncache_tags[rs].valid = u8(0)
+            ag_defer_free(v, cur_blk, u64(1))
+            cur_blk = next_blk
+            cur_lvl = next_lvl
+        }
+        (*root).blk = cur_blk
+        (*root).level = cur_lvl
+        (*root).txg = (*v).cur_txg
+        (*root).crc32c = u32(0)
+    }
+    << true
+}
+
+// ===== Bottom-Up Merkle CRC-32C Finalizer & Flush =====
+
+pub fn bt_resolve_crc(v *raw XuFsVolume, ptr *raw XuFsBlockPtr, tree_kind u8) u32 {
+    unsafe {
+        if (*ptr).blk == u64(0) { << u32(0) }
+        idx := bt_ncache_find_blk(v, (*ptr).blk)
+        if idx >= 0 { << (*v).ncache_tags[idx].crc32c }
+        if (*ptr).crc32c != u32(0) { << (*ptr).crc32c }
+        s := bt_node_get(v, (*ptr).blk, u32(0), (*ptr).level, tree_kind)
+        if s >= 0 { << (*v).ncache_tags[s].crc32c }
+    }
+    << u32(0)
+}
+
+pub fn bt_flush_all_dirty(v *raw XuFsVolume) bool {
+    unsafe {
+        // Flush bottom-up (level 0 -> XUFS_BTREE_MAX_HEIGHT) so every parent sees finalized child CRCs.
+        for lvl in 0:(XUFS_BTREE_MAX_HEIGHT + 1) {
+            for i in 0:XUFS_NCACHE_SLOTS {
+                if (*v).ncache_tags[i].valid != u8(0) && (*v).ncache_tags[i].dirty != u8(0) && int((*v).ncache_tags[i].level) == lvl {
+                    np := bt_node_ptr(v, i)
+                    hdr := np as *raw XuFsBtreeHdr
+                    if lvl > 0 {
+                        n := int((*hdr).nitems)
+                        for j in 0:n {
+                            ep := bt_int_entry_ptr(np, j)
+                            cidx := bt_ncache_find_blk(v, (*ep).child_blk)
+                            if cidx >= 0 {
+                                (*ep).child_crc32c = (*v).ncache_tags[cidx].crc32c
+                                (*ep).child_txg = (*v).ncache_tags[cidx].txg
+                            }
+                        }
+                    }
+                    crc := fs_crc32c_node4k(np)
+                    (*hdr).node_crc32c = crc
+                    if !vol_write_blk(v, (*hdr).self_blk, np) {
+                        << false
+                    }
+                    (*v).ncache_tags[i].crc32c = crc
+                    (*v).ncache_tags[i].txg = (*hdr).txg
+                    (*v).ncache_tags[i].dirty = u8(0)
+                }
+            }
+        }
+        // Refresh root pointers' CRCs
+        if (*v).active_fs_root.blk != u64(0) {
+            (*v).active_fs_root.crc32c = bt_resolve_crc(v, ((v as usize) + usize(offsetof(XuFsVolume, active_fs_root))) as *raw XuFsBlockPtr, XUFS_TREE_FS)
+        }
+        if (*v).super.root_tree.blk != u64(0) {
+            (*v).super.root_tree.crc32c = bt_resolve_crc(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, root_tree))) as *raw XuFsBlockPtr, XUFS_TREE_ROOT)
+        }
+        if (*v).super.refcount_tree.blk != u64(0) {
+            (*v).super.refcount_tree.crc32c = bt_resolve_crc(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT)
+        }
+        if (*v).super.csum_tree.blk != u64(0) {
+            (*v).super.csum_tree.crc32c = bt_resolve_crc(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM)
+        }
+    }
+    << true
+}

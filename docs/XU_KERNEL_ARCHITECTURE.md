@@ -760,6 +760,22 @@ P11.2 将 `displayd` 从单进程原型烟雾测试升级为真实的多进程�
 4. **端到端验证加固**：
    - 三架构 `scaletest` 与 `scripts/verify_scale.py` 新增 `xuring_high_ok=1`、`write_ex_ok=1`、`trunc64_ok=1` 与 4K `(3200, 1800)` Z-buffer 校验；`scripts/verify_installer.py` 新增 Phase 6（`6 GiB` 稀疏 GPT 盘 `cluster_shift=3` 安装、宿主机校验 `"XFSX0040"` 与双次 UEFI 冷启动持久化校验）。
 
+## 48. Wave 22：`v0.83.0` 全新洁净重构 **XuFS v5（`XUFS0050`）** CoW B+Tree 文件系统
+
+1. **模块化内核引擎（9 个 `@xuos/fs` 模块，零 v4 兼容包袱）**：
+   - `fs/xufs_format.xu`：4 KiB 块布局、`XuFsSuperV5`（双主超级块 Block 1/2 + `total_blocks >= 4096` 备份超级块 `total_blocks - 1`）、`XuFsBlockPtr`、`XuFsKey`、`"XBTN"` B+Tree 节点头、`XuFsInodeV5`、`XuFsExtentV5`、`XuFsKeybagV5`（`"XKEY0050"`）、`XuFsZilRecord`（`"XZIL0050"`）与 CRC-32C/FNV-1a；
+   - `fs/xufs_vol.xu`：8 卷多实例表、读写锁（`XuFsRwLock`）、150 帧预分配零泄漏 PMM 池、`vol_kva()` HHDM 翻译、`BlkDevOps.flush_dev` 硬件落盘屏障契约；
+   - `fs/xufs_alloc.xu`：128 MiB Allocation Group（`32,768` × 4 KiB 块）、128 路 Merkle AG-Dir、Virgin AG 惰性位图物化（支持最高 256 TiB O(1) 秒级格式化）与延迟释放队列；
+   - `fs/xufs_btree.xu`：统一 CoW B+Tree（`ROOT`/`FS`/`REFCOUNT`/`CSUM`，最大高度 6，底向上 Merkle CRC-32C 刷新，`bt_ncache_invalidate_blk` 复用失效保护，及 `bt_seek_ge`/`bt_seek_le` 异构条目截断拷贝语义）与 Rodeh (2008) 惰性引用计数下推实现 O(1) 可写子卷快照与 `fs_clone_cow`；
+   - `fs/xufs_cache.xu`：`CSUM_TAG_TREE` CRC-32C（256×u32）/ AEAD Tag（64×16B）、4 路 Tier-1 + `ZONE_HIGH` Tier-2 页缓存、`XZIL0050` 意图日志环与原子 7 步 CoW TXG 提交（含两次硬件 Flush 屏障）；
+   - `fs/xufs_crypt.xu`：RFC 8439 `ChaCha20-Poly1305` AEAD（`(lblk, write_txg)` 单射 Nonce）、RFC 5869 `HKDF-SHA256`、`HMAC-SHA256-SIV` 加密目录名与 `XKEY0050` 32 槽 Keybag（无硬编码默认密钥、支持主密钥轮换与密码学擦除）；
+   - `fs/xufs_fsck.xu`：`fs_fsck(repair)` 校验双超级块、全树 Merkle CRC 与键序、AG-Dir 位图 CRC 及孤儿 inode 完整回收（`fs_free_all_inode_items`）；
+   - `fs/xufs.xu` & `fs/xufs_selftest.xu`（`$!cfg(release)`）：迭代 `fs_resolve_path`（消除 40 层符号链接环递归爆栈）、`fs_ensure_parent_dirs_locked`、完整 ExecGuard 隔离钩子、POSIX 元数据（UTF-8 255B 组件、4095B 路径、symlink/hardlink/xattr/fallocate/flock）、4 页流式 `XuFsTargetWriter`，以及 8 项对抗自检（含 1..20 步断电注入 `fs_crash_powerloss_self_test`）。
+2. **工具链、引导器与终端协同**：
+   - `scripts/mkdisk.py` 与 `scripts/package_images.py` 统一构建/注入 `XUFS0050`；`arch/common/xufs_ro.h` 重写为零 64 位乘除的迭代 B+Tree 只读引导加载器（`BIOS_ST2.BIN` `10,498 B <= 24,576 B`）；
+   - `shell/shell.xu`、`arch/arm64/shell/shell_arm64.xu` 与 `arch/riscv64/shell/shell_rv64.xu` 新增 `fsck.xufs` 与 `snap.xufs` 命令；
+   - 通过全量验证：`make WITH_HORIZON=0 verify`（122/122）、`verify-release`、`verify-initrd`、`verify-arm64`、`verify-arm64-release`、`verify-arm64-mobile`、`verify-riscv64`、`verify-riscv64-release`、`verify-scale`（三架构 8 TiB / `65,536` AG）、`verify-installer`（双架构 Phase 1..6 含 6 GiB UEFI 冷启动）、`verify-embedded` 与默认 `make check-all`。
+
 
 
 

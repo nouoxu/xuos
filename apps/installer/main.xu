@@ -12,7 +12,7 @@
 
 // === Standalone XUOS Graphical OS Installer (/apps/XuInstaller.xapp) ===
 // Capabilities: xuos.display.fb0, xuos.input.events, xuos.vfs.ro, xuos.disk.admin, xuos.sys.power
-// Drives GPT partitioning, FAT32 ESP + scalable XuFS v4 formatting, UEFI + Legacy BIOS installation
+// Drives GPT partitioning, FAT32 ESP + scalable XuFS v5 formatting, UEFI + Legacy BIOS installation
 // through kernel capability-gated syscall XU_SYS_INSTALL_CTL.
 
 // Official XU Brand Master Manual v2.6.0 Palette
@@ -101,7 +101,7 @@ fn inst_norm_locale(raw &string) string { << xdf.norm_locale(raw) }
 fn inst_tr(loc &string, key string) string {
     if *loc == "zh-CN" {
         if key == "title" { << "XUOS 系统安装程序" }
-        if key == "sub" { << "GPT 分区 · FAT32 EFI · 可扩展 XuFS v4 · UEFI/BIOS 双引导安装" }
+        if key == "sub" { << "GPT 分区 · FAT32 EFI · 可扩展 XuFS v5 · UEFI/BIOS 双引导安装" }
         if key == "s0" { << "1 · 环境检查" }
         if key == "s1" { << "2 · 目标磁盘" }
         if key == "s2" { << "3 · 分区与格式化" }
@@ -120,14 +120,14 @@ fn inst_tr(loc &string, key string) string {
         if key == "w_sub" { << "写入磁盘前请先确认目标架构、引导方式与安装包数据就绪状态。" }
         if key == "rescan" { << "重新扫描磁盘" }
         if key == "s1_hdr" { << "选择目标安装磁盘" }
-        if key == "s2_hdr" { << "GPT 分区与 XuFS v4 布局 (磁盘 " }
+        if key == "s2_hdr" { << "GPT 分区与 XuFS v5 布局 (磁盘 " }
         if key == "s3_hdr" { << "确认安装方案" }
         if key == "s4_hdr" { << "XUOS 安装已完成" }
         if key == "auto_gpt" { << "推荐自动布局" }
         if key == "cust_gpt" { << "高级 / 自定义" }
         if key == "w_gpt" { << "1. 写入 GPT 分区表" }
         if key == "mk_f32" { << "2. 格式化 FAT32 (p1)" }
-        if key == "mk_xufs" { << "3. 格式化 XuFS v4 (p2)" }
+        if key == "mk_xufs" { << "3. 格式化 XuFS v5 (p2)" }
         if key == "ref_gpt" { << "刷新分区表" }
         if key == "sel_tgt" { << "已选为目标" }
         if key == "clk_sel" { << "点击选择" }
@@ -138,7 +138,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "src_iso" { << "Live ISO 内存盘 · " }
         if key == "src_disk" { << "磁盘根分区 · " }
         if key == "ram_free" { << " MiB 可用" }
-        if key == "pay_ok" { << "已就绪 (/install/* → GPT XuFS v4)" }
+        if key == "pay_ok" { << "已就绪 (/install/* → GPT XuFS v5)" }
         if key == "pay_miss" { << "缺少 /install 安装载荷" }
         if key == "fw_both" { << "UEFI + BIOS MBR/Stage2" }
         if key == "s0_disks" { << "已检测到物理磁盘：" }
@@ -150,7 +150,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "lock_warn" { << "当前选中磁盘为运行中的活动根盘（已写保护），请选择另一块目标磁盘后继续。" }
         if key == "boot_btn_desk" { << "启动模式：图形桌面" }
         if key == "boot_btn_cons" { << "启动模式：串口控制台" }
-        if key == "auto_note" { << "推荐自动布局：安装时将自动创建 GPT + EFI (FAT32) + 可扩展 XuFS v4 根分区，无需手动操作。" }
+        if key == "auto_note" { << "推荐自动布局：安装时将自动创建 GPT + EFI (FAT32) + 可扩展 XuFS v5 根分区，无需手动操作。" }
         if key == "pt_empty" { << "当前磁盘尚无有效 GPT 分区表。保持自动布局可直接下一步，或切换「高级 / 自定义」手动写入。" }
         if key == "pt_hdr" { << "分区   类型                     文件系统       起始 LBA .. 结束 LBA     大小       标签" }
         if key == "p_tgt" { << "目标磁盘         ：" }
@@ -163,7 +163,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "st_gpt_err" { << "错误：分区写入失败（请检查磁盘大小或锁定状态），rc=" }
         if key == "st_f32_ok" { << "FAT32 EFI 分区已格式化（>=65525 簇）。" }
         if key == "st_f32_err" { << "错误：mkfs.fat32 失败，rc=" }
-        if key == "st_xufs_ok" { << "分区 2 已格式化为可扩展 XuFS v4。" }
+        if key == "st_xufs_ok" { << "分区 2 已格式化为可扩展 XuFS v5。" }
         if key == "st_xufs_err" { << "错误：mkfs.xufs 失败，rc=" }
         if key == "st_inst_ok" { << "XUOS 安装已顺利完成。" }
         if key == "st_inst_err" { << "安装失败，错误码 rc=" }
@@ -176,14 +176,14 @@ fn inst_tr(loc &string, key string) string {
         if key == "r_fw_both" { << "UEFI ESP + Legacy BIOS MBR/Stage2 已就绪" }
         if key == "r_fw_uefi" { << "UEFI ESP 已就绪" }
         if key == "pt_esp" { << "EFI 系统 (FAT32)" }
-        if key == "pt_root" { << "XUOS 根分区 (XuFS v4)" }
+        if key == "pt_root" { << "XUOS 根分区 (XuFS v5)" }
         if key == "pt_bios" { << "BIOS 引导 (Stage2)" }
         if key == "pt_data" { << "基础数据卷" }
         if key == "pt_other" { << "其他 GPT" }
         if key == "fs_unfmt" { << "未格式化" }
     } else if *loc == "ja-JP" {
         if key == "title" { << "XUOS システムインストーラー" }
-        if key == "sub" { << "GPT パーティション · FAT32 EFI · XuFS v4 · UEFI/BIOS 導入" }
+        if key == "sub" { << "GPT パーティション · FAT32 EFI · XuFS v5 · UEFI/BIOS 導入" }
         if key == "s0" { << "1 · 環境確認" }
         if key == "s1" { << "2 · インストール先" }
         if key == "s2" { << "3 · パーティション" }
@@ -202,14 +202,14 @@ fn inst_tr(loc &string, key string) string {
         if key == "w_sub" { << "ディスク操作の前にファームウェア・ストレージ・ペイロード状態を確認します。" }
         if key == "rescan" { << "ディスク再スキャン" }
         if key == "s1_hdr" { << "インストール先ディスクを選択" }
-        if key == "s2_hdr" { << "GPT パーティション & XuFS v4 (ディスク " }
+        if key == "s2_hdr" { << "GPT パーティション & XuFS v5 (ディスク " }
         if key == "s3_hdr" { << "インストール計画の確認" }
         if key == "s4_hdr" { << "XUOS のインストールが完了しました" }
         if key == "auto_gpt" { << "推奨自動レイアウト" }
         if key == "cust_gpt" { << "高度 / カスタム" }
         if key == "w_gpt" { << "1. GPT テーブル書込" }
         if key == "mk_f32" { << "2. FAT32 初期化 (p1)" }
-        if key == "mk_xufs" { << "3. XuFS v4 初期化 (p2)" }
+        if key == "mk_xufs" { << "3. XuFS v5 初期化 (p2)" }
         if key == "ref_gpt" { << "GPT 更新" }
         if key == "sel_tgt" { << "選択中ターゲット" }
         if key == "clk_sel" { << "クリックして選択" }
@@ -220,7 +220,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "src_iso" { << "Live ISO RAM ディスク · " }
         if key == "src_disk" { << "ディスクルート · " }
         if key == "ram_free" { << " MiB 空き" }
-        if key == "pay_ok" { << "準備完了 (/install/* → GPT XuFS v4)" }
+        if key == "pay_ok" { << "準備完了 (/install/* → GPT XuFS v5)" }
         if key == "pay_miss" { << "/install ペイロードが見つかりません" }
         if key == "fw_both" { << "UEFI + BIOS MBR/Stage2" }
         if key == "s0_disks" { << "検出された物理ディスク：" }
@@ -232,7 +232,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "lock_warn" { << "稼働中ルートディスクは保護されています。別のインストール先ディスクを選択してください。" }
         if key == "boot_btn_desk" { << "起動先：デスクトップ" }
         if key == "boot_btn_cons" { << "起動先：シリアルコンソール" }
-        if key == "auto_note" { << "推奨自動レイアウト：GPT + EFI (FAT32) + 拡張 XuFS v4 ルートを自動で作成します。" }
+        if key == "auto_note" { << "推奨自動レイアウト：GPT + EFI (FAT32) + 拡張 XuFS v5 ルートを自動で作成します。" }
         if key == "pt_empty" { << "有効な GPT テーブルがありません。自動レイアウトのまま進むか「高度 / カスタム」で操作してください。" }
         if key == "pt_hdr" { << "PART   種別                     FS             開始 LBA .. 終了 LBA     サイズ     ラベル" }
         if key == "p_tgt" { << "対象ディスク     ：" }
@@ -245,7 +245,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "st_gpt_err" { << "エラー：ディスク分割に失敗しました，rc=" }
         if key == "st_f32_ok" { << "FAT32 ESP を初期化しました (>=65525 クラスタ)。" }
         if key == "st_f32_err" { << "エラー：mkfs.fat32 に失敗しました，rc=" }
-        if key == "st_xufs_ok" { << "パーティション 2 を XuFS v4 で初期化しました。" }
+        if key == "st_xufs_ok" { << "パーティション 2 を XuFS v5 で初期化しました。" }
         if key == "st_xufs_err" { << "エラー：mkfs.xufs に失敗しました，rc=" }
         if key == "st_inst_ok" { << "XUOS のインストールが完了しました。" }
         if key == "st_inst_err" { << "インストールに失敗しました rc=" }
@@ -258,14 +258,14 @@ fn inst_tr(loc &string, key string) string {
         if key == "r_fw_both" { << "UEFI ESP + Legacy BIOS MBR/Stage2 導入済み" }
         if key == "r_fw_uefi" { << "UEFI ESP 導入済み" }
         if key == "pt_esp" { << "EFI システム (FAT32)" }
-        if key == "pt_root" { << "XUOS ルート (XuFS v4)" }
+        if key == "pt_root" { << "XUOS ルート (XuFS v5)" }
         if key == "pt_bios" { << "BIOS ブート (Stage2)" }
         if key == "pt_data" { << "基本データ" }
         if key == "pt_other" { << "その他 GPT" }
         if key == "fs_unfmt" { << "未初期化" }
     } else {
         if key == "title" { << "Install XUOS Operating System" }
-        if key == "sub" { << "GPT Partitioning · FAT32 EFI · Scalable XuFS v4 · UEFI + Legacy BIOS" }
+        if key == "sub" { << "GPT Partitioning · FAT32 EFI · Scalable XuFS v5 · UEFI + Legacy BIOS" }
         if key == "s0" { << "1 · Environment" }
         if key == "s1" { << "2 · Target Disk" }
         if key == "s2" { << "3 · Partition & FS" }
@@ -280,18 +280,18 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "Serial Console (Shell)" }
         if key == "live_lock" { << "[LIVE ROOT · LOCKED]" }
         if key == "footer" { << "Enter: Continue · ↑↓: Disk · Esc / Cmd+Q: Exit · Switch to Custom / Advanced for manual GPT" }
-        if key == "w_hdr" { << "Welcome to XUOS v0.82.4 Installation" }
+        if key == "w_hdr" { << "Welcome to XUOS v0.83.0 Installation" }
         if key == "w_sub" { << "Inspect firmware, storage controllers, and installation payload readiness before touching disks." }
         if key == "rescan" { << "Rescan Disks" }
         if key == "s1_hdr" { << "Select Target Installation Disk" }
-        if key == "s2_hdr" { << "GPT Partitioning & XuFS v4 Layout (Disk " }
+        if key == "s2_hdr" { << "GPT Partitioning & XuFS v5 Layout (Disk " }
         if key == "s3_hdr" { << "Review Installation Plan" }
         if key == "s4_hdr" { << "XUOS Installation Complete" }
         if key == "auto_gpt" { << "Recommended Auto" }
         if key == "cust_gpt" { << "Custom / Advanced" }
         if key == "w_gpt" { << "1. Write GPT Table" }
         if key == "mk_f32" { << "2. Format FAT32 (p1)" }
-        if key == "mk_xufs" { << "3. Format XuFS v4 (p2)" }
+        if key == "mk_xufs" { << "3. Format XuFS v5 (p2)" }
         if key == "ref_gpt" { << "Refresh GPT" }
         if key == "sel_tgt" { << "SELECTED TARGET" }
         if key == "clk_sel" { << "Click to Select" }
@@ -302,7 +302,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "src_iso" { << "Live ISO RAM-Disk · " }
         if key == "src_disk" { << "Disk Root · " }
         if key == "ram_free" { << " MiB Free" }
-        if key == "pay_ok" { << "Ready (/install/* -> GPT XuFS v4)" }
+        if key == "pay_ok" { << "Ready (/install/* -> GPT XuFS v5)" }
         if key == "pay_miss" { << "Missing /install payload" }
         if key == "fw_both" { << "UEFI + BIOS MBR/Stage2" }
         if key == "s0_disks" { << "Detected Physical Disks: " }
@@ -314,7 +314,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "lock_warn" { << "The active Live Root disk is write-protected. Select another target disk to continue." }
         if key == "boot_btn_desk" { << "Boot: Graphical Desktop" }
         if key == "boot_btn_cons" { << "Boot: Serial Console" }
-        if key == "auto_note" { << "Recommended Automatic Layout: XUOS creates GPT + EFI (FAT32) + scalable XuFS v4 root automatically." }
+        if key == "auto_note" { << "Recommended Automatic Layout: XUOS creates GPT + EFI (FAT32) + scalable XuFS v5 root automatically." }
         if key == "pt_empty" { << "No valid GPT table on this disk. Continue with Recommended Auto, or switch to Custom / Advanced." }
         if key == "pt_hdr" { << "PART   TYPE                     FILESYSTEM     START_LBA .. END_LBA     SIZE_MIB   LABEL" }
         if key == "p_tgt" { << "Target Disk      : " }
@@ -327,7 +327,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "st_gpt_err" { << "ERROR: diskpart failed (check size/lock), rc=" }
         if key == "st_f32_ok" { << "FAT32 ESP formatted (>=65525 clusters)." }
         if key == "st_f32_err" { << "ERROR: mkfs.fat32 failed, rc=" }
-        if key == "st_xufs_ok" { << "Scalable XuFS v4 formatted on partition 2." }
+        if key == "st_xufs_ok" { << "Scalable XuFS v5 formatted on partition 2." }
         if key == "st_xufs_err" { << "ERROR: mkfs.xufs failed, rc=" }
         if key == "st_inst_ok" { << "XUOS installed cleanly." }
         if key == "st_inst_err" { << "Installation failed rc=" }
@@ -340,7 +340,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "r_fw_both" { << "UEFI ESP + Legacy BIOS MBR/Stage2 Installed" }
         if key == "r_fw_uefi" { << "UEFI ESP Installed" }
         if key == "pt_esp" { << "EFI System (FAT32)" }
-        if key == "pt_root" { << "XUOS Root (XuFS v4)" }
+        if key == "pt_root" { << "XUOS Root (XuFS v5)" }
         if key == "pt_bios" { << "BIOS Boot (Stage2)" }
         if key == "pt_data" { << "Basic Data" }
         if key == "pt_other" { << "Other GPT" }
@@ -413,7 +413,7 @@ fn part_type_name(loc &string, pt u8) string {
 
 fn fs_kind_name(loc &string, fk u8) string {
     if fk == sys.INSTALL_FS_FAT32 { << "FAT32" }
-    if fk == sys.INSTALL_FS_XUFS { << "XuFS v4" }
+    if fk == sys.INSTALL_FS_XUFS { << "XuFS v5" }
     << inst_tr(loc, "fs_unfmt")
 }
 
@@ -696,7 +696,7 @@ fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font
         }
         plan_lines := [
             inst_tr(&st.loc, "p_tgt") + target_desc,
-            inst_tr(&st.loc, "p_map") + "GPT (p1 EFI " + str(st.esp_mib) + " MiB FAT32 + p2 XUOS_ROOT XuFS v4" + sel_s(st.env.arch_id == u32(1), " + p3 BIOS_BOOT", "") + ")",
+            inst_tr(&st.loc, "p_map") + "GPT (p1 EFI " + str(st.esp_mib) + " MiB FAT32 + p2 XUOS_ROOT XuFS v5" + sel_s(st.env.arch_id == u32(1), " + p3 BIOS_BOOT", "") + ")",
             inst_tr(&st.loc, "p_boot") + sel_s(st.boot_mode == sys.INSTALL_BOOT_CONSOLE, inst_tr(&st.loc, "boot_cons"), inst_tr(&st.loc, "boot_desk")),
             inst_tr(&st.loc, "p_fw") + sel_s(st.env.has_bios_payload != u32(0), "UEFI (BOOTX64.EFI) + Legacy BIOS MBR/Stage2", sel_s(st.env.arch_id == u32(2), "UEFI ARM64 (BOOTAA64.EFI)", "UEFI (BOOTX64.EFI)")),
             inst_tr(&st.loc, "p_clone")

@@ -127,6 +127,8 @@ fn cmd_help_filtered(kw *raw u8, kw_len int) {
     cnt += rv64_help_entry("free", "Print PMM free frames", kw, kw_len)
     cnt += rv64_help_entry("ls", "List root XuFS entries", kw, kw_len)
     cnt += rv64_help_entry("cat", "Print /etc/motd", kw, kw_len)
+    cnt += rv64_help_entry("fsck.xufs", "Verify XuFS v5 Merkle trees & repair", kw, kw_len)
+    cnt += rv64_help_entry("snap.xufs", "Manage O(1) XuFS v5 snapshots", kw, kw_len)
     cnt += rv64_help_entry("lsblk", "List block volumes", kw, kw_len)
     cnt += rv64_help_entry("whoami", "Show active user identity", kw, kw_len)
     cnt += rv64_help_entry("appguard", "ExecGuard control (status|list|allow|deny|revoke)", kw, kw_len)
@@ -187,7 +189,7 @@ fn cmd_dispatch(buf *raw u8, len int) {
             cmd_help_filtered(((buf as usize) + usize(off)) as *raw u8, len - off)
         }
     } else if cmd_eq(buf, len, "uname") {
-        rv64hal.serial_puts("XUOS v0.82.4 riscv64\n")
+        rv64hal.serial_puts("XUOS v0.83.0 riscv64\n")
     } else if cmd_eq(buf, len, "ps") {
         rv64proc.rv64_sched_ps_dump()
     } else if cmd_eq(buf, len, "ifconfig") || cmd_eq(buf, len, "dhcp") || cmd_eq(buf, len, "ping") || cmd_prefix(buf, len, "ping ") {
@@ -443,6 +445,30 @@ fn cmd_dispatch(buf *raw u8, len int) {
         rv64hal.serial_puts("AUDIT-LOG total=")
         rv64hal.serial_put_u64(ust.total_events)
         rv64hal.serial_puts("\n")
+    } else if cmd_eq(buf, len, "fsck.xufs") {
+        ok := fs.fs_fsck(true)
+        rv64hal.serial_puts("[FSCK.XUFS] verify=")
+        if ok { rv64hal.serial_puts("OK\n") } else { rv64hal.serial_puts("FAIL\n") }
+    } else if cmd_eq(buf, len, "snap.xufs list") {
+        cnt := fs.fs_snapshot_count()
+        rv64hal.serial_puts("[SNAP.XUFS] count=")
+        rv64hal.serial_put_dec(cnt)
+        rv64hal.serial_puts("\n")
+        $nb := [68]u8{}
+        for si in 0:cnt {
+            $sid := u64(0)
+            $stxg := u64(0)
+            nl := fs.fs_snapshot_info(si, ($&sid) as *raw u64, ($&stxg) as *raw u64, ($&nb[0]) as *raw u8, 64)
+            if nl > 0 {
+                rv64hal.serial_puts("  id=")
+                rv64hal.serial_put_dec(int(sid))
+                rv64hal.serial_puts(" txg=")
+                rv64hal.serial_put_dec(int(stxg))
+                rv64hal.serial_puts(" name=")
+                rv64hal.serial_put_buf(($&nb[0]) as *raw u8, nl)
+                rv64hal.serial_puts("\n")
+            }
+        }
     } else if rv64_shell_try_diag_cmd(buf, len) {
     } else if cmd_eq(buf, len, "poweroff") {
         rv64hal.serial_puts("Powering off RISC-V 64 XuOS...\n")

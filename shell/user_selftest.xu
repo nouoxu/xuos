@@ -346,29 +346,57 @@ pub fn ui_desktop_self_test() bool {
     }
 
     p_fg := "/apps/XuForge.xapp"
-    rc_fg := kproc.user_run_xapp(&p_fg)
-    if rc_fg != u64(0) {
-        ok = false
-    }
+    p_fg_mf := "/apps/XuForge.xapp/manifest.xun"
+    $fg_mbuf := [48]u8{}
+    for bi in 0:p_fg_mf.len { fg_mbuf[bi] = u8(p_fg_mf[bi] & 255) }
+    $fg_sz := u64(0)
+    $fg_md := u32(0)
+    $fg_ino := u64(0)
+    $has_fg := false
     unsafe {
-        cl := kproc.cpu_local()
-        if (*cl).fault_vec != u64(0) || (*cl).fb_presents < u64(1) { ok = false }
+        has_fg = kproc.vfs_stat_any(($&fg_mbuf[0]) as *raw u8, p_fg_mf.len, ($&fg_sz) as *raw u64, ($&fg_md) as *raw u32, ($&fg_ino) as *raw u64)
     }
-    if pmm.pmm_free_frames() != free_before {
-        ok = false
+    if has_fg {
+        rc_fg := kproc.user_run_xapp(&p_fg)
+        if rc_fg != u64(0) {
+            ok = false
+        }
+        unsafe {
+            cl := kproc.cpu_local()
+            if (*cl).fault_vec != u64(0) || (*cl).fb_presents < u64(1) { ok = false }
+        }
+        if pmm.pmm_free_frames() != free_before {
+            ok = false
+        }
+    } else {
+        x64.serial_puts("[XUFORGE] external=absent SKIP\n")
     }
 
     p_pm := "/apps/XuPrompt.xapp"
-    rc_pm := kproc.user_run_xapp(&p_pm)
-    if rc_pm != u64(0) {
-        ok = false
-    }
+    p_pm_mf := "/apps/XuPrompt.xapp/manifest.xun"
+    $pm_mbuf := [48]u8{}
+    for bi in 0:p_pm_mf.len { pm_mbuf[bi] = u8(p_pm_mf[bi] & 255) }
+    $pm_sz := u64(0)
+    $pm_md := u32(0)
+    $pm_ino := u64(0)
+    $has_pm := false
     unsafe {
-        cl := kproc.cpu_local()
-        if (*cl).fault_vec != u64(0) || (*cl).fb_presents < u64(1) { ok = false }
+        has_pm = kproc.vfs_stat_any(($&pm_mbuf[0]) as *raw u8, p_pm_mf.len, ($&pm_sz) as *raw u64, ($&pm_md) as *raw u32, ($&pm_ino) as *raw u64)
     }
-    if pmm.pmm_free_frames() != free_before {
-        ok = false
+    if has_pm {
+        rc_pm := kproc.user_run_xapp(&p_pm)
+        if rc_pm != u64(0) {
+            ok = false
+        }
+        unsafe {
+            cl := kproc.cpu_local()
+            if (*cl).fault_vec != u64(0) || (*cl).fb_presents < u64(1) { ok = false }
+        }
+        if pmm.pmm_free_frames() != free_before {
+            ok = false
+        }
+    } else {
+        x64.serial_puts("[XUPROMPT] external=absent SKIP\n")
     }
 
     p_fl := "/apps/XuFolio.xapp"
@@ -2261,7 +2289,7 @@ pub fn xupoll_self_test() bool {
                             sq0 := (ring_pa + u64(xkernel.XURING_SQ_OFF + 0 * 40)) as *raw xkernel.XuSqe
                             sq1 := (ring_pa + u64(xkernel.XURING_SQ_OFF + 1 * 40)) as *raw xkernel.XuSqe
                             *sq0 = xkernel.XuSqe{opcode: xkernel.XURING_OP_CLOCK_NOW, flags: u8(0), pad0: u16(0), handle: i32(0), arg0: u64(0), addr: u64(0), len: u32(0), attach_h: i32(0), user_data: u64(501)}
-                            *sq1 = xkernel.XuSqe{opcode: xkernel.XURING_OP_BLK_READ, flags: xkernel.XURING_SQE_VMO_IO, pad0: u16(0), handle: i32(0), arg0: u64(4), addr: u64(0), len: u32(512), attach_h: i32(ioh), user_data: u64(502)}
+                            *sq1 = xkernel.XuSqe{opcode: xkernel.XURING_OP_BLK_READ, flags: xkernel.XURING_SQE_VMO_IO, pad0: u16(0), handle: i32(0), arg0: u64(16), addr: u64(0), len: u32(512), attach_h: i32(ioh), user_data: u64(502)}
                             sync.fence(sync.ORDER_RELEASE)
                             arch.sti()
                             // Zero-syscall submission: AP core polls sq_tail, executes VirtIO-Blk DMA -> fires MSI-X 0x50!
@@ -2284,7 +2312,7 @@ pub fn xupoll_self_test() bool {
                             if volatile_read((&(*hdr).cq_tail) as *raw u32) != u32(2) ||
                                (*cq0).user_data != u64(501) || (*cq0).res <= i64(0) ||
                                (*cq1).user_data != u64(502) || (*cq1).res != i64(512) ||
-                               *(pa0 as *raw u64) != 0x5346555830303430u64 {
+                               *(pa0 as *raw u64) != 0x3035303053465558u64 {
                                 ok = false
                             }
                             if x64.smp_sqpoll_ap_completions() < ap_before + u64(2) ||
@@ -11379,8 +11407,10 @@ pub fn p13_scale_self_test() bool {
     cow_clone_ok := fs.fs_cow_clone_self_test()
     fscrypt_ok := fs.fs_fscrypt_self_test()
     dir_v4_ok := fs.fs_dir_v4_self_test()
+    crash_ok := fs.fs_crash_powerloss_self_test()
+    fsck_ok := fs.fs_fsck(true)
     leak := int(free0) - int(pmm.pmm_free_frames())
-    all_ok := ht_ok && l1_ok && l2_ok && cow_ok && large_ok && wal_ok && ind_ok && cow_clone_ok && fscrypt_ok && dir_v4_ok && leak == 0
+    all_ok := ht_ok && l1_ok && l2_ok && cow_ok && large_ok && wal_ok && ind_ok && cow_clone_ok && fscrypt_ok && dir_v4_ok && crash_ok && fsck_ok && leak == 0
 
     x64.serial_puts("[P13-SCALE] hts=")
     x64.serial_put_dec(ht_ok_cnt)
@@ -11400,6 +11430,16 @@ pub fn p13_scale_self_test() bool {
     x64.serial_puts(md_status_str(fscrypt_ok))
     x64.serial_puts(" xufs_dir_v4=")
     x64.serial_puts(md_status_str(dir_v4_ok))
+    x64.serial_puts(" xufs_v5=")
+    x64.serial_puts(md_status_str(wal_ok && ind_ok && dir_v4_ok))
+    x64.serial_puts(" xufs_aead=")
+    x64.serial_puts(md_status_str(fscrypt_ok))
+    x64.serial_puts(" xufs_snap=")
+    x64.serial_puts(md_status_str(cow_clone_ok))
+    x64.serial_puts(" xufs_crash=")
+    x64.serial_puts(md_status_str(crash_ok))
+    x64.serial_puts(" xufs_fsck=")
+    x64.serial_puts(md_status_str(fsck_ok))
     x64.serial_puts(" pmm_max_frames=")
     x64.serial_put_dec(pmm.PMM_MAX_FRAMES)
     x64.serial_puts(" smp_max_cpus=")

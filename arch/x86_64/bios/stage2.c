@@ -1,5 +1,5 @@
 /* XUOS x86_64 Legacy BIOS Stage 2 Bootloader (C32 freestanding, zero system headers).
- * Parses GPT -> finds GPT XUOS_ROOT (XuFS v3) -> reads /boot/BOOT.CFG ->
+ * Parses GPT -> finds GPT XUOS_ROOT (XuFS v5) -> reads /boot/BOOT.CFG ->
  * loads ELF32/ELF64 kernel at PA 0x01200000 -> passes Multiboot1 E820/cmdline/VBE ->
  * jumps to kernel entry in 32-bit Protected Mode (EAX=0x2BADB002, EBX=mbi).
  */
@@ -316,12 +316,12 @@ void stage2_main(void) {
         return;
     }
 
-    XuFsRoVol root_fs;
+    static XuFsRoVol root_fs;
     if (xufs_ro_mount(&root_fs, bios_xufs_read, (void *)0, root_first) != 0) {
-        com1_puts("[BIOS] FATAL: invalid XuFS v4 root\n");
+        com1_puts("[BIOS] FATAL: invalid XuFS v5 root\n");
         return;
     }
-    com1_puts("[BIOS] Mounted XuFS v4 root lba=");
+    com1_puts("[BIOS] Mounted XuFS v5 root lba=");
     com1_put_dec((uint32_t)root_first);
     com1_puts("\n");
 

@@ -37,6 +37,7 @@ const NVME_ADMIN_CREATE_IOSQ = 0x01
 const NVME_ADMIN_CREATE_IOCQ = 0x05
 const NVME_ADMIN_IDENTIFY = 0x06
 
+const NVME_IO_FLUSH = 0x00
 const NVME_IO_WRITE = 0x01
 const NVME_IO_READ = 0x02
 
@@ -632,13 +633,33 @@ pub fn nvme_has_controller() bool {
     }
 }
 
+pub fn nvme_flush() bool {
+    unsafe {
+        guard := nvme_state.lock.acquire()
+        if nvme_state.ready == u64(0) || nvme_state.bar0 == u64(0) {
+            << false
+        }
+        $cmd := nvme_empty_sqe()
+        cmd.cdw0 = u32(NVME_IO_FLUSH)
+        cmd.nsid = u32(1)
+        << nvme_submit_and_wait(nvme_state.bar0, (&nvme_state.io_q) as *raw NvmeQueue, (&cmd) as *raw NvmeSqe)
+    }
+}
+
+fn nvme_blk_flush_cb(dev_id u32) int {
+    _ := dev_id
+    if nvme_flush() { << 1 }
+    << 0
+}
+
 pub fn nvme_blk_ops() xkernel.BlkDevOps {
     << xkernel.BlkDevOps{
         dev_id: u32(0),
         sector_bytes: nvme_block_size(),
         total_sectors: nvme_capacity_sectors(),
         read_sectors: nvme_blk_read_cb,
-        write_sectors: nvme_blk_write_cb
+        write_sectors: nvme_blk_write_cb,
+        flush_dev: nvme_blk_flush_cb
     }
 }
 

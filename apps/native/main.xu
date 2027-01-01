@@ -505,8 +505,8 @@ pub fn user_start(start_info_ptr u64) {
 
         sq3 := (ring_va + u64(64 + 3 * 40)) as *raw XuSqeUser
         sq4 := (ring_va + u64(64 + 4 * 40)) as *raw XuSqeUser
-        // XURING_OP_BLK_READ (6) + XURING_SQE_VMO_IO (2): sector 4 -> io_vmo page 0
-        *sq3 = XuSqeUser{opcode: u8(6), flags: u8(2), pad0: u16(0), handle: i32(0), arg0: u64(4), addr: u64(0), len: u32(512), attach_h: i32(io_vmo_h), user_data: u64(4)}
+        // XURING_OP_BLK_READ (6) + XURING_SQE_VMO_IO (2): sector 16 (XuFS v5 Superblock B) -> io_vmo page 0
+        *sq3 = XuSqeUser{opcode: u8(6), flags: u8(2), pad0: u16(0), handle: i32(0), arg0: u64(16), addr: u64(0), len: u32(512), attach_h: i32(io_vmo_h), user_data: u64(4)}
         // XURING_OP_VFS_READ (8) + XURING_SQE_VMO_IO (2): "/etc/motd" -> io_vmo Radix Tier-2 page 17
         *sq4 = XuSqeUser{opcode: u8(8), flags: u8(2), pad0: u16(9), handle: i32(2368), arg0: u64(0), addr: u64(17 * 4096), len: u32(4096), attach_h: i32(io_vmo_h), user_data: u64(5)}
         (*rhdr).sq_tail = u32(5)
@@ -515,7 +515,7 @@ pub fn user_start(start_info_ptr u64) {
         }
         cqe3 := (ring_va + u64(1344 + 3 * 24)) as *raw XuCqeUser
         cqe4 := (ring_va + u64(1344 + 4 * 24)) as *raw XuCqeUser
-        if (*cqe3).res != i64(512) || *(io_va as *raw u64) != 0x5346555830303430u64 {
+        if (*cqe3).res != i64(512) || *(io_va as *raw u64) != 0x3035303053465558u64 {
             fail_xu(u64(70))
         }
         motd_va := io_va + u64(17 * 4096)

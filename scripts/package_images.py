@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -291,199 +292,13 @@ menuentry "XUOS Release Serial Console (Production)" {
 """
 
 
-_XUFS_MAGIC = 0x5346555830303430
-_XUFS_SUPER_A = 3
-_XUFS_SUPER_B = 4
-_XUFS_SUPER_PREFIX_FMT = "<QQIIIIIIIIIII"
-_XUFS_SUPER_FMT = "<QQIIIIIIIIIIII"
-_XUFS_INODE_HDR_FMT = "<IIIIIIIIIHH96s"
-_XUFS_EXTENT_FMT = "<II"
-_XUFS_INODE_SIZE = 256
-_CRC32C_NIB = (
-    0x00000000, 0x105EC76F, 0x20BD8EDE, 0x30E349B1,
-    0x417B1DBC, 0x5125DAD3, 0x61C69362, 0x7198540D,
-    0x82F63B78, 0x92A8FC17, 0xA24BB5A6, 0xB21572C9,
-    0xC38D26C4, 0xD3D3E1AB, 0xE330A81A, 0xF36E6F75,
-)
-
-
-def _xufs_crc32c(data: bytes | bytearray | memoryview) -> int:
-    if len(data) == 0:
-        return 0
-    crc = 0xFFFFFFFF
-    tbl = _CRC32C_NIB
-    for b in data:
-        crc = (crc >> 4) ^ tbl[(crc ^ (b & 0x0F)) & 0x0F]
-        crc = (crc >> 4) ^ tbl[(crc ^ ((b >> 4) & 0x0F)) & 0x0F]
-    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
-
-
 def inject_xufs_files(disk_bytes: bytes, extras: list[tuple[str, bytes, int]]) -> bytes:
-    """Return a copy of a XuFS v4 disk image with extra payload files appended into free space."""
-    buf = bytearray(disk_bytes)
-    best_gen = -1
-    best_sup = None
-    for slot in (_XUFS_SUPER_A, _XUFS_SUPER_B):
-        off = slot * 512
-        tup = struct.unpack_from(_XUFS_SUPER_FMT, buf, off)
-        if tup[0] == _XUFS_MAGIC and tup[2] == 4 and _xufs_crc32c(buf[off : off + 60]) == tup[13]:
-            if tup[1] >= best_gen:
-                best_gen = tup[1]
-                best_sup = tup
-    if best_sup is None:
-        raise ValueError("invalid XuFS v4 superblock when injecting installer payloads")
-
-    (
-        _magic, gen, _ver, total_secs, bm_start, bm_secs,
-        in_start, in_secs, d_start, d_secs, fcnt, next_sec, free_secs, _crc,
-    ) = best_sup
-    needed_extra_secs = sum(max(1, (len(data) + 511) // 512) for _p, data, _f in extras)
-    if next_sec + needed_extra_secs > total_secs or free_secs < needed_extra_secs:
-        new_total = ((next_sec + needed_extra_secs + 4096 + 32767) // 32768) * 32768
-        new_bm_secs = (new_total + 4095) // 4096
-        delta = new_bm_secs - bm_secs
-        nbuf = bytearray(new_total * 512)
-        nbuf[: bm_start * 512] = buf[: bm_start * 512]
-        old_in_off = in_start * 512
-        new_in_start = in_start + delta
-        new_in_off = new_in_start * 512
-        new_d_start = d_start + delta
-        nbuf[new_in_off : new_in_off + in_secs * 512] = buf[old_in_off : old_in_off + in_secs * 512]
-        nbuf[new_d_start * 512 : (next_sec + delta) * 512] = buf[d_start * 512 : next_sec * 512]
-        max_ino_g = in_secs * 2
-        for idx in range(max_ino_g):
-            ibase = new_in_off + idx * _XUFS_INODE_SIZE
-            used, sz, ss, sc, flags, dc, ec, mt, pin, nlen, res, raw_nm = struct.unpack_from(
-                _XUFS_INODE_HDR_FMT, nbuf, ibase
-            )
-            if used != 1:
-                continue
-            if (flags & 0x40) != 0:
-                raise ValueError("cannot auto-grow XuFS image containing indirect extents")
-            if ss >= d_start:
-                ss += delta
-                struct.pack_into(
-                    _XUFS_INODE_HDR_FMT, nbuf, ibase,
-                    used, sz, ss, sc, flags, dc, ec, mt, pin, nlen, res, raw_nm,
-                )
-            for ei in range(min(ec, 15)):
-                e_ss, e_sc = struct.unpack_from(_XUFS_EXTENT_FMT, nbuf, ibase + 136 + ei * 8)
-                if e_sc > 0 and e_ss >= d_start:
-                    struct.pack_into(_XUFS_EXTENT_FMT, nbuf, ibase + 136 + ei * 8, e_ss + delta, e_sc)
-        bm_off_new = bm_start * 512
-        for sec in range(0, next_sec + delta):
-            nbuf[bm_off_new + (sec >> 3)] |= 1 << (sec & 7)
-        buf = nbuf
-        total_secs = new_total
-        bm_secs = new_bm_secs
-        in_start = new_in_start
-        d_start = new_d_start
-        d_secs = total_secs - d_start
-        next_sec += delta
-        free_secs = total_secs - next_sec
-    max_inodes = in_secs * 2
-    bm_off = bm_start * 512
-    in_off = in_start * 512
-
-    def _find_free_inode() -> int:
-        for idx in range(max_inodes):
-            used = struct.unpack_from("<I", buf, in_off + idx * _XUFS_INODE_SIZE)[0]
-            if used == 0:
-                return idx
-        raise ValueError(f"No free XuFS inodes left (max={max_inodes})")
-
-    def _find_or_mkdir(parent_ino: int, comp: str) -> int:
-        nonlocal fcnt
-        comp_b = comp.encode("ascii")
-        if not (0 < len(comp_b) <= 95):
-            raise ValueError(f"XuFS component invalid: {comp}")
-        for idx in range(max_inodes):
-            ibase = in_off + idx * _XUFS_INODE_SIZE
-            used, _sz, _ss, _sc, flags, _dc, _ec, _mt, pin, nlen, _res, raw_nm = struct.unpack_from(
-                _XUFS_INODE_HDR_FMT, buf, ibase
-            )
-            if used == 1 and pin == parent_ino and (flags & 4) != 0 and nlen == len(comp_b):
-                if raw_nm[:nlen] == comp_b:
-                    return idx
-        new_idx = _find_free_inode()
-        ibase = in_off + new_idx * _XUFS_INODE_SIZE
-        name_padded = comp_b + b"\x00" * (96 - len(comp_b))
-        struct.pack_into(
-            _XUFS_INODE_HDR_FMT, buf, ibase,
-            1, 0, 0, 0, 4, 0, 0, 0, parent_ino, len(comp_b), 0, name_padded,
-        )
-        fcnt += 1
-        return new_idx
-
-    for guest_path, data, flags in extras:
-        parts = [p for p in guest_path.split("/") if p and p != "."]
-        if not parts:
-            raise ValueError(f"XuFS guest path invalid: {guest_path}")
-        cur_parent = 0
-        for seg in parts[:-1]:
-            cur_parent = _find_or_mkdir(cur_parent, seg)
-        base_b = parts[-1].encode("ascii")
-        if not (0 < len(base_b) <= 95):
-            raise ValueError(f"XuFS guest path component length invalid: {guest_path}")
-        sec_cnt = max(1, (len(data) + 511) // 512)
-        if free_secs < sec_cnt or next_sec + sec_cnt > total_secs:
-            raise ValueError(f"Insufficient free space in XuFS image for {guest_path} ({sec_cnt} > {free_secs})")
-
-        free_idx = _find_free_inode()
-        buf[next_sec * 512 : next_sec * 512 + len(data)] = data
-        if len(data) % 512 != 0:
-            pad_start = next_sec * 512 + len(data)
-            pad_len = 512 - (len(data) % 512)
-            buf[pad_start : pad_start + pad_len] = b"\x00" * pad_len
-        for sec in range(next_sec, next_sec + sec_cnt):
-            buf[bm_off + (sec >> 3)] |= 1 << (sec & 7)
-
-        ibase = in_off + free_idx * _XUFS_INODE_SIZE
-        name_padded = base_b + b"\x00" * (96 - len(base_b))
-        file_crc = _xufs_crc32c(data)
-        struct.pack_into(
-            _XUFS_INODE_HDR_FMT,
-            buf,
-            ibase,
-            1,
-            len(data),
-            next_sec,
-            sec_cnt,
-            flags,
-            file_crc,
-            1,
-            0,
-            cur_parent,
-            len(base_b),
-            0,
-            name_padded,
-        )
-        struct.pack_into(_XUFS_EXTENT_FMT, buf, ibase + 136, next_sec, sec_cnt)
-        fcnt += 1
-        next_sec += sec_cnt
-        free_secs -= sec_cnt
-
-    for step, slot in ((1, _XUFS_SUPER_A), (2, _XUFS_SUPER_B)):
-        prefix = struct.pack(
-            _XUFS_SUPER_PREFIX_FMT,
-            _XUFS_MAGIC,
-            gen + step,
-            4,
-            total_secs,
-            bm_start,
-            bm_secs,
-            in_start,
-            in_secs,
-            d_start,
-            d_secs,
-            fcnt,
-            next_sec,
-            free_secs,
-        )
-        raw_sb = prefix + struct.pack("<I", _xufs_crc32c(prefix))
-        off = slot * 512
-        buf[off : off + 64] = raw_sb
-    return bytes(buf)
+    """Delegate XuFS v5 (XUFS0050) image injection to scripts/mkdisk.py."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from mkdisk import inject_xufs_files as _mkdisk_inject
+    return _mkdisk_inject(disk_bytes, extras)
 
 
 def build_x86_64_iso(ver: str, commit: str, build_dir: Path, out_dir: Path) -> int:

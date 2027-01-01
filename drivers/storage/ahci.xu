@@ -55,6 +55,7 @@ const AHCI_SATA_SIG = 0x00000101
 const AHCI_FIS_TYPE_REG_H2D = 0x27
 const AHCI_ATA_CMD_READ_DMA_EXT = 0x25
 const AHCI_ATA_CMD_WRITE_DMA_EXT = 0x35
+const AHCI_ATA_CMD_FLUSH_CACHE_EXT = 0xEA
 const AHCI_ATA_CMD_IDENTIFY = 0xEC
 
 // ext2 parsing is delegated to cross-arch `@xuos/xkernel` (`xkernel/block_fs.xu` & `xkernel/vfs.xu`).
@@ -238,7 +239,7 @@ fn ahci_issue_cmd(
     device_byte u8,
     is_write bool
 ) bool {
-    if byte_count == u32(0) || (byte_count & u32(1)) != u32(0) {
+    if (byte_count & u32(1)) != u32(0) {
         << false
     }
     if !ahci_wait_port_idle(pbase) {
@@ -257,10 +258,14 @@ fn ahci_issue_cmd(
         if is_write {
             hdr_flags = hdr_flags | u16(0x40)
         }
+        $prdtl := u16(1)
+        if byte_count == u32(0) {
+            prdtl = u16(0)
+        }
         hdr := clb_kva as *raw AhciCmdHeader
         *hdr = AhciCmdHeader{
             flags: hdr_flags,
-            prdtl: u16(1),
+            prdtl: prdtl,
             prdbc: u32(0),
             ctba: u32(ctba_pa & u64(0xFFFFFFFF)),
             ctbau: u32(ctba_pa >> u64(32)),
@@ -294,12 +299,14 @@ fn ahci_issue_cmd(
             rsv3: u8(0)
         }
 
-        prdt := (ctba_kva + u64(0x80)) as *raw AhciPrdtEntry
-        *prdt = AhciPrdtEntry{
-            dba: u32(buf_pa & u64(0xFFFFFFFF)),
-            dbau: u32(buf_pa >> u64(32)),
-            rsv: u32(0),
-            dbc: (byte_count - u32(1)) | u32(0x80000000)
+        if byte_count > u32(0) {
+            prdt := (ctba_kva + u64(0x80)) as *raw AhciPrdtEntry
+            *prdt = AhciPrdtEntry{
+                dba: u32(buf_pa & u64(0xFFFFFFFF)),
+                dbau: u32(buf_pa >> u64(32)),
+                rsv: u32(0),
+                dbc: (byte_count - u32(1)) | u32(0x80000000)
+            }
         }
     }
 
@@ -635,13 +642,47 @@ pub fn ahci_has_controller() bool {
     }
 }
 
+pub fn ahci_flush() bool {
+    unsafe {
+        if ahci_state.ready == u64(0) {
+            << false
+        }
+        guard := ahci_state.lock.acquire()
+        $saved_cr3 := u64(0)
+        switched := storage_enter_kernel_mmio_cr3(($&saved_cr3) as *raw u64)
+        ok := ahci_issue_cmd(
+            ahci_state.abar,
+            ahci_state.port,
+            ahci_state.port_base,
+            ahci_state.clb_pa,
+            ahci_state.ctba_pa,
+            u64(0),
+            u32(0),
+            u8(AHCI_ATA_CMD_FLUSH_CACHE_EXT),
+            u64(0),
+            u16(0),
+            u8(0x40),
+            false
+        )
+        storage_leave_kernel_mmio_cr3(switched, saved_cr3)
+        << ok
+    }
+}
+
+fn ahci_blk_flush_cb(dev_id u32) int {
+    _ := dev_id
+    if ahci_flush() { << 1 }
+    << 0
+}
+
 pub fn ahci_blk_ops() xkernel.BlkDevOps {
     << xkernel.BlkDevOps{
         dev_id: ahci_port(),
         sector_bytes: u32(AHCI_SECTOR_SIZE),
         total_sectors: ahci_sectors(),
         read_sectors: ahci_blk_read_cb,
-        write_sectors: ahci_blk_write_cb
+        write_sectors: ahci_blk_write_cb,
+        flush_dev: ahci_blk_flush_cb
     }
 }
 

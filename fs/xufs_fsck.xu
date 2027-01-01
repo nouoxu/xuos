@@ -1,0 +1,235 @@
+@xuos/fs
+$freestanding
+
+#core/mem
+#xuos/hal/pmm
+
+// Online/Offline XuFS v5 Consistency Checker & Repair (`fs_fsck`).
+// Verifies dual Superblocks, full Merkle B+Tree CRCs & strict key ordering across
+// ROOT_TREE, REFCOUNT_TREE, CSUM_TREE, and every Subvolume FS_TREE, AG-Dir bitmap
+// CRCs & free-block accounting, and orphan inode reclamation.
+
+struct FsckStats {
+    nodes_ok u64
+    nodes_bad u64
+    inodes_seen u64
+    extents_seen u64
+    orphans_cleaned u64
+    ag_bad u64
+}
+
+fn fsck_verify_btree_node(v *raw XuFsVolume, ptr *raw XuFsBlockPtr, tree_kind u8, prev_key *raw XuFsKey, has_prev *raw bool, stats *raw FsckStats, depth int) bool {
+    unsafe {
+        if depth > XUFS_BTREE_MAX_HEIGHT {
+            (*stats).nodes_bad += u64(1)
+            << false
+        }
+        if (*ptr).blk == u64(0) { << true }
+        if (*ptr).blk < (*v).super.data_start_blk || (*ptr).blk >= (*v).super.total_blocks {
+            (*stats).nodes_bad += u64(1)
+            << false
+        }
+        slot := bt_node_get(v, (*ptr).blk, (*ptr).crc32c, (*ptr).level, tree_kind)
+        if slot < 0 {
+            (*stats).nodes_bad += u64(1)
+            << false
+        }
+        bt_node_pin(v, slot)
+        np := bt_node_ptr(v, slot)
+        hdr := np as *raw XuFsBtreeHdr
+        n := int((*hdr).nitems)
+        $ok := true
+        if (*hdr).level == u8(0) {
+            for i in 0:n {
+                sl := bt_leaf_slot_ptr(np, i)
+                if *has_prev && fs_key_cmp(((sl as usize) + usize(offsetof(XuFsLeafSlot, key))) as *raw XuFsKey, prev_key) <= 0 {
+                    (*stats).nodes_bad += u64(1)
+                    ok = false
+                }
+                *prev_key = (*sl).key
+                *has_prev = true
+                if tree_kind == XUFS_TREE_FS {
+                    if (*sl).key.kind == XUFS_ITEM_INODE {
+                        (*stats).inodes_seen += u64(1)
+                    } else if (*sl).key.kind == XUFS_ITEM_EXTENT {
+                        (*stats).extents_seen += u64(1)
+                        if int((*sl).data_len) == sizeof(XuFsExtentV5) {
+                            ext := ((np as usize) + usize((*sl).data_off)) as *raw XuFsExtentV5
+                            if ((*ext).flags & (XUFS_EXT_INLINE | XUFS_EXT_HOLE)) == u32(0) {
+                                if (*ext).phys_blk < (*v).super.data_start_blk || (*ext).phys_blk + u64((*ext).block_count) > (*v).super.total_blocks {
+                                    (*stats).nodes_bad += u64(1)
+                                    ok = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for i in 0:n {
+                ep := bt_int_entry_ptr(np, i)
+                if i > 0 {
+                    prev_ep := bt_int_entry_ptr(np, i - 1)
+                    if fs_key_cmp(((ep as usize) + usize(offsetof(XuFsPtrEntry, key))) as *raw XuFsKey, ((prev_ep as usize) + usize(offsetof(XuFsPtrEntry, key))) as *raw XuFsKey) <= 0 {
+                        (*stats).nodes_bad += u64(1)
+                        ok = false
+                    }
+                }
+                $cp := XuFsBlockPtr{
+                    blk: (*ep).child_blk,
+                    txg: (*ep).child_txg,
+                    crc32c: (*ep).child_crc32c,
+                    level: (*ep).child_level,
+                    flags: u8(0),
+                    pad: u16(0),
+                    reserved: u64(0)
+                }
+                if !fsck_verify_btree_node(v, ($&cp) as *raw XuFsBlockPtr, tree_kind, prev_key, has_prev, stats, depth + 1) {
+                    ok = false
+                }
+            }
+        }
+        bt_node_unpin(v, slot)
+        if ok { (*stats).nodes_ok += u64(1) }
+        << ok
+    }
+}
+
+fn fsck_verify_tree(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, stats *raw FsckStats) bool {
+    $pk := fs_key_zero()
+    $hp := false
+    unsafe { << fsck_verify_btree_node(v, root, tree_kind, ($&pk) as *raw XuFsKey, ($&hp) as *raw bool, stats, 0) }
+}
+
+fn fsck_verify_ag_dir(v *raw XuFsVolume, ptr *raw XuFsBlockPtr, level int, stats *raw FsckStats) bool {
+    unsafe {
+        if level < 0 || level > 3 {
+            (*stats).ag_bad += u64(1)
+            << false
+        }
+        if (*ptr).blk == u64(0) { << true }
+        if (*ptr).blk < (*v).super.data_start_blk || (*ptr).blk >= (*v).super.total_blocks {
+            (*stats).ag_bad += u64(1)
+            << false
+        }
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) { << false }
+        fp := vol_kva(fpa)
+        if !vol_read_blk(v, (*ptr).blk, fp) {
+            pmm.pmm_free_frame(fpa)
+            (*stats).ag_bad += u64(1)
+            << false
+        }
+        if (*ptr).crc32c != u32(0) && fs_crc32c(fp, usize(XUFS_BLOCK_BYTES)) != (*ptr).crc32c {
+            pmm.pmm_free_frame(fpa)
+            (*stats).ag_bad += u64(1)
+            << false
+        }
+        $ok := true
+        if level == 0 {
+            bm_pa := pmm.pmm_alloc_frame()
+            if bm_pa != u64(0) {
+                bp := vol_kva(bm_pa)
+                for i in 0:XUFS_AG_DIR_FANOUT {
+                    dp := ((fp as usize) + usize(i * 32)) as *raw XuFsAgDesc
+                    if (*dp).bitmap_blk != u64(0) {
+                        if !vol_read_blk(v, (*dp).bitmap_blk, bp) {
+                            (*stats).ag_bad += u64(1)
+                            ok = false
+                        } else if (*dp).bitmap_crc32c != u32(0) && fs_crc32c(bp, usize(XUFS_BLOCK_BYTES)) != (*dp).bitmap_crc32c {
+                            (*stats).ag_bad += u64(1)
+                            ok = false
+                        }
+                    }
+                }
+                pmm.pmm_free_frame(bm_pa)
+            }
+        } else {
+            for i in 0:XUFS_AG_DIR_FANOUT {
+                cp := ((fp as usize) + usize(i * 32)) as *raw XuFsBlockPtr
+                if (*cp).blk != u64(0) {
+                    if !fsck_verify_ag_dir(v, cp, level - 1, stats) { ok = false }
+                }
+            }
+        }
+        pmm.pmm_free_frame(fpa)
+        << ok
+    }
+}
+
+pub fn fs_fsck(repair bool) bool {
+    v := vol_cur()
+    if (v as usize) == usize(0) { << false }
+    unsafe {
+        if (*v).mounted == u32(0) { << false }
+        (*v).rw_lock.write_lock()
+        // Flush any pending in-memory TXG mutations so on-disk CRC pointers match live state.
+        if !xufs_txg_commit(v) {
+            (*v).rw_lock.write_unlock()
+            << false
+        }
+        // Check dual superblocks A and B
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) {
+            (*v).rw_lock.write_unlock()
+            << false
+        }
+        fp := vol_kva(fpa)
+        a_ok := vol_read_blk(v, XUFS_SUPER_BLK_A, fp) && fs_super_validate(fp as *raw XuFsSuperV5)
+        b_ok := vol_read_blk(v, XUFS_SUPER_BLK_B, fp) && fs_super_validate(fp as *raw XuFsSuperV5)
+        pmm.pmm_free_frame(fpa)
+        if !a_ok && !b_ok {
+            (*v).rw_lock.write_unlock()
+            << false
+        }
+        $st := FsckStats{nodes_ok: u64(0), nodes_bad: u64(0), inodes_seen: u64(0), extents_seen: u64(0), orphans_cleaned: u64(0), ag_bad: u64(0)}
+        stp := ($&st) as *raw FsckStats
+        $ok := true
+        if !fsck_verify_tree(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, root_tree))) as *raw XuFsBlockPtr, XUFS_TREE_ROOT, stp) { ok = false }
+        if !fsck_verify_tree(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, refcount_tree))) as *raw XuFsBlockPtr, XUFS_TREE_REFCOUNT, stp) { ok = false }
+        if !fsck_verify_tree(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM, stp) { ok = false }
+        if !fsck_verify_tree(v, ((v as usize) + usize(offsetof(XuFsVolume, active_fs_root))) as *raw XuFsBlockPtr, XUFS_TREE_FS, stp) { ok = false }
+        if !fsck_verify_ag_dir(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, ag_dir_root))) as *raw XuFsBlockPtr, int((*v).super.ag_dir_root.level), stp) { ok = false }
+        // Verify backup superblock & repair stale primary slot if requested
+        if repair {
+            if !a_ok || !b_ok {
+                (*v).super.super_crc32c = fs_crc32c(((v as usize) + usize(offsetof(XuFsVolume, super))) as *raw u8, usize(4092))
+                if !a_ok { _ := vol_write_blk(v, XUFS_SUPER_BLK_A, ((v as usize) + usize(offsetof(XuFsVolume, super))) as *raw u8) }
+                if !b_ok { _ := vol_write_blk(v, XUFS_SUPER_BLK_B, ((v as usize) + usize(offsetof(XuFsVolume, super))) as *raw u8) }
+                _ := vol_flush_dev(v)
+            }
+            // Scan orphan items under {oid: 0, kind: XUFS_ITEM_ORPHAN, offset: ino}
+            $cur := XuFsKey{oid: u64(0), kind: XUFS_ITEM_ORPHAN, offset: u64(0)}
+            $fk := fs_key_zero()
+            $dummy := [8]u8{}
+            $dl := 0
+            $loops := 0
+            while loops < 4096 {
+                loops += 1
+                if !bt_seek_ge(v, ((v as usize) + usize(offsetof(XuFsVolume, active_fs_root))) as *raw XuFsBlockPtr, XUFS_TREE_FS, ($&cur) as *raw XuFsKey, ($&fk) as *raw XuFsKey, ($&dummy[0]) as *raw u8, 8, ($&dl) as *raw int) {
+                    <-
+                }
+                if fk.oid != u64(0) || fk.kind != XUFS_ITEM_ORPHAN {
+                    <-
+                }
+                pins := vol_pins_base(v)
+                $pinned := false
+                for pi in 0:XUFS_OPEN_PINS_CAP {
+                    pp := ((pins as usize) + usize(pi * sizeof(XuFsOpenPin))) as *raw XuFsOpenPin
+                    if (*pp).ino == fk.offset && (*pp).refs > u32(0) { pinned = true <- }
+                }
+                if !pinned {
+                    _ := bt_delete(v, ((v as usize) + usize(offsetof(XuFsVolume, active_fs_root))) as *raw XuFsBlockPtr, XUFS_TREE_FS, (*v).active_subvol_id, ($&fk) as *raw XuFsKey)
+                    _ := fs_free_all_inode_items(v, fk.offset)
+                    st.orphans_cleaned += u64(1)
+                }
+                cur = XuFsKey{oid: u64(0), kind: XUFS_ITEM_ORPHAN, offset: fk.offset + u64(1)}
+            }
+            if st.orphans_cleaned > u64(0) {
+                _ := xufs_txg_commit(v)
+            }
+        }
+        (*v).rw_lock.write_unlock()
+        << ok && st.nodes_bad == u64(0) && st.ag_bad == u64(0)
+    }
+}

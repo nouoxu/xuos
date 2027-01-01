@@ -191,6 +191,12 @@ fn x64_xufs_write_cb(dev_id u32, lba u64, count int, src *raw u8) int {
     << 0
 }
 
+fn x64_xufs_flush_cb(dev_id u32) int {
+    _ := dev_id
+    if storage.blk_flush() { << 1 }
+    << 0
+}
+
 fn x64_try_mount_xufs_ops(ops xkernel.BlkDevOps, bus_kind u8, check_gpt bool, check_raw bool) bool {
     if check_gpt {
         $pe := xkernel.GptPartitionEntry{
@@ -595,7 +601,8 @@ fn main() int {
             sector_bytes: u32(512),
             total_sectors: mod_bytes / u64(512),
             read_sectors: x64_ramdisk_read_cb,
-            write_sectors: x64_ramdisk_write_cb
+            write_sectors: x64_ramdisk_write_cb,
+            flush_dev: xkernel.blkfs_nop_flush
         })
         if fs.fs_mount() {
             root_mounted = true
@@ -632,7 +639,8 @@ fn main() int {
                 sector_bytes: u32(512),
                 total_sectors: storage.blk_capacity_sectors(),
                 read_sectors: x64_xufs_read_cb,
-                write_sectors: x64_xufs_write_cb
+                write_sectors: x64_xufs_write_cb,
+                flush_dev: x64_xufs_flush_cb
             })
             if fs.fs_mount() {
                 root_mounted = true

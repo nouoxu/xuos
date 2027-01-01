@@ -1,0 +1,421 @@
+@xuos/fs
+$freestanding
+
+#core/mem
+#xuos/hal/pmm
+
+// XuFS v5 CSUM_TAG_TREE, 4-Way Tier-1 + Optional Highmem Tier-2 Page Cache,
+// ZIL ("XZIL0050") Write-Ahead Ring, and Atomic 7-Step CoW TXG Commit Protocol.
+
+const CSUM_CRC_PER_CHUNK = 256  // 256 x 4B = 1024B leaf item
+const CSUM_TAG_PER_CHUNK = 64   // 64 x 16B = 1024B leaf item
+
+pub fn csum_get_crc32c(v *raw XuFsVolume, phys_blk u64, out_crc *raw u32) bool {
+    unsafe {
+        if (*v).super.csum_tree.blk == u64(0) { << false }
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) { << false }
+        fp := vol_kva(fpa)
+        $k := XuFsKey{oid: u64(0), kind: XUFS_CSUM_KIND_CRC32C, offset: phys_blk & (0xFFFFFFFFFFFFFFFFu64 ^ u64(255))}
+        $fl := 0
+        ok := bt_lookup_copy(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM, ($&k) as *raw XuFsKey, fp, 1024, ($&fl) as *raw int)
+        if ok && fl == 1024 {
+            idx := int(phys_blk & u64(255))
+            val := *(((fp as usize) + usize(idx * 4)) as *raw u32)
+            pmm.pmm_free_frame(fpa)
+            if val == u32(0) { << false }
+            *out_crc = val
+            << true
+        }
+        pmm.pmm_free_frame(fpa)
+    }
+    << false
+}
+
+pub fn csum_set_crc32c(v *raw XuFsVolume, phys_blk u64, crc u32) bool {
+    unsafe {
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) { << false }
+        fp := vol_kva(fpa)
+        mem.memset(fp, u8(0), 1024)
+        $k := XuFsKey{oid: u64(0), kind: XUFS_CSUM_KIND_CRC32C, offset: phys_blk & (0xFFFFFFFFFFFFFFFFu64 ^ u64(255))}
+        $fl := 0
+        _ := bt_lookup_copy(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM, ($&k) as *raw XuFsKey, fp, 1024, ($&fl) as *raw int)
+        idx := int(phys_blk & u64(255))
+        *(((fp as usize) + usize(idx * 4)) as *raw u32) = crc
+        ok := bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM, u64(0), ($&k) as *raw XuFsKey, fp, 1024)
+        pmm.pmm_free_frame(fpa)
+        << ok
+    }
+}
+
+pub fn csum_get_aead_tag(v *raw XuFsVolume, phys_blk u64, out_tag16 *raw u8) bool {
+    unsafe {
+        if (*v).super.csum_tree.blk == u64(0) { << false }
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) { << false }
+        fp := vol_kva(fpa)
+        $k := XuFsKey{oid: u64(0), kind: XUFS_CSUM_KIND_AEAD, offset: phys_blk & (0xFFFFFFFFFFFFFFFFu64 ^ u64(63))}
+        $fl := 0
+        ok := bt_lookup_copy(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM, ($&k) as *raw XuFsKey, fp, 1024, ($&fl) as *raw int)
+        if ok && fl == 1024 {
+            idx := int(phys_blk & u64(63))
+            mem.memcpy(out_tag16, ((fp as usize) + usize(idx * 16)) as *raw u8, 16)
+            pmm.pmm_free_frame(fpa)
+            << true
+        }
+        pmm.pmm_free_frame(fpa)
+    }
+    << false
+}
+
+pub fn csum_set_aead_tag(v *raw XuFsVolume, phys_blk u64, tag16 *raw u8) bool {
+    unsafe {
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) { << false }
+        fp := vol_kva(fpa)
+        mem.memset(fp, u8(0), 1024)
+        $k := XuFsKey{oid: u64(0), kind: XUFS_CSUM_KIND_AEAD, offset: phys_blk & (0xFFFFFFFFFFFFFFFFu64 ^ u64(63))}
+        $fl := 0
+        _ := bt_lookup_copy(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM, ($&k) as *raw XuFsKey, fp, 1024, ($&fl) as *raw int)
+        idx := int(phys_blk & u64(63))
+        mem.memcpy(((fp as usize) + usize(idx * 16)) as *raw u8, tag16, 16)
+        ok := bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, csum_tree))) as *raw XuFsBlockPtr, XUFS_TREE_CSUM, u64(0), ($&k) as *raw XuFsKey, fp, 1024)
+        pmm.pmm_free_frame(fpa)
+        << ok
+    }
+}
+
+// ===== 4-Way Set-Associative Tier-1 Page Cache + Highmem Tier-2 Cache =====
+
+fn pcache_set_base(ino u64, lblk u64) int {
+    h := (ino * 0x9E3779B97F4A7C15u64) ^ (lblk * 0xBF58476D1CE4E5B9u64)
+    << int((h >> u64(4)) & u64(XUFS_PCACHE_SETS - 1)) * XUFS_PCACHE_WAYS
+}
+
+pub fn pcache_invalidate_all(v *raw XuFsVolume) {
+    unsafe {
+        _g := (*v).cache_lock.acquire()
+        for i in 0:XUFS_PCACHE_SLOTS {
+            if (*v).pcache_tags[i].valid != u8(0) && ((*v).pcache_tags[i].flags & XUFS_EXT_ENCRYPTED) != u32(0) {
+                mem.memset(vol_kva((*v).pcache_pa[i]), u8(0), XUFS_BLOCK_BYTES)
+            }
+            (*v).pcache_tags[i].valid = u8(0)
+            (*v).pcache_tags[i].dirty = u8(0)
+            (*v).pcache_tags[i].ino = u64(0)
+            (*v).pcache_tags[i].lblk = u64(0)
+            (*v).pcache_tags[i].phys_blk = u64(0)
+            (*v).pcache_tags[i].flags = u32(0)
+        }
+        // Also clear Tier-2 directory tags without freeing pages (reused cleanly)
+        if (*v).ext_pcache_slots > 0 {
+            for di in 0:XUFS_PCACHE_EXT_DIRS {
+                dpa := (*v).ext_pcache_dir[di]
+                if dpa != u64(0) {
+                    dkva := vol_kva(dpa)
+                    for ei in 0:128 {
+                        *(((dkva as usize) + usize(ei * 32 + 16)) as *raw u64) = u64(0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn pcache_invalidate_ino(v *raw XuFsVolume, ino u64) {
+    unsafe {
+        _g := (*v).cache_lock.acquire()
+        for i in 0:XUFS_PCACHE_SLOTS {
+            if (*v).pcache_tags[i].valid != u8(0) && (*v).pcache_tags[i].ino == ino {
+                if ((*v).pcache_tags[i].flags & XUFS_EXT_ENCRYPTED) != u32(0) {
+                    mem.memset(vol_kva((*v).pcache_pa[i]), u8(0), XUFS_BLOCK_BYTES)
+                }
+                (*v).pcache_tags[i].valid = u8(0)
+                (*v).pcache_tags[i].dirty = u8(0)
+            }
+        }
+    }
+}
+
+pub fn pcache_ext_init_locked(v *raw XuFsVolume) {
+    unsafe {
+        if (*v).ext_pcache_inited != u8(0) || !vol_ext_highmem_flag() { << }
+        if pmm.pmm_highmem_free_frames() < 128 { << }
+        (*v).ext_pcache_inited = u8(1)
+        // Allocate Tier-2 strictly from ZONE_HIGH when available; enabled for ALL volume sizes.
+        $total := 0
+        for di in 0:XUFS_PCACHE_EXT_DIRS {
+            if pmm.pmm_highmem_free_frames() < 128 { <- }
+            dpa := pmm.pmm_alloc_frame()
+            if dpa == u64(0) { <- }
+            mem.memset(vol_kva(dpa), u8(0), XUFS_BLOCK_BYTES)
+            *(((v as usize) + usize(offsetof(XuFsVolume, ext_pcache_dir)) + usize(di * 8)) as *raw u64) = dpa
+            dkva := vol_kva(dpa)
+            for ei in 0:128 {
+                if pmm.pmm_highmem_free_frames() < 32 {
+                    if total == 0 {
+                        pmm.pmm_free_frame(dpa)
+                        *(((v as usize) + usize(offsetof(XuFsVolume, ext_pcache_dir)) + usize(di * 8)) as *raw u64) = u64(0)
+                    }
+                    (*v).ext_pcache_slots = total
+                    <<
+                }
+                fpa := pmm.pmm_alloc_user_frame()
+                if fpa == u64(0) {
+                    if total == 0 {
+                        pmm.pmm_free_frame(dpa)
+                        *(((v as usize) + usize(offsetof(XuFsVolume, ext_pcache_dir)) + usize(di * 8)) as *raw u64) = u64(0)
+                    }
+                    (*v).ext_pcache_slots = total
+                    <<
+                }
+                // Entry layout (32B): {ino: u64, lblk: u64, valid: u64, fpa: u64}
+                *(((dkva as usize) + usize(ei * 32 + 24)) as *raw u64) = fpa
+                total += 1
+            }
+        }
+        (*v).ext_pcache_slots = total
+    }
+}
+
+pub fn pcache_ext_lookup_copy(v *raw XuFsVolume, ino u64, lblk u64, dst *raw u8) bool {
+    unsafe {
+        if (*v).ext_pcache_slots <= 0 { << false }
+        h := (ino * 0x9E3779B97F4A7C15u64) ^ lblk
+        di := int(h & u64(XUFS_PCACHE_EXT_DIRS - 1))
+        ei := int((h >> u64(4)) & u64(127))
+        dpa := (*v).ext_pcache_dir[di]
+        if dpa == u64(0) { << false }
+        ep := ((vol_kva(dpa) as usize) + usize(ei * 32)) as *raw u64
+        if *(((ep as usize) + usize(16)) as *raw u64) != u64(0) && *ep == ino && *(((ep as usize) + usize(8)) as *raw u64) == lblk {
+            fpa := *(((ep as usize) + usize(24)) as *raw u64)
+            if fpa != u64(0) {
+                mem.memcpy(dst, vol_kva(fpa), XUFS_BLOCK_BYTES)
+                << true
+            }
+        }
+    }
+    << false
+}
+
+pub fn pcache_ext_insert(v *raw XuFsVolume, ino u64, lblk u64, src *raw u8) {
+    unsafe {
+        if (*v).ext_pcache_slots <= 0 { << }
+        h := (ino * 0x9E3779B97F4A7C15u64) ^ lblk
+        di := int(h & u64(XUFS_PCACHE_EXT_DIRS - 1))
+        ei := int((h >> u64(4)) & u64(127))
+        dpa := (*v).ext_pcache_dir[di]
+        if dpa == u64(0) { << }
+        ep := ((vol_kva(dpa) as usize) + usize(ei * 32)) as *raw u64
+        fpa := *(((ep as usize) + usize(24)) as *raw u64)
+        if fpa == u64(0) { << }
+        *ep = ino
+        *(((ep as usize) + usize(8)) as *raw u64) = lblk
+        *(((ep as usize) + usize(16)) as *raw u64) = u64(1)
+        mem.memcpy(vol_kva(fpa), src, XUFS_BLOCK_BYTES)
+    }
+}
+
+pub fn pcache_lookup_copy(v *raw XuFsVolume, ino u64, lblk u64, phys_blk u64, dst *raw u8) bool {
+    unsafe {
+        _g := (*v).cache_lock.acquire()
+        base := pcache_set_base(ino, lblk)
+        for w in 0:XUFS_PCACHE_WAYS {
+            s := base + w
+            if (*v).pcache_tags[s].valid != u8(0) && (*v).pcache_tags[s].ino == ino && (*v).pcache_tags[s].lblk == lblk && (*v).pcache_tags[s].phys_blk == phys_blk {
+                (*v).cache_tick += u64(1)
+                (*v).pcache_tags[s].lru_tick = (*v).cache_tick
+                (*v).cache_hits += u64(1)
+                mem.memcpy(dst, vol_kva((*v).pcache_pa[s]), XUFS_BLOCK_BYTES)
+                << true
+            }
+        }
+        if pcache_ext_lookup_copy(v, ino, lblk, dst) {
+            (*v).cache_hits += u64(1)
+            << true
+        }
+        (*v).cache_misses += u64(1)
+    }
+    << false
+}
+
+pub fn pcache_insert(v *raw XuFsVolume, ino u64, lblk u64, phys_blk u64, write_txg u64, flags u32, src *raw u8) {
+    unsafe {
+        _g := (*v).cache_lock.acquire()
+        base := pcache_set_base(ino, lblk)
+        $victim := base
+        $best_t := 0xFFFFFFFFFFFFFFFFu64
+        for w in 0:XUFS_PCACHE_WAYS {
+            s := base + w
+            if (*v).pcache_tags[s].valid != u8(0) && (*v).pcache_tags[s].ino == ino && (*v).pcache_tags[s].lblk == lblk {
+                victim = s
+                <-
+            }
+            if (*v).pcache_tags[s].valid == u8(0) {
+                victim = s
+                <-
+            }
+            if (*v).pcache_tags[s].lru_tick < best_t {
+                best_t = (*v).pcache_tags[s].lru_tick
+                victim = s
+            }
+        }
+        // Push evicted clean plaintext block to Tier-2 if enabled
+        if (*v).pcache_tags[victim].valid != u8(0) && ((*v).pcache_tags[victim].flags & XUFS_EXT_ENCRYPTED) == u32(0) {
+            if (*v).ext_pcache_inited == u8(0) && vol_ext_highmem_flag() {
+                pcache_ext_init_locked(v)
+            }
+            pcache_ext_insert(v, (*v).pcache_tags[victim].ino, (*v).pcache_tags[victim].lblk, vol_kva((*v).pcache_pa[victim]))
+        }
+        (*v).cache_tick += u64(1)
+        (*v).pcache_tags[victim].valid = u8(1)
+        (*v).pcache_tags[victim].dirty = u8(0)
+        (*v).pcache_tags[victim].flags = flags
+        (*v).pcache_tags[victim].ino = ino
+        (*v).pcache_tags[victim].lblk = lblk
+        (*v).pcache_tags[victim].phys_blk = phys_blk
+        (*v).pcache_tags[victim].write_txg = write_txg
+        (*v).pcache_tags[victim].lru_tick = (*v).cache_tick
+        mem.memcpy(vol_kva((*v).pcache_pa[victim]), src, XUFS_BLOCK_BYTES)
+    }
+}
+
+// ===== ZIL ("XZIL0050") Write-Ahead Intent Ring =====
+
+pub fn zil_append_record(v *raw XuFsVolume, ino u64, op u32, file_off u64, file_size u64, flags u32) bool {
+    unsafe {
+        zblks := (*v).super.zil_blocks
+        if zblks == u32(0) { << true }
+        total_slots := zblks << u32(6)
+        if total_slots == u32(0) { << true }
+        $idx := (*v).zil_write_idx
+        if idx >= total_slots { idx = u32(0) }
+        $nxt := idx + u32(1)
+        if nxt >= total_slots { nxt = u32(0) }
+        (*v).zil_write_idx = nxt
+        zblk := u64((*v).super.zil_start_blk) + u64(idx >> u32(6))
+        zoff := int(idx & u32(63)) * sizeof(XuFsZilRecord)
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) { << false }
+        fp := vol_kva(fpa)
+        if !vol_read_blk(v, zblk, fp) {
+            mem.memset(fp, u8(0), XUFS_BLOCK_BYTES)
+        }
+        seq := (*v).zil_next_seq
+        (*v).zil_next_seq = seq + u64(1)
+        rec := ((fp as usize) + usize(zoff)) as *raw XuFsZilRecord
+        (*rec).magic = XUFS_ZIL_MAGIC
+        (*rec).txg = (*v).cur_txg
+        (*rec).seq = seq
+        (*rec).ino = ino
+        (*rec).op = op
+        (*rec).data_len = u32(0)
+        (*rec).file_off = file_off
+        (*rec).file_size = file_size
+        (*rec).flags = flags
+        (*rec).crc32c = fs_crc32c(rec as *raw u8, usize(60))
+        ok := vol_write_blk(v, zblk, fp)
+        pmm.pmm_free_frame(fpa)
+        << ok
+    }
+}
+
+pub fn zil_replay_on_mount(v *raw XuFsVolume) {
+    unsafe {
+        if (*v).super.zil_blocks == u32(0) { << }
+        fpa := pmm.pmm_alloc_frame()
+        if fpa == u64(0) { << }
+        fp := vol_kva(fpa)
+        $max_seq := (*v).super.zil_checkpoint_seq
+        $best_idx := u32(0)
+        $found_uncommitted := u64(0)
+        $bi := u32(0)
+        while bi < (*v).super.zil_blocks {
+            zblk := u64((*v).super.zil_start_blk) + u64(bi)
+            if vol_read_blk(v, zblk, fp) {
+                for si in 0:64 {
+                    rec := ((fp as usize) + usize(si * sizeof(XuFsZilRecord))) as *raw XuFsZilRecord
+                    if (*rec).magic == XUFS_ZIL_MAGIC && fs_crc32c(rec as *raw u8, usize(60)) == (*rec).crc32c {
+                        if (*rec).seq >= max_seq {
+                            max_seq = (*rec).seq + u64(1)
+                            tot_s := (*v).super.zil_blocks << u32(6)
+                            $nb := bi * u32(64) + u32(si) + u32(1)
+                            if nb >= tot_s { nb = u32(0) }
+                            best_idx = nb
+                        }
+                        if (*rec).txg > (*v).super.txg && (*rec).seq >= (*v).super.zil_checkpoint_seq {
+                            found_uncommitted += u64(1)
+                        }
+                    }
+                }
+            }
+            bi += u32(1)
+        }
+        (*v).zil_next_seq = max_seq
+        (*v).zil_write_idx = best_idx
+        if found_uncommitted > u64(0) {
+            (*v).wal_recoveries += found_uncommitted
+        }
+        pmm.pmm_free_frame(fpa)
+    }
+}
+
+// ===== Atomic 7-Step CoW Transaction Group Commit =====
+
+fn xufs_write_super_at(v *raw XuFsVolume, blk u64) bool {
+    unsafe {
+        (*v).super.super_crc32c = fs_crc32c(((v as usize) + usize(offsetof(XuFsVolume, super))) as *raw u8, usize(4092))
+        << vol_write_blk(v, blk, ((v as usize) + usize(offsetof(XuFsVolume, super))) as *raw u8)
+    }
+}
+
+pub fn xufs_txg_commit(v *raw XuFsVolume) bool {
+    unsafe {
+        // Step 1: Flush FS_TREE, REFCOUNT_TREE, CSUM_TREE bottom-up so active_fs_root.crc32c is final.
+        if !bt_flush_all_dirty(v) { << false }
+        // Step 2: Update active subvolume's fs_root pointer inside ROOT_TREE, then flush ROOT_TREE.
+        $sv_k := XuFsKey{oid: (*v).active_subvol_id, kind: XUFS_ITEM_SUBVOL, offset: u64(0)}
+        $sv := XuFsSubvolItem{
+            subvol_id: u64(0), parent_subvol: u64(0), created_txg: u64(0), flags: u32(0),
+            name_len: u8(0), pad0: u8(0), pad1: u16(0), fs_root: fs_bptr_zero(), name: [64]u8{}
+        }
+        $sv_len := 0
+        if bt_lookup_copy(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, root_tree))) as *raw XuFsBlockPtr, XUFS_TREE_ROOT, ($&sv_k) as *raw XuFsKey, (($&sv) as *raw XuFsSubvolItem) as *raw u8, sizeof(XuFsSubvolItem), ($&sv_len) as *raw int) && sv_len == sizeof(XuFsSubvolItem) {
+            sv.fs_root = (*v).active_fs_root
+            if !bt_upsert(v, ((v as usize) + usize(offsetof(XuFsVolume, super)) + usize(offsetof(XuFsSuperV5, root_tree))) as *raw XuFsBlockPtr, XUFS_TREE_ROOT, u64(0), ($&sv_k) as *raw XuFsKey, (($&sv) as *raw XuFsSubvolItem) as *raw u8, sizeof(XuFsSubvolItem)) {
+                << false
+            }
+        }
+        if !bt_flush_all_dirty(v) { << false }
+        // Step 3: Commit Keybag if modified.
+        if !keybag_commit(v) { << false }
+        // Step 4: CoW-commit dirty AG bitmaps + 128-way Merkle AG-Dir.
+        if !ag_commit_dirty_bitmaps(v) { << false }
+        // Step 5: Hardware FLUSH Barrier #1 — make ALL data + metadata durable before SB flip.
+        if !vol_flush_dev(v) { << false }
+        // Step 6: Flip alternate primary Superblock (Block 1 <-> Block 2) + Hardware FLUSH Barrier #2.
+        next_slot := (*v).active_super_slot ^ u32(1)
+        $sb_blk := XUFS_SUPER_BLK_A
+        if next_slot != u32(0) { sb_blk = XUFS_SUPER_BLK_B }
+        (*v).super.txg = (*v).cur_txg
+        (*v).super.zil_checkpoint_seq = (*v).zil_next_seq
+        if !xufs_write_super_at(v, sb_blk) { << false }
+        if !vol_flush_dev(v) { << false }
+        (*v).active_super_slot = next_slot
+        // Keep backup superblock at total_blocks - 1 synchronized AFTER primary flip is durable.
+        if (*v).super.total_blocks >= u64(4096) {
+            _ := xufs_write_super_at(v, (*v).super.total_blocks - u64(1))
+        }
+        // Step 7: Advance TXG and release deferred frees (safe only after Barrier #2!).
+        (*v).cur_txg += u64(1)
+        ag_release_deferred_frees(v)
+    }
+    << true
+}
+
+pub fn xufs_maybe_checkpoint(v *raw XuFsVolume) bool {
+    if bt_needs_txg_flush(v) {
+        << xufs_txg_commit(v)
+    }
+    << true
+}
