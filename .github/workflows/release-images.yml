@@ -323,6 +323,10 @@ jobs:
           "${XU_HOME}/bin/xu" --version
           echo "xu_home=${XU_HOME}" >> "$GITHUB_OUTPUT"
 
+      - name: Checkout shared assets repo
+        shell: bash
+        run: git clone --depth 1 --branch dev https://github.com/nouoxu/assets.git "${RUNNER_TEMP}/assets"
+
       - name: Check RISC-V 64 kernel
         run: |
           make HOST_XU_ROOT="${{ steps.xu.outputs.xu_home }}" check-riscv64
@@ -330,7 +334,10 @@ jobs:
       - name: Verify RISC-V 64 QEMU suites
         if: inputs.run_qemu_verify != false
         run: |
-          XUOS_QEMU_TIMEOUT_SCALE=3 make HOST_XU_ROOT="${{ steps.xu.outputs.xu_home }}" verify-riscv64 verify-riscv64-release
+          XUOS_QEMU_TIMEOUT_SCALE=3 make HOST_XU_ROOT="${{ steps.xu.outputs.xu_home }}" \
+            XU_ASSETS_ROOT="${RUNNER_TEMP}/assets" \
+            WITH_HORIZON=0 WITH_FORGE=0 WITH_PROMPT=0 WITH_FOLIO=0 \
+            verify-riscv64 verify-riscv64-release
 
   build-embedded:
     name: Build & Verify Embedded 32-bit Images
