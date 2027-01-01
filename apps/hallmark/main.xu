@@ -301,7 +301,7 @@ fn render_hallmark(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl
         draw_text(base, fstack, atl, 676.0, 542.0, 15.0, xdf.XU_AMBER, 255, true, "客户使用反馈与赞赏 / Feedback & Sponsor", 672, 536, 1240, 570)
         fill_rect(base, 676, 580, 552, 44, elev, 255)
         stroke_rect(base, 676, 580, 552, 44, bdr, 255)
-        draw_text(base, fstack, atl, 698.0, 593.0, 13.2, xdf.XU_SKY, 255, true, "反馈邮箱: support@ripetap.com", 684, 580, 1220, 624)
+        draw_text(base, fstack, atl, 698.0, 593.0, 13.2, xdf.XU_SKY, 255, true, "反馈邮箱: nouoxu@gmail.com", 684, 580, 1220, 624)
         h_sp := mx >= 676 && mx <= 942 && my >= 640 && my <= 688
         fill_rect(base, 676, 640, 266, 48, sel_i(h_sp, 0xF59E0B, 0xD97706), 255)
         draw_text(base, fstack, atl, 734.0, 656.0, 13.2, 0xFFFFFF, 255, true, "赞赏支持 · Sponsor", 680, 640, 938, 688)
