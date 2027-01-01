@@ -431,6 +431,33 @@ pub fn ui_desktop_self_test() bool {
         x64.serial_puts("[XUFOLIO] external=absent SKIP\n")
     }
 
+    p_as := "/apps/XuAssets.xapp"
+    p_as_mf := "/apps/XuAssets.xapp/manifest.xun"
+    $as_mbuf := [48]u8{}
+    for bi in 0:p_as_mf.len { as_mbuf[bi] = u8(p_as_mf[bi] & 255) }
+    $as_sz := u64(0)
+    $as_md := u32(0)
+    $as_ino := u64(0)
+    $has_as := false
+    unsafe {
+        has_as = kproc.vfs_stat_any(($&as_mbuf[0]) as *raw u8, p_as_mf.len, ($&as_sz) as *raw u64, ($&as_md) as *raw u32, ($&as_ino) as *raw u64)
+    }
+    if has_as {
+        rc_as := kproc.user_run_xapp(&p_as)
+        if rc_as != u64(0) {
+            ok = false
+        }
+        unsafe {
+            cl := kproc.cpu_local()
+            if (*cl).fault_vec != u64(0) || (*cl).fb_presents < u64(1) { ok = false }
+        }
+        if pmm.pmm_free_frames() != free_before {
+            ok = false
+        }
+    } else {
+        x64.serial_puts("[XUASSETS] external=absent SKIP\n")
+    }
+
     p_at := "/apps/XuAtelier.xapp"
     rc_at := kproc.user_run_xapp(&p_at)
     if rc_at != u64(0) {

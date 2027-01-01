@@ -460,7 +460,7 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
             for pos in 0:AQ_NUM_DOCK {
                 sy := d.dock_slot_y(pos)
                 if my >= sy - 3 && my <= sy + isz + 3 {
-                    if pos == 7 {
+                    if pos == 8 {
                         write_cmd("poweroff")
                         << true
                     }
@@ -1002,7 +1002,7 @@ pub fn (d $&AqDesktop) on_mouse_move(mx int, my int, btns int) bool {
             d.dock_drag_y = my
             $ins := 0
             isz := d.dock_item_sz()
-            for pi in 0:7 {
+            for pi in 0:8 {
                 cy := d.dock_slot_y(pi) + isz / 2
                 if my > cy { ins = pi + 1 }
             }
@@ -1435,14 +1435,14 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
         ins_p := d.dock_drag_insert
         d.dock_drag_pos = -1
         d.dock_drag_active = false
-        if was_drag && from_p < 7 {
+        if was_drag && from_p < 8 {
             $tgt := ins_p
             if tgt > from_p { tgt -= 1 }
-            tgt = aq_clamp_i(tgt, 0, 6)
+            tgt = aq_clamp_i(tgt, 0, 7)
             if tgt != from_p {
                 moved_id := d.dock_order[from_p]
                 $rest := []int{}
-                for pi in 0:7 {
+                for pi in 0:8 {
                     if pi != from_p { rest.push(d.dock_order[pi]) }
                 }
                 $n_ord := []int{}
@@ -1451,7 +1451,7 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
                     n_ord.push(rest[ri])
                 }
                 if tgt >= rest.len { n_ord.push(moved_id) }
-                for di in 0:7 {
+                for di in 0:8 {
                     d.dock_order[di] = n_ord[di]
                 }
                 d.save_desktop_prefs()
@@ -1460,7 +1460,7 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
             d.invalidate_scene()
             << true
         }
-        app_id := aq_sel_i(from_p < 7 && from_p < d.dock_order.len, d.dock_order[from_p], 7)
+        app_id := aq_sel_i(from_p < 8 && from_p < d.dock_order.len, d.dock_order[from_p], 8)
         d.activate_dock_app(app_id)
         << true
     }
@@ -1595,14 +1595,18 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
             d.open_in_xu_editor(fp)
             changed = true
         } else if dropped_wid == 2 {
-            d.focus_win(2)
-            d.exec_term_cmd("cat " + fp)
+            if xu_target_os() == 6 {
+                d.launch_xuos_prompt(d.term_cwd, "cat " + fp)
+            } else {
+                d.focus_win(2)
+                d.exec_term_cmd("cat " + fp)
+            }
             changed = true
         } else if dropped_wid == 5 {
             d.browser_open_url("file://" + fp, false)
             changed = true
         } else if d.dock_is_visible() && mx >= dock_x - 6 && mx <= dock_x + dock_w + 8 && my >= dock_y && my <= dock_y + dock_h {
-            for pos in 0:7 {
+            for pos in 0:8 {
                 sy := d.dock_slot_y(pos)
                 if my >= sy - 3 && my <= sy + isz + 3 {
                     app_id := d.dock_order[pos]
@@ -1610,8 +1614,12 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
                         d.browser_open_url("file://" + fp, false)
                         changed = true
                     } else if app_id == 2 {
-                        d.focus_win(2)
-                        d.exec_term_cmd("cat " + fp)
+                        if xu_target_os() == 6 {
+                            d.launch_xuos_prompt(d.term_cwd, "cat " + fp)
+                        } else {
+                            d.focus_win(2)
+                            d.exec_term_cmd("cat " + fp)
+                        }
                         changed = true
                     } else if app_id == 3 {
                         d.open_in_xu_editor(fp)
@@ -1628,7 +1636,7 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
                     d.navigate_finder(3)
                     changed = true
                 }
-            } else if d_vi == 2 && (d.vol_fat32_secs > 0 || d.vol_ext2_secs > 0 || !aq_is_arm64()) {
+            } else if d_vi == 3 && (d.vol_fat32_secs > 0 || d.vol_ext2_secs > 0 || !aq_is_arm64()) {
                 ext_dir := aq_sel_s(d.vol_fat32_secs > 0 || !aq_is_arm64(), "/Volumes/NVMe/", "/Volumes/SATA/")
                 ext_sec := aq_sel_i(d.vol_fat32_secs > 0 || !aq_is_arm64(), 5, 6)
                 if !aq_starts_with(&fp, ext_dir + "") {

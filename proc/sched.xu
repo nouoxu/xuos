@@ -633,7 +633,7 @@ fn sched_on_tick_cpu(cpu int, tf *raw task.TrapFrame) u64 {
             }
         }
         if !is_dead && !cur_blocked && !cur_yield_ready {
-            if (*cl).active_syscall_frame != u64(0) {
+            if (*cl).active_syscall_frame != u64(0) || proc_ctx_depth() > 0 {
                 << tf as u64
             }
             if (*cur_tcb).is_user == u8(0) && (((*tf).cs & u64(3)) == u64(3) || (*cl).active_user_pml4 != u64(0)) {

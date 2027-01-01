@@ -234,6 +234,9 @@ def main() -> int:
     xufolio_xex = os.path.join(build_dir, "xufolio.xex")
     env_wfl = os.environ.get("WITH_FOLIO")
     with_folio = (env_wfl == "1") if (env_wfl is not None and env_wfl != "") else os.path.isfile(xufolio_xex)
+    xuassets_xex = os.path.join(build_dir, "xuassets.xex")
+    env_was = os.environ.get("WITH_ASSETS")
+    with_assets = (env_was == "1") if (env_was is not None and env_was != "") else os.path.isfile(xuassets_xex)
     kernel = os.path.join(build_dir, "os.elf")
     hello_elf = os.path.join(build_dir, "hello.elf")
     fault_elf = os.path.join(build_dir, "fault.elf")
@@ -393,8 +396,11 @@ def main() -> int:
         req_paths.extend([xuforge_xex, xuforge_manifest])
     if with_folio:
         req_paths.extend([xufolio_xex, xufolio_manifest])
+    xuassets_manifest = os.path.join(xu_assets_root, "xapp.xun")
     if with_prompt:
         req_paths.extend([xuprompt_xex, xuprompt_manifest])
+    if with_assets:
+        req_paths.extend([xuassets_xex, xuassets_manifest])
     for p in req_paths:
         if not os.path.exists(p):
             print(f"Required build artifact not found: {p}", file=sys.stderr)
@@ -501,11 +507,34 @@ def main() -> int:
                     f"/apps/XuFolio.xapp/bin/main-x64.xex={xufolio_xex}",
                 ]
             )
+        if with_assets:
+            disk_args.extend(
+                [
+                    f"/apps/XuAssets.xapp/manifest.xun={xuassets_manifest}",
+                    f"/apps/XuAssets.xapp/bin/main-x64.xex={xuassets_xex}",
+                ]
+            )
         for vfs_p, host_p in (
             ("/etc/xu/system.xun", sys_xun),
             ("/etc/xu/store.xun", store_xun),
             ("/etc/xu/store_catalog.xun", cat_xun),
             ("/etc/xu/sponsor_qr.png", qr_png),
+            ("/etc/manifest.xun", os.path.join(xu_assets_root, "manifest.xun")),
+            ("/etc/brand/logo.png", os.path.join(xu_assets_root, "brand", "logo.png")),
+            ("/etc/brand/sponsor_qr.png", qr_png),
+            ("/etc/defaults/store.xun", store_xun),
+            ("/etc/defaults/store_catalog.xun", cat_xun),
+            ("/etc/defaults/system.xun", sys_xun),
+            ("/etc/defaults/window_controls.conf", os.path.join(xu_assets_root, "defaults", "window_controls.conf")),
+            ("/etc/fonts/FONT_LICENSE.txt", os.path.join(xu_assets_root, "fonts", "FONT_LICENSE.txt")),
+            ("/etc/fonts/cjk.ttf", cjk_ttf),
+            ("/etc/fonts/font.ttf", font_ttf),
+            ("/etc/fonts/icons.ttf", icons_ttf),
+            ("/etc/fonts/mono.ttf", mono_ttf),
+            ("/etc/skins/aurora-grid.skin.xun", os.path.join(xu_assets_root, "skins", "aurora-grid.skin.xun")),
+            ("/etc/skins/cyber-amber.skin.xun", os.path.join(xu_assets_root, "skins", "cyber-amber.skin.xun")),
+            ("/etc/skins/sakura-glass.skin.xun", os.path.join(xu_assets_root, "skins", "sakura-glass.skin.xun")),
+            ("/etc/tables/gbk_u16.bin", os.path.join(xu_assets_root, "tables", "gbk_u16.bin")),
         ):
             if os.path.isfile(host_p):
                 disk_args.append(f"{vfs_p}={host_p}")
@@ -828,6 +857,10 @@ def main() -> int:
             if not re.search(r"\[UI-DESKTOP\] ABI=xuos xdf_bytes=\d+ h1=\d+ h2=\d+ zcfb=1 ninp=1 nspawn=1 nloc=1 npwr=1 nxlist=1 nnet=1 ntel=1 OK", out_ui):
                 raise AssertionError(f"[uitest] Missing xuos desktop capability vector:\n{out_ui}")
             ui_tags = ["XUSCOPE", "XUATELIER", "XUHALLMARK", "XUINSTALLER"]
+            if with_assets:
+                ui_tags.insert(0, "XUASSETS")
+            else:
+                must_parse_kv(out_ui, "XUASSETS", "uitest:XUASSETS", eq={"external": "absent"})
             if with_folio:
                 ui_tags.insert(0, "XUFOLIO")
             else:
@@ -849,8 +882,10 @@ def main() -> int:
                 expected_ints = {"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "ntel": 1, "nipc": 1}
                 if ui_tag == "XUINSTALLER":
                     expected_ints = {"zcfb": 1, "ninp": 1, "nnet": 1, "nvfs": 1, "nipc": 1}
-                elif ui_tag in ("XUBROWSER", "XUSCOPE", "XUFOLIO", "XUATELIER", "XUHALLMARK"):
+                elif ui_tag in ("XUBROWSER", "XUSCOPE", "XUFOLIO", "XUASSETS", "XUATELIER", "XUHALLMARK"):
                     expected_ints["nvfs"] = 1
+                    if ui_tag == "XUASSETS":
+                        expected_ints["files"] = 15
                 must_parse_kv(out_ui, ui_tag, f"uitest:{ui_tag}", eq=expected_eq, eq_ints=expected_ints, min_ints={"h1": 1})
             must_parse_kv(out_ui, "DESKTOP-COMP", "uitest:desktop_comp", eq={"work_area": "1280x708", "insets": "28/64", "snap_crc": "OK", "tamper_reject": "OK"})
             must_parse_kv(out_ui, "DISPLAYD", "uitest:displayd", eq={"ABI": "xuos", "wire": "OK", "snap_crc": "OK", "tamper_reject": "OK", "master": "OK", "fence": "OK", "vmo_blit": "OK", "alpha_blend": "OK"}, eq_ints={"proto": 1, "surfaces": 3, "hit_id": 3, "zcfb": 1}, min_ints={"dirty_px": 1, "h1": 1, "h2": 1})

@@ -432,7 +432,8 @@ fn aq_dock_bundle_name(bi int) string {
     if bi == 3 { << "XuForge.xapp" }
     if bi == 4 { << "XuScope.xapp" }
     if bi == 5 { << "XuHallmark.xapp" }
-    if bi == 6 { << "XuInstaller.xapp" }
+    if bi == 6 { << "XuAssets.xapp" }
+    if bi == 7 { << "XuInstaller.xapp" }
     << ""
 }
 
@@ -443,7 +444,8 @@ fn aq_dock_app_cmd(bi int) string {
     if bi == 3 { << "app_forge" }
     if bi == 4 { << "app_act" }
     if bi == 5 { << "app_about" }
-    if bi == 6 { << "app_installer" }
+    if bi == 6 { << "app_assets" }
+    if bi == 7 { << "app_installer" }
     << ""
 }
 
@@ -467,7 +469,7 @@ fn aq_manifest_menu_pairs(bundle string, key string, out_labels $&[]string, out_
 pub fn (d &AqDesktop) ctx_menu_entries(out_labels $&[]string, out_acts $&[]string) {
     if d.ctx_kind >= 10 && d.ctx_kind < 20 {
         pos := d.ctx_kind - 10
-        if pos == 7 {
+        if pos == 8 {
             out_labels.push(aq_tr(d.is_zh, "Shut Down XUOS...", "关闭 XUOS..."))
             out_acts.push("poweroff")
             out_labels.push(aq_tr(d.is_zh, "Left Dock Settings...", "左侧 Dock 设置..."))
@@ -494,7 +496,7 @@ pub fn (d &AqDesktop) ctx_menu_entries(out_labels $&[]string, out_acts $&[]strin
             out_labels.push(aq_tr(d.is_zh, "Move Up in Dock", "在 Dock 中上移一位"))
             out_acts.push("dock_up:" + str(pos))
         }
-        if pos < 6 && d.dock_reorder {
+        if pos < 7 && d.dock_reorder {
             out_labels.push(aq_tr(d.is_zh, "Move Down in Dock", "在 Dock 中下移一位"))
             out_acts.push("dock_down:" + str(pos))
         }
@@ -664,12 +666,16 @@ pub fn (d $&AqDesktop) sync_child_ipc_reply_for(app_kind string) {
     is_browser := app_kind == "browser"
     kvs := strings.split(&reply, ";")
     $need_reload := false
+    $next_forge_path := ""
+    $next_open_url := ""
+    $next_open_app := ""
+    $next_run_xu := ""
     for kv in kvs {
         eq := strings.index_of(&kv, "=")
         if eq > 0 && eq + 1 < kv.len {
             k := kv[0:eq]
             v := kv[eq + 1 : kv.len]
-            if is_browser && k != "theme" && k != "url" && k != "open" && k != "bm_add" && k != "bm_del" && k != "hist_add" && k != "dl_save" && k != "clip" {
+            if is_browser && k != "theme" && k != "url" && k != "open" && k != "open_app" && k != "bm_add" && k != "bm_del" && k != "hist_add" && k != "dl_save" && k != "clip" {
                 ->
             }
             if k == "theme" {
@@ -714,8 +720,7 @@ pub fn (d $&AqDesktop) sync_child_ipc_reply_for(app_kind string) {
                 d.note_seq += 1
                 _ := os.write(name + "", aq_default_xu_sample()) >>> (err) { -> }
                 d.ed_path = name + ""
-                thm := aq_sel_s(d.dark_mode, "dark", "light")
-                write_cmd("forge:theme=" + thm + ";path=" + name + aq_ipc_clip_arg(&d.ed_clip))
+                next_forge_path = name + ""
                 need_reload = true
             } else if k == "new" && v == "dir" {
                 dir_path := "/tmp/dir_" + str(d.note_seq)
@@ -773,8 +778,7 @@ pub fn (d $&AqDesktop) sync_child_ipc_reply_for(app_kind string) {
                 d.show_hud("Deleted " + v)
                 need_reload = true
             } else if k == "run" && aq_is_safe_tmp_path(&v) {
-                d.focus_win(2)
-                d.exec_term_cmd("xu run " + v)
+                next_run_xu = v + ""
             } else if k == "bm_add" && v.len > 0 {
                 raw_bm := try_read("/tmp/bookmarks.txt", "")
                 $nb := []string{}
@@ -861,7 +865,7 @@ pub fn (d $&AqDesktop) sync_child_ipc_reply_for(app_kind string) {
                 _ := os.write(name + "", code) >>> (err) { -> }
                 d.ed_path = name + ""
                 d.show_hud("Exported Atelier layout -> " + name)
-                write_cmd("forge:theme=" + thm + ";path=" + name + aq_ipc_clip_arg(&d.ed_clip))
+                next_forge_path = name + ""
                 need_reload = true
             } else if k == "audit" && v == "export" {
                 xl_a := xapp_native_list()
@@ -890,25 +894,55 @@ pub fn (d $&AqDesktop) sync_child_ipc_reply_for(app_kind string) {
                 }
                 if dcnt == 0 { rep = rep + "(none)\n" }
                 _ := os.write("/tmp/audit_report.txt", rep) >>> (err) { -> }
-                thm := aq_sel_s(d.dark_mode, "dark", "light")
                 d.ed_path = "/tmp/audit_report.txt"
                 d.show_hud("Exported Capability Audit -> /tmp/audit_report.txt")
-                write_cmd("forge:theme=" + thm + ";path=/tmp/audit_report.txt" + aq_ipc_clip_arg(&d.ed_clip))
+                next_forge_path = "/tmp/audit_report.txt"
                 need_reload = true
             } else if k == "open" && aq_is_safe_tmp_path(&v) {
                 if aq_ends_with(&v, ".html") || aq_ends_with(&v, ".htm") {
-                    d.browser_open_url("file://" + v, false)
+                    next_open_url = "file://" + v
                 } else {
-                    thm := aq_sel_s(d.dark_mode, "dark", "light")
                     d.ed_path = v + ""
-                    write_cmd("forge:theme=" + thm + ";path=" + v + aq_ipc_clip_arg(&d.ed_clip))
+                    next_forge_path = v + ""
                     need_reload = true
                 }
+            } else if k == "url" && !is_browser && (aq_starts_with(&v, "http://") || aq_starts_with(&v, "https://") || aq_starts_with(&v, "horizon://") || aq_starts_with(&v, "xuos://") || aq_starts_with(&v, "file://")) {
+                next_open_url = v + ""
+            } else if k == "open_app" && v.len > 0 {
+                next_open_app = v + ""
             }
         }
     }
     if need_reload {
         d.reload_files()
+    }
+    if next_forge_path.len > 0 {
+        d.launch_xuos_forge(next_forge_path)
+    } else if next_open_url.len > 0 {
+        d.browser_open_url(next_open_url, false)
+    } else if next_run_xu.len > 0 {
+        d.launch_xuos_prompt(d.term_cwd, "xu run " + next_run_xu)
+    } else if next_open_app.len > 0 {
+        if next_open_app == "folio" { d.launch_xuos_folio(d.finder_sect, "") }
+        else if next_open_app == "forge" { d.launch_xuos_forge(d.ed_path) }
+        else if next_open_app == "prompt" { d.launch_xuos_prompt(d.term_cwd, "") }
+        else if next_open_app == "horizon" || next_open_app == "browser" { d.browser_open_url("", false) }
+        else if next_open_app == "scope" { d.launch_xuos_scope(d.act_tab) }
+        else if next_open_app == "hallmark" { d.launch_xuos_hallmark() }
+        else if next_open_app == "atelier" {
+            thm := aq_sel_s(d.dark_mode, "dark", "light")
+            write_cmd("atelier:theme=" + thm + ";tab=0")
+            d.sync_child_ipc_reply_for("atelier")
+            d.invalidate_scene()
+        } else if next_open_app == "installer" {
+            write_cmd("run_installer")
+            d.sync_child_ipc_reply_for("installer")
+            d.invalidate_scene()
+        } else if next_open_app == "assets" || next_open_app == "store" {
+            d.launch_xuos_assets("store")
+        } else if next_open_app == "settings" {
+            d.launch_xuos_assets("settings")
+        }
     }
 }
 
@@ -983,8 +1017,10 @@ fn apply_system_xun_desktop_defaults(d $&AqDesktop, path &string, need_wp $&bool
 
 pub fn (d $&AqDesktop) load_desktop_prefs() {
     $need_wp := false
+    p_def := "/etc/defaults/system.xun"
     p_etc := "/etc/xu/system.xun"
     p_tmp := "/tmp/xu/system.xun"
+    apply_system_xun_desktop_defaults(d, &p_def, $&need_wp)
     apply_system_xun_desktop_defaults(d, &p_etc, $&need_wp)
     apply_system_xun_desktop_defaults(d, &p_tmp, $&need_wp)
     raw := try_read("/tmp/desktop.conf", "")
@@ -1031,21 +1067,21 @@ pub fn (d $&AqDesktop) load_desktop_prefs() {
                 d.dock_reorder = v == "1"
             } else if k == "dock_order" {
                 parts := strings.split(&v, ",")
-                if parts.len == 7 {
-                    $seen := [false, false, false, false, false, false, false]
+                if parts.len == 8 {
+                    $seen := [false, false, false, false, false, false, false, false]
                     $new_ord := []int{}
                     $ok := true
                     for p in parts {
                         id := aq_parse_int(&p)
-                        if id < 0 || id >= 7 || seen[id] {
+                        if id < 0 || id >= 8 || seen[id] {
                             ok = false
                         } else {
                             seen[id] = true
                             new_ord.push(id)
                         }
                     }
-                    if ok && new_ord.len == 7 {
-                        for di in 0:7 {
+                    if ok && new_ord.len == 8 {
+                        for di in 0:8 {
                             d.dock_order[di] = new_ord[di]
                         }
                     }
@@ -1129,6 +1165,55 @@ pub fn (d $&AqDesktop) move_win_to_workspace(wid int, target_ws int) {
     d.focus_win(wid)
 }
 
+pub fn (d $&AqDesktop) launch_xuos_folio(sect int, focus_path string) {
+    thm := aq_sel_s(d.dark_mode, "dark", "light")
+    $cmd := "folio:theme=" + thm + ";sect=" + str(sect)
+    if focus_path.len > 0 { cmd = cmd + ";path=" + focus_path }
+    write_cmd(cmd)
+    d.sync_child_ipc_reply_for("folio")
+    d.invalidate_scene()
+}
+
+pub fn (d $&AqDesktop) launch_xuos_prompt(cwd string, run_cmd string) {
+    thm := aq_sel_s(d.dark_mode, "dark", "light")
+    cwd_p := aq_sel_s(cwd.len > 0, cwd + "", "/tmp")
+    $cmd := "prompt:theme=" + thm + ";cwd=" + cwd_p + aq_ipc_clip_arg(&d.ed_clip)
+    if run_cmd.len > 0 { cmd = cmd + ";cmd=" + run_cmd }
+    write_cmd(cmd)
+    d.sync_child_ipc_reply_for("prompt")
+    d.invalidate_scene()
+}
+
+pub fn (d $&AqDesktop) launch_xuos_forge(path string) {
+    thm := aq_sel_s(d.dark_mode, "dark", "light")
+    fp := aq_sel_s(path.len > 0, path + "", "/tmp/hello.xu")
+    write_cmd("forge:theme=" + thm + ";path=" + fp + aq_ipc_clip_arg(&d.ed_clip))
+    d.sync_child_ipc_reply_for("forge")
+    d.invalidate_scene()
+}
+
+pub fn (d $&AqDesktop) launch_xuos_scope(tab int) {
+    thm := aq_sel_s(d.dark_mode, "dark", "light")
+    write_cmd("scope:theme=" + thm + ";tab=" + str(tab))
+    d.sync_child_ipc_reply_for("scope")
+    d.invalidate_scene()
+}
+
+pub fn (d $&AqDesktop) launch_xuos_hallmark() {
+    thm := aq_sel_s(d.dark_mode, "dark", "light")
+    write_cmd("hallmark:theme=" + thm + ";wp=" + str(d.wp_theme))
+    d.sync_child_ipc_reply_for("hallmark")
+    d.invalidate_scene()
+}
+
+pub fn (d $&AqDesktop) launch_xuos_assets(mode string) {
+    thm := aq_sel_s(d.dark_mode, "dark", "light")
+    md := aq_sel_s(mode.len > 0, mode + "", "store")
+    write_cmd("assets:theme=" + thm + ";mode=" + md)
+    d.sync_child_ipc_reply_for("assets")
+    d.invalidate_scene()
+}
+
 pub fn (d $&AqDesktop) activate_dock_app(app_id int) {
     if app_id == 0 { d.toggle_dock_win(0) }
     else if app_id == 1 { d.browser_open_url("", false) }
@@ -1137,6 +1222,12 @@ pub fn (d $&AqDesktop) activate_dock_app(app_id int) {
     else if app_id == 4 { d.toggle_dock_win(3) }
     else if app_id == 5 { d.toggle_dock_win(1) }
     else if app_id == 6 {
+        if xu_target_os() == 6 {
+            d.launch_xuos_assets("store")
+        } else {
+            d.open_settings_window(0)
+        }
+    } else if app_id == 7 {
         if xu_target_os() == 6 {
             write_cmd("run_installer")
             d.sync_child_ipc_reply()
@@ -1151,9 +1242,9 @@ pub fn (d $&AqDesktop) activate_dock_app(app_id int) {
 }
 
 pub fn (d $&AqDesktop) move_dock_pos(pos int, delta int) {
-    if !d.dock_reorder || pos < 0 || pos >= 7 { << }
+    if !d.dock_reorder || pos < 0 || pos >= 8 { << }
     target := pos + delta
-    if target < 0 || target >= 7 { << }
+    if target < 0 || target >= 8 { << }
     tmp := d.dock_order[pos]
     d.dock_order[pos] = d.dock_order[target]
     d.dock_order[target] = tmp
@@ -1163,7 +1254,7 @@ pub fn (d $&AqDesktop) move_dock_pos(pos int, delta int) {
 }
 
 pub fn (d $&AqDesktop) reset_dock_order() {
-    d.dock_order = [0, 1, 2, 3, 4, 5, 6]
+    d.dock_order = [0, 1, 2, 3, 4, 5, 6, 7]
     d.save_desktop_prefs()
     d.invalidate_scene()
     d.show_hud(aq_tr(d.is_zh, "Restored default Dock order", "已恢复默认左侧 Dock 顺序"))
@@ -2193,7 +2284,7 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
 
     $wins := []AqWin{}
     wins.push(AqWin{x: 48,  y: 54,  w: 640, h: 420, sx: 48,  sy: 54,  sw: 640, sh: 420, min_w: 440, min_h: 240, vis: 0, zoomed: false, pinned: false})
-    wins.push(AqWin{x: 320, y: 120, w: 380, h: 420, sx: 320, sy: 120, sw: 380, sh: 420, min_w: 320, min_h: 360, vis: 1, zoomed: false, pinned: false})
+    wins.push(AqWin{x: 320, y: 120, w: 380, h: 420, sx: 320, sy: 120, sw: 380, sh: 420, min_w: 320, min_h: 360, vis: aq_sel_i(xu_target_os() == 6, 0, 1), zoomed: false, pinned: false})
     wins.push(AqWin{x: 112, y: 96,  w: 680, h: 420, sx: 112, sy: 96,  sw: 680, sh: 420, min_w: 360, min_h: 170, vis: 0, zoomed: false, pinned: false})
     wins.push(AqWin{x: 160, y: 110, w: 600, h: 400, sx: 160, sy: 110, sw: 600, sh: 400, min_w: 470, min_h: 300, vis: 0, zoomed: false, pinned: false})
     wins.push(AqWin{x: 140, y: 90,  w: 640, h: 430, sx: 140, sy: 90,  sw: 640, sh: 430, min_w: 500, min_h: 290, vis: 0, zoomed: false, pinned: false})
@@ -2294,29 +2385,29 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
         dock_size: 1,
         dock_magnify: true,
         dock_reorder: true,
-        dock_order: [0, 1, 2, 3, 4, 5, 6],
+        dock_order: [0, 1, 2, 3, 4, 5, 6, 7],
         dock_drag_pos: -1,
         dock_drag_sy: 0,
         dock_drag_y: 0,
         dock_drag_insert: 0,
         dock_drag_active: false,
         active_ws: 0,
-        ws_vis_saved: [0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0],
+        ws_vis_saved: [0, aq_sel_i(xu_target_os() == 6, 0, 1), 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0],
         ws_auto_hide: true,
         ws_revealed: false,
         ws_peek_on_key: true,
         ws_peek_ttl: 0,
         edge_sens: 24,
-        desk_x: [aq_w() - 102, aq_w() - 102, aq_w() - 102],
-        desk_y: [56, 160, 264],
+        desk_x: [aq_w() - 102, aq_w() - 102, aq_w() - 102, aq_w() - 102],
+        desk_y: [56, 160, 264, 368],
         desk_grid_snap: true,
         show_sys_icons: true,
         desk_drag_idx: -1,
         desk_drag_active: false,
         desk_drag_ox: 0,
         desk_drag_oy: 0,
-        desk_drag_sx: [0, 0, 0],
-        desk_drag_sy: [0, 0, 0],
+        desk_drag_sx: [0, 0, 0, 0],
+        desk_drag_sy: [0, 0, 0, 0],
         edge_snap_enabled: true,
         dblclick_max_enabled: true,
         show_desktop_active: false,
@@ -2574,6 +2665,28 @@ pub fn (d $&AqDesktop) focus_win(wid int) {
         d.browser_open_url("", false)
         <<
     }
+    if xu_target_os() == 6 {
+        if wid == 0 {
+            d.launch_xuos_folio(d.finder_sect, "")
+            <<
+        }
+        if wid == 1 {
+            d.launch_xuos_hallmark()
+            <<
+        }
+        if wid == 2 {
+            d.launch_xuos_prompt(d.term_cwd, "")
+            <<
+        }
+        if wid == 3 {
+            d.launch_xuos_scope(d.act_tab)
+            <<
+        }
+        if wid == 4 {
+            d.launch_xuos_forge(d.ed_path)
+            <<
+        }
+    }
     prev_app := d.active_app_id()
     if d.desk_focused {
         d.desk_focused = false
@@ -2608,7 +2721,7 @@ pub fn (d $&AqDesktop) focus_win(wid int) {
 
 fn (d &AqDesktop) hit_desktop_icon(mx int, my int) int {
     for i in 0:AQ_NUM_DESK {
-        if !d.show_sys_icons && (i == 0 || i == 2) { -> }
+        if !d.show_sys_icons && (i == 0 || i == 2 || i == 3) { -> }
         $ix := aq_w() - 102
         $iy := 56 + i * 104
         if i < d.desk_x.len { ix = d.desk_x[i] }
@@ -2630,7 +2743,7 @@ fn (d &AqDesktop) calc_marquee_desk_mask(ox int, oy int, cx int, cy int) int {
     }
     $m := 0
     for i in 0:AQ_NUM_DESK {
-        if !d.show_sys_icons && (i == 0 || i == 2) { -> }
+        if !d.show_sys_icons && (i == 0 || i == 2 || i == 3) { -> }
         $ix := aq_w() - 102
         $iy := 56 + i * 104
         if i < d.desk_x.len { ix = d.desk_x[i] }
@@ -2648,12 +2761,22 @@ fn (d &AqDesktop) calc_marquee_desk_mask(ox int, oy int, cx int, cy int) int {
 
 pub fn (d $&AqDesktop) open_desktop_icon(vi int) {
     if vi == 0 {
-        d.focus_win(0)
-        d.navigate_finder(0)
-        d.show_hud("Opened XUOS HD in Folio")
+        if xu_target_os() == 6 {
+            d.launch_xuos_folio(0, "")
+        } else {
+            d.focus_win(0)
+            d.navigate_finder(0)
+            d.show_hud("Opened XUOS HD in Folio")
+        }
     } else if vi == 1 {
         d.open_in_xu_editor("/tmp/hello.xu")
     } else if vi == 2 {
+        if xu_target_os() == 6 {
+            d.launch_xuos_assets("store")
+        } else {
+            d.open_settings_window(0)
+        }
+    } else if vi == 3 {
         if xu_target_os() == 6 {
             write_cmd("run_installer")
             d.sync_child_ipc_reply()
@@ -2680,6 +2803,28 @@ pub fn (d $&AqDesktop) toggle_dock_win(wid int) {
     if wid == 5 {
         d.browser_open_url("", false)
         <<
+    }
+    if xu_target_os() == 6 {
+        if wid == 0 {
+            d.launch_xuos_folio(d.finder_sect, "")
+            <<
+        }
+        if wid == 1 {
+            d.launch_xuos_hallmark()
+            <<
+        }
+        if wid == 2 {
+            d.launch_xuos_prompt(d.term_cwd, "")
+            <<
+        }
+        if wid == 3 {
+            d.launch_xuos_scope(d.act_tab)
+            <<
+        }
+        if wid == 4 {
+            d.launch_xuos_forge(d.ed_path)
+            <<
+        }
     }
     w_names := ["Folio", "Hallmark", "Prompt", "Scope", "Forge", "Horizon"]
     w_lbl := aq_sel_s(wid >= 0 && wid < w_names.len, w_names[wid], "Window")
@@ -2747,7 +2892,7 @@ pub fn (d $&AqDesktop) tile_windows_split(left_wid int, right_wid int) {
 pub fn (d $&AqDesktop) reset_cascade_layout() {
     aq_default_win_geometry($&d.wins)
     for wi in 0:AQ_NUM_WINS {
-        d.wins[wi].vis = aq_sel_i(wi == 1, 1, 0)
+        d.wins[wi].vis = aq_sel_i(wi == 1 && xu_target_os() != 6, 1, 0)
         d.wins[wi].zoomed = false
     }
     d.win_order = [5, 3, 4, 0, 2, 1]
@@ -3252,6 +3397,10 @@ pub fn (d $&AqDesktop) open_in_xu_editor(raw_path string) {
         lns.push("")
     }
     d.ed_path = path + ""
+    if xu_target_os() == 6 {
+        d.launch_xuos_forge(path)
+        <<
+    }
     d.ed_lines = lns
     d.ed_row = 0
     d.ed_col = 0

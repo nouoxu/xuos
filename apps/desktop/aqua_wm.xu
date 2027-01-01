@@ -14,8 +14,8 @@ const AQ_W_DEFAULT = 1280
 const AQ_H_DEFAULT = 800
 const AQ_MENUBAR_H = 28
 const AQ_NUM_WINS = 6
-const AQ_NUM_DOCK = 8
-const AQ_NUM_DESK = 3
+const AQ_NUM_DOCK = 9
+const AQ_NUM_DESK = 4
 
 // Special key codes & modifier bits from input.xu
 const AQ_KEY_UP = 256
@@ -84,24 +84,26 @@ const AQ_BAYER4 [16]f64 = [16]f64{
     15.0 / 16.0 - 0.46875, 7.0 / 16.0 - 0.46875, 13.0 / 16.0 - 0.46875, 5.0 / 16.0 - 0.46875
 }
 
-const AQ_DOCK_LABELS [8]string = [8]string{
+const AQ_DOCK_LABELS [9]string = [9]string{
     "Folio · Files",
     "Horizon · Web Browser",
     "Prompt · Terminal",
     "Forge · Code Editor",
     "Scope · Activity Monitor",
     "Hallmark · About XUOS",
+    "App Store · Xu Settings",
     "Install XUOS · Disk Installer",
     "Shut Down XUOS"
 }
 
-const AQ_DOCK_LABELS_ZH [8]string = [8]string{
+const AQ_DOCK_LABELS_ZH [9]string = [9]string{
     "归藏 · 文件管理",
     "观澜 · 网页浏览器",
     "令台 · 终端",
     "天工 · 代码编辑器",
     "观象 · 活动监视器",
     "器铭 · 关于 XUOS",
+    "锐派商店 · 系统设置",
     "安装 XUOS · 系统安装向导",
     "关闭 XUOS"
 }
@@ -476,7 +478,7 @@ pub fn (d &AqDesktop) dock_bar_w() int {
 }
 
 pub fn (d &AqDesktop) dock_bar_h() int {
-    << 16 + 7 * d.dock_pitch() + 12 + d.dock_item_sz() + 12
+    << 16 + 8 * d.dock_pitch() + 12 + d.dock_item_sz() + 12
 }
 
 pub fn (d &AqDesktop) dock_bar_x() int {
@@ -489,8 +491,8 @@ pub fn (d &AqDesktop) dock_bar_y() int {
 
 pub fn (d &AqDesktop) dock_slot_y(pos int) int {
     by := d.dock_bar_y()
-    if pos >= 7 {
-        << by + 10 + 7 * d.dock_pitch() + 12
+    if pos >= 8 {
+        << by + 10 + 8 * d.dock_pitch() + 12
     }
     << by + 10 + pos * d.dock_pitch()
 }
@@ -1583,18 +1585,29 @@ fn aq_bake_dock_sprites() []u32 {
         sp[5 * 4096 + i] = xu64[i]
     }
 
-    // 6: Install XUOS · Disk Installer
+    // 6: XuAssets · App Store & System Settings
     o6 := 6 * 4096
-    aq_spr_squircle($&sp, o6, 0x10B981, 0x047857)
-    aq_spr_circle($&sp, o6, 32.0, 32.0, 18.0, 2.2, false, 0xA7F3D0, 195)
-    aq_spr_seg($&sp, o6, 32.0, 16.0, 32.0, 39.0, 4.0, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o6, 22.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o6, 42.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o6, 18.0, 47.0, 46.0, 47.0, 3.6, 0xFFFFFF, 245)
+    aq_spr_squircle($&sp, o6, 0xF59E0B, 0xB45309)
+    aq_spr_circle($&sp, o6, 32.0, 21.0, 7.0, 2.8, false, 0xFEF3C7, 245)
+    aq_spr_seg($&sp, o6, 18.0, 24.0, 46.0, 24.0, 3.2, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o6, 18.0, 24.0, 16.0, 48.0, 3.2, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o6, 46.0, 24.0, 48.0, 48.0, 3.2, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o6, 16.0, 48.0, 48.0, 48.0, 3.2, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o6, 26.0, 31.0, 38.0, 43.0, 3.0, 0xFFFFFF, 250)
+    aq_spr_seg($&sp, o6, 38.0, 31.0, 26.0, 43.0, 3.0, 0xFFFFFF, 250)
 
-    // 7: Shut Down XUOS
+    // 7: Install XUOS · Disk Installer
     o7 := 7 * 4096
-    aq_spr_squircle($&sp, o7, XU_BRAND_GLOW, XU_BRAND_600)
+    aq_spr_squircle($&sp, o7, 0x10B981, 0x047857)
+    aq_spr_circle($&sp, o7, 32.0, 32.0, 18.0, 2.2, false, 0xA7F3D0, 195)
+    aq_spr_seg($&sp, o7, 32.0, 16.0, 32.0, 39.0, 4.0, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o7, 22.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o7, 42.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o7, 18.0, 47.0, 46.0, 47.0, 3.6, 0xFFFFFF, 245)
+
+    // 8: Shut Down XUOS
+    o8 := 8 * 4096
+    aq_spr_squircle($&sp, o8, XU_BRAND_GLOW, XU_BRAND_600)
     for py in 0:64 {
         dy := (f64(py) + 0.5) - 34.0
         for px in 0:64 {
@@ -1604,12 +1617,12 @@ fn aq_bake_dock_sprites() []u32 {
                 if d < 0.5 {
                     $cov := 1.0
                     if d > -0.5 { cov = 0.5 - d }
-                    aq_spr_blend($&sp, o7, px, py, 0xFFFFFF, int(cov * 250.0 + 0.5))
+                    aq_spr_blend($&sp, o8, px, py, 0xFFFFFF, int(cov * 250.0 + 0.5))
                 }
             }
         }
     }
-    aq_spr_seg($&sp, o7, 32.0, 13.5, 32.0, 32.5, 3.6, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o8, 32.0, 13.5, 32.0, 32.5, 3.6, 0xFFFFFF, 255)
 
     << sp
 }
@@ -3490,6 +3503,10 @@ fn (d &AqDesktop) xapp_display_name_cached(bundle string, fallback string) strin
 }
 
 fn (d &AqDesktop) dock_label(idx int) string {
+    if idx == 0 {
+        nm := d.xapp_display_name_cached("/apps/XuFolio.xapp", aq_tr3(&d.locale_code, "Folio", "归藏", "Folio"))
+        << nm + aq_tr3(&d.locale_code, " · Files", " · 文件管理", " · ファイル管理")
+    }
     if idx == 1 {
         nm := d.xapp_display_name_cached("/apps/XuBrowser.xapp", aq_tr3(&d.locale_code, "Horizon", "观澜", "Horizon"))
         << nm + aq_tr3(&d.locale_code, " · Web Browser", " · 网页浏览器", " · Web ブラウザ")
@@ -3506,12 +3523,16 @@ fn (d &AqDesktop) dock_label(idx int) string {
         nm := d.xapp_display_name_cached("/apps/XuScope.xapp", aq_tr3(&d.locale_code, "Scope", "观象", "Scope"))
         << nm + aq_tr3(&d.locale_code, " · Activity Monitor", " · 活动监视器", " · アクティビティモニタ")
     }
-    if d.is_zh {
-        if idx >= 0 && idx < 7 { << AQ_DOCK_LABELS_ZH[idx] }
-        << AQ_DOCK_LABELS_ZH[7]
+    if idx == 6 {
+        nm := d.xapp_display_name_cached("/apps/XuAssets.xapp", aq_tr3(&d.locale_code, "Xu Settings", "系统设置", "システム設定"))
+        << aq_tr3(&d.locale_code, "App Store · ", "锐派商店 · ", "App Store · ") + nm
     }
-    if idx >= 0 && idx < 7 { << AQ_DOCK_LABELS[idx] }
-    << AQ_DOCK_LABELS[7]
+    if d.is_zh {
+        if idx >= 0 && idx < 8 { << AQ_DOCK_LABELS_ZH[idx] }
+        << AQ_DOCK_LABELS_ZH[8]
+    }
+    if idx >= 0 && idx < 8 { << AQ_DOCK_LABELS[idx] }
+    << AQ_DOCK_LABELS[8]
 }
 
 fn aq_fmt_size(sz int) string {

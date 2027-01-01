@@ -92,7 +92,11 @@ pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&
         _ := sys.handle_close(ep)
         << false
     }
-    att := commit_msg_new(COMP_OP_ATTACH_VMO, surface_id, role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(w), i32(h), u32(pages), u32(2))
+    $z := u32(10)
+    if surface_id == u32(701) || surface_id == u32(777) {
+        z = u32(2)
+    }
+    att := commit_msg_new(COMP_OP_ATTACH_VMO, surface_id, role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(w), i32(h), u32(pages), z)
     $att_ok := false
     if display_commit_send_cap(ep, 1, &att, ro_h) {
         $rt := 0

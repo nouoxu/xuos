@@ -231,6 +231,17 @@ fn write_cmd(cmd string) {
             _ := xapp_native_spawn_msg(&inp, &msg)
             <<
         }
+        if cmd == "run_assets" {
+            asp := "/apps/XuAssets.xapp"
+            _ := xapp_native_spawn(&asp)
+            <<
+        }
+        if strings.has_prefix(&cmd, "assets:") && cmd.len > 7 {
+            asp := "/apps/XuAssets.xapp"
+            msg := cmd[7:cmd.len]
+            _ := xapp_native_spawn_msg(&asp, &msg)
+            <<
+        }
         if cmd == "run_linux" {
             p := "/bin/linux_app"
             _ := sys_native_exec_subapp(&p)
@@ -1365,6 +1376,7 @@ fn desktop_run_smoke(
         has_fg := strings.contains(&xl, "/apps/XuForge.xapp")
         has_pm := strings.contains(&xl, "/apps/XuPrompt.xapp")
         has_fl := strings.contains(&xl, "/apps/XuFolio.xapp")
+        has_as := strings.contains(&xl, "/apps/XuAssets.xapp")
         child_bundle := "/apps/XuHosted.xapp"
         forge_bundle := "/apps/XuForge.xapp"
         forge_msg := "theme=light;path=/tmp/hello.xu"
@@ -1372,6 +1384,8 @@ fn desktop_run_smoke(
         prompt_msg := "theme=light;cwd=/etc"
         folio_bundle := "/apps/XuFolio.xapp"
         folio_msg := "theme=light;sect=2"
+        assets_bundle := "/apps/XuAssets.xapp"
+        assets_msg := "theme=light;mode=store"
         atelier_bundle := "/apps/XuAtelier.xapp"
         atelier_msg := "theme=light;tab=1"
         hallmark_bundle := "/apps/XuHallmark.xapp"
@@ -1397,7 +1411,14 @@ fn desktop_run_smoke(
                 fl_ok = true
             }
         }
-        if xapp_native_spawn(&child_bundle) == 0 && fg_ok && pm_ok && fl_ok &&
+        $as_ok := !has_as
+        if has_as && xapp_native_spawn_msg(&assets_bundle, &assets_msg) == 0 {
+            as_reply := xapp_native_last_reply()
+            if strings.contains(&as_reply, "app=assets") && strings.contains(&as_reply, "theme=dark") {
+                as_ok = true
+            }
+        }
+        if xapp_native_spawn(&child_bundle) == 0 && fg_ok && pm_ok && fl_ok && as_ok &&
            xapp_native_spawn_msg(&atelier_bundle, &atelier_msg) == 0 {
             at_reply := xapp_native_last_reply()
             if strings.contains(&at_reply, "tab=1") && strings.contains(&at_reply, "theme=dark") &&
@@ -1429,10 +1450,12 @@ fn desktop_run_smoke(
                     pm_loc_ok := !has_pm || pm_zh == "令台"
                     fl_zh := aq_xapp_display_name("/apps/XuFolio.xapp", true, "")
                     fl_loc_ok := !has_fl || fl_zh == "归藏"
+                    as_zh := aq_xapp_display_name("/apps/XuAssets.xapp", true, "")
+                    as_loc_ok := !has_as || as_zh == "系统设置"
                     at_zh := aq_xapp_display_name("/apps/XuAtelier.xapp", true, "")
                     hm_zh := aq_xapp_display_name("/apps/XuHallmark.xapp", true, "")
                     ja_menu := xuui_menu_items(4, is_macos, true, 0, &ja)
-                    if loc3 == "en-US" && br_loc_ok && sc_zh == "观象" && fg_loc_ok && pm_loc_ok && fl_loc_ok && at_zh == "营造" && hm_zh == "器铭" &&
+                    if loc3 == "en-US" && br_loc_ok && sc_zh == "观象" && fg_loc_ok && pm_loc_ok && fl_loc_ok && as_loc_ok && at_zh == "营造" && hm_zh == "器铭" &&
                        i18n_tr(&zh, "xuui.mb.app") == "营造" &&
                        i18n_tr(&zh, "xuui.mb.theme") == "主题" &&
                        i18n_tr(&ja, "xuui.mb.theme") == "テーマ" &&
@@ -1457,12 +1480,14 @@ fn desktop_run_smoke(
         fg_list_ok := !has_fg || (strings.contains(&xl, "/apps/XuForge.xapp") && strings.contains(&xl, "天工"))
         pm_list_ok := !has_pm || (strings.contains(&xl, "/apps/XuPrompt.xapp") && strings.contains(&xl, "令台"))
         fl_list_ok := !has_fl || (strings.contains(&xl, "/apps/XuFolio.xapp") && strings.contains(&xl, "归藏"))
+        as_list_ok := !has_as || (strings.contains(&xl, "/apps/XuAssets.xapp") && strings.contains(&xl, "系统设置"))
         if strings.contains(&xl, "/apps/XuDesktop.xapp") &&
            br_list_ok &&
            strings.contains(&xl, "/apps/XuScope.xapp") &&
            fg_list_ok &&
            pm_list_ok &&
            fl_list_ok &&
+           as_list_ok &&
            strings.contains(&xl, "/apps/XuAtelier.xapp") &&
            strings.contains(&xl, "/apps/XuHallmark.xapp") &&
            strings.contains(&xl, "/apps/XuHosted.xapp") &&

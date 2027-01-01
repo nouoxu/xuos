@@ -1511,6 +1511,135 @@ pub fn a64_exec_xex_path_caps_tier(epath *raw u8, elen int, in_cap_mask u32, in_
             }
         }
     }
+    if a64_cur_async_slot() >= 0 {
+        unsafe {
+            $entry := u64(0)
+            $bias := u64(0)
+            child_l0 := a64_prepare_xex_from_fs(epath, elen, ($&entry) as *raw u64, ($&bias) as *raw u64)
+            if child_l0 == u64(0) {
+                << 0xFFFFFFFFFFFFFFFFu64
+            }
+            $child_ht := xkernel.handle_table_create()
+            if !child_ht.is_valid() {
+                a64hal.vmm_destroy_user_pml4(child_l0)
+                << 0xFFFFFFFFFFFFFFFFu64
+            }
+            child_ht_id := child_ht.into_raw()
+            $peer_ep := u32(0)
+            $boot_h := u64(0)
+            $cap_cnt := u32(0)
+            $caps_arr := [16]u64{}
+            si_pa := a64hal.vmm_translate(child_l0, a64hal.USER_XEX_STARTINFO_VA)
+            if si_pa == u64(0) || !xkernel.syscall_seed_ht_xex_ipc(
+                child_ht_id, cap_mask, msg_ptr, msg_len,
+                ($&boot_h) as *raw u64, ($&caps_arr[0]) as *raw u64,
+                ($&cap_cnt) as *raw u32, ($&peer_ep) as *raw u32
+            ) {
+                a64hal.vmm_destroy_user_pml4(child_l0)
+                _drop_ht := xkernel.HandleTable{id: u64(child_ht_id)}
+                _ := _drop_ht.is_valid()
+                << 0xFFFFFFFFFFFFFFFFu64
+            }
+            si := usize(si_pa) as *raw xkernel.XexStartInfo
+            (*si).bootstrap_chan_h = boot_h
+            (*si).cap_count = cap_cnt
+            (*si).cap_handles = caps_arr
+
+            $eff_aid := [48]u8{}
+            $eff_aid_len := 0
+            if (app_id as usize) != usize(0) && app_id_len > 0 {
+                $n := app_id_len
+                if n > 47 { n = 47 }
+                for ai in 0:n { eff_aid[ai] = *(((app_id as usize) + usize(ai)) as *raw u8) }
+                eff_aid[n] = u8(0)
+                eff_aid_len = n
+            } else if xkernel.syscall_session_is_sandboxed() {
+                xkernel.syscall_session_get_app_id(($&eff_aid[0]) as *raw u8, ($&eff_aid_len) as *raw int)
+            } else {
+                anon_s := "xapp.anonymous"
+                for ai in 0:anon_s.len { eff_aid[ai] = u8(anon_s[ai] & 255) }
+                eff_aid[anon_s.len] = u8(0)
+                eff_aid_len = anon_s.len
+            }
+
+            $prev_cap := 0
+            if capture_out {
+                prev_cap = a64_app_cap_begin(true)
+            }
+
+            self_pid := a64_current_pid()
+            a64_sched_set_next_trust_tier(trust_tier)
+            $child_pid := u32(0)
+            tid := a64_sched_spawn_user_async(
+                epath, elen, child_l0, entry, a64hal.USER_ELF_STACK_TOP - u64(16),
+                a64hal.USER_XEX_STARTINFO_VA, boot_h, u64(0), u64(0), xkernel.PERSONALITY_XUCORE,
+                self_pid, child_ht_id, cap_mask, u32(boot_h),
+                ($&eff_aid[0]) as *raw u8, eff_aid_len, xkernel.CORE_ANY, xkernel.PRIO_NORMAL, true,
+                ($&child_pid) as *raw u32
+            )
+            if tid < 0 {
+                xkernel.syscall_drain_peer_reply(peer_ep)
+                if capture_out {
+                    a64_app_cap_end(prev_cap, 0xFFFFFFFFFFFFFFFFu64, true)
+                }
+                a64hal.vmm_destroy_user_pml4(child_l0)
+                _drop_ht := xkernel.HandleTable{id: u64(child_ht_id)}
+                _ := _drop_ht.is_valid()
+                << 0xFFFFFFFFFFFFFFFFu64
+            }
+
+            $info := xkernel.ProcStatusInfo{
+                pid: u32(0), parent_pid: u32(0), state: u8(0), personality: u8(0),
+                kill_pending: u8(0), pad0: u8(0), live_tasks: u32(0), exit_code: i64(0),
+                cap_refs: u32(0), pad1: u32(0)
+            }
+            cur_xtid := a64_cur_xtid()
+            wtag := xkernel.proc_wait_tag(child_pid)
+            $kill_forwarded := false
+            while true {
+                qrc := xkernel.proc_query_status(child_pid, ($&info) as *raw xkernel.ProcStatusInfo)
+                if qrc != xkernel.KERR_OK || info.state == xkernel.PROC_EXITED {
+                    <-
+                }
+                if !kill_forwarded && self_pid != u32(0) && xkernel.proc_is_kill_pending(self_pid) {
+                    _ := xkernel.proc_request_kill(child_pid, i64(-9))
+                    kill_forwarded = true
+                }
+                dl := a64hal.trap_ticks() + u64(600000)
+                if cur_xtid != u32(0) && xkernel.xtask_block_wait(cur_xtid, wtag, dl) == xkernel.KERR_OK {
+                    qrc2 := xkernel.proc_query_status(child_pid, ($&info) as *raw xkernel.ProcStatusInfo)
+                    if qrc2 != xkernel.KERR_OK || info.state == xkernel.PROC_EXITED ||
+                       (!kill_forwarded && self_pid != u32(0) && xkernel.proc_is_kill_pending(self_pid)) {
+                        _ := xkernel.xtask_unblock(cur_xtid)
+                    } else {
+                        while xkernel.xtask_state(cur_xtid) == xkernel.XTASK_BLOCKED_WAIT && a64hal.trap_ticks() < dl {
+                            a64_sched_block_current()
+                            qrc3 := xkernel.proc_query_status(child_pid, ($&info) as *raw xkernel.ProcStatusInfo)
+                            if qrc3 != xkernel.KERR_OK || info.state == xkernel.PROC_EXITED ||
+                               (!kill_forwarded && self_pid != u32(0) && xkernel.proc_is_kill_pending(self_pid)) {
+                                _ := xkernel.xtask_unblock(cur_xtid)
+                                <-
+                            }
+                        }
+                    }
+                    _ := xkernel.xtask_set_running(cur_xtid, u8(a64hal.smp_current_cpu_idx()))
+                } else {
+                    a64_sched_yield_current()
+                }
+            }
+
+            $rc := u64(info.exit_code)
+            $fec := u64(0)
+            _ := a64_sched_reap_user_by_pid(child_pid, u64(200), true, ($&rc) as *raw u64, 0 as *raw u64, ($&fec) as *raw u64)
+            g_a64_last_fault_ec = fec
+            xkernel.syscall_drain_peer_reply(peer_ep)
+            if capture_out {
+                a64_app_cap_end(prev_cap, rc, true)
+            }
+            xkernel.cap_release_object(xkernel.OBJ_PROC, child_pid)
+            << rc
+        }
+    }
     unsafe {
         next_d := g_a64_depth + 1
         if next_d < 0 || next_d >= A64_MAX_NEST {

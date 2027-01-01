@@ -11,11 +11,11 @@
 #xuos/xdf
 
 fn (d &AqDesktop) render_desktop_volumes(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
-    names := ["XUOS HD", "hello.xu", aq_tr(d.is_zh, "Install XUOS", "安装 XUOS")]
+    names := ["XUOS HD", "hello.xu", aq_tr(d.is_zh, "App Store", "锐派商店"), aq_tr(d.is_zh, "Install XUOS", "安装 XUOS")]
     acc_r := d.accent_rgb()
     acc_b := d.accent_bright()
     for i in 0:AQ_NUM_DESK {
-        if !d.show_sys_icons && (i == 0 || i == 2) { -> }
+        if !d.show_sys_icons && (i == 0 || i == 2 || i == 3) { -> }
         $ix := aq_w() - 102
         $iy := 56 + i * 104
         if i < d.desk_x.len { ix = d.desk_x[i] }
@@ -44,6 +44,14 @@ fn (d &AqDesktop) render_desktop_volumes(base *raw u32, fstack &font.FontStack, 
         } else if i == 1 {
             aq_drop_shadow(base, f64(ix + 14), f64(iy) + sh_off, 40.0, 44.0, 8.0, sh_rad, 100)
             aq_blit_rgba_sprite(base, &d.xu_src_icon_desk, 40, 44, ix + 14, iy + 2)
+        } else if i == 2 {
+            aq_drop_shadow(base, f64(ix + 10), f64(iy) + sh_off, 48.0, 44.0, 10.0, sh_rad, 100)
+            aq_fill_rrect_grad(base, f64(ix + 10), f64(iy + 2), 48.0, 44.0, 10.0, 0xF59E0B, 0xB45309, 255)
+            aq_stroke_rrect(base, f64(ix + 10), f64(iy + 2), 48.0, 44.0, 10.0, 1.0, 0xFEF3C7, 220)
+            aq_stroke_circle(base, f64(ix + 34), f64(iy + 15), 5.5, 2.2, 0xFEF3C7, 245)
+            aq_fill_rrect(base, f64(ix + 21), f64(iy + 16), 26.0, 22.0, 4.5, 0xFFFFFF, 245)
+            aq_draw_seg(base, f64(ix + 29), f64(iy + 22), f64(ix + 39), f64(iy + 32), 2.4, 0xB45309, 255)
+            aq_draw_seg(base, f64(ix + 39), f64(iy + 22), f64(ix + 29), f64(iy + 32), 2.4, 0xB45309, 255)
         } else {
             aq_drop_shadow(base, f64(ix + 10), f64(iy) + sh_off, 48.0, 44.0, 10.0, sh_rad, 100)
             aq_fill_rrect_grad(base, f64(ix + 10), f64(iy + 2), 48.0, 44.0, 10.0, XU_SUCCESS, 0x047857, 255)

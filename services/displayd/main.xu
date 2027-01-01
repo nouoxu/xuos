@@ -267,9 +267,14 @@ fn rd_raw_i32_le(buf &[256]u8, off int) i32 {
     << i32(v)
 }
 
-fn close_client_conn(ws_h int, conns $&[MAX_COMP_CLIENTS]ClientConn, surfs $&[MAX_COMP_SURFACES]ClientSurface, sc $&compositor.CompositorScene, cidx int, focus_sidx $&int, focus_sid $&u32) {
+fn close_client_conn(ws_h int, conns $&[MAX_COMP_CLIENTS]ClientConn, surfs $&[MAX_COMP_SURFACES]ClientSurface, sc $&compositor.CompositorScene, cidx int, focus_sidx $&int, focus_sid $&u32) compositor.Rect {
+    $has_vis := false
+    $rx0 := 0
+    $ry0 := 0
+    $rx1 := 0
+    $ry1 := 0
     if !conns[cidx].active {
-        <<
+        << compositor.rect_new(0, 0, 0, 0)
     }
     ep := conns[cidx].ep_h
     if ep > 0 {
@@ -279,6 +284,25 @@ fn close_client_conn(ws_h int, conns $&[MAX_COMP_CLIENTS]ClientConn, surfs $&[MA
     conns[cidx] = empty_conn()
     for si in 0:MAX_COMP_SURFACES {
         if surfs[si].active && surfs[si].client_slot == cidx {
+            if surfs[si].visible && surfs[si].bounds.w > 0 && surfs[si].bounds.h > 0 {
+                sb := surfs[si].bounds
+                bx0 := sb.x
+                by0 := sb.y
+                bx1 := sb.x + sb.w
+                by1 := sb.y + sb.h
+                if !has_vis {
+                    rx0 = bx0
+                    ry0 = by0
+                    rx1 = bx1
+                    ry1 = by1
+                    has_vis = true
+                } else {
+                    if bx0 < rx0 { rx0 = bx0 }
+                    if by0 < ry0 { ry0 = by0 }
+                    if bx1 > rx1 { rx1 = bx1 }
+                    if by1 > ry1 { ry1 = by1 }
+                }
+            }
             if *focus_sidx == si {
                 *focus_sidx = -1
                 *focus_sid = u32(0)
@@ -287,6 +311,10 @@ fn close_client_conn(ws_h int, conns $&[MAX_COMP_CLIENTS]ClientConn, surfs $&[MA
             release_surface_slot($&surfs[si])
         }
     }
+    if has_vis && rx1 > rx0 && ry1 > ry0 {
+        << compositor.rect_new(rx0, ry0, rx1 - rx0, ry1 - ry0)
+    }
+    << compositor.rect_new(0, 0, 0, 0)
 }
 
 fn displayd_serve_loop() int {
@@ -390,7 +418,18 @@ fn displayd_serve_loop() int {
                         <-
                     }
                     if trc < 0 {
-                        close_client_conn(ws_h, $&conns, $&surfs, $&sc, ci, $&focus_sidx, $&focus_sid)
+                        rep_r := close_client_conn(ws_h, $&conns, $&surfs, $&sc, ci, $&focus_sidx, $&focus_sid)
+                        if rep_r.w > 0 && rep_r.h > 0 {
+                            $has_shell_bg := false
+                            for bsi in 0:MAX_COMP_SURFACES {
+                                if surfs[bsi].active && surfs[bsi].visible && surfs[bsi].surface_id == u32(701) {
+                                    has_shell_bg = true
+                                }
+                            }
+                            if has_shell_bg {
+                                _ := composite_clipped_present($&ds, $&dt, &surfs, rep_r, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                            }
+                        }
                         <-
                     }
 
@@ -786,25 +825,36 @@ fn displayd_serve_loop() int {
                     _ := send_surface_input($&surfs, hit_i, u32(ekind), lx, ly, eval, u32(0), $&routed_events)
                 }
             } else if ekind == i32(1) || ekind == i32(2) {
+                $top_fs_idx := -1
+                $top_fs_z := -2147483647
+                $sole_idx := -1
+                $sole_cnt := 0
+                for si in 0:MAX_COMP_SURFACES {
+                    if surfs[si].active && surfs[si].visible && surfs[si].in_ep_h > 0 && surfs[si].in_key != u64(0) {
+                        sole_idx = si
+                        sole_cnt += 1
+                        sb := surfs[si].bounds
+                        if sb.x == 0 && sb.y == 0 && sb.w == cw && sb.h == ch && surfs[si].z >= top_fs_z {
+                            top_fs_z = surfs[si].z
+                            top_fs_idx = si
+                        }
+                    }
+                }
+                $kbd_idx := -1
                 if focus_sidx >= 0 && surfs[focus_sidx].active {
-                    if send_surface_input($&surfs, focus_sidx, u32(ekind), i32(0), i32(0), eval, u32(1), $&routed_events) {
+                    kbd_idx = focus_sidx
+                    fb := surfs[focus_sidx].bounds
+                    if top_fs_idx >= 0 && fb.x == 0 && fb.y == 0 && fb.w == cw && fb.h == ch && top_fs_z > surfs[focus_sidx].z {
+                        kbd_idx = top_fs_idx
+                    }
+                } else if top_fs_idx >= 0 {
+                    kbd_idx = top_fs_idx
+                } else if sole_cnt == 1 && sole_idx >= 0 {
+                    kbd_idx = sole_idx
+                }
+                if kbd_idx >= 0 {
+                    if send_surface_input($&surfs, kbd_idx, u32(ekind), i32(0), i32(0), eval, u32(1), $&routed_events) {
                         kbd_routed += u32(1)
-                    }
-                } else {
-                    // Sole-surface keyboard routing fallback when no surface has been clicked yet;
-                    // intentionally does not mutate focus_sidx/focus_sid/focus_switches.
-                    $sole_idx := -1
-                    $sole_cnt := 0
-                    for si in 0:MAX_COMP_SURFACES {
-                        if surfs[si].active && surfs[si].visible && surfs[si].in_ep_h > 0 && surfs[si].in_key != u64(0) {
-                            sole_idx = si
-                            sole_cnt += 1
-                        }
-                    }
-                    if sole_cnt == 1 && sole_idx >= 0 {
-                        if send_surface_input($&surfs, sole_idx, u32(ekind), i32(0), i32(0), eval, u32(1), $&routed_events) {
-                            kbd_routed += u32(1)
-                        }
                     }
                 }
             }

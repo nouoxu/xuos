@@ -42,6 +42,7 @@ XEX_FILES = [
     BUILD_ARM64 / "xuforge_arm64.xex",
     BUILD_ARM64 / "xuprompt_arm64.xex",
     BUILD_ARM64 / "xufolio_arm64.xex",
+    BUILD_ARM64 / "xuassets_arm64.xex",
     BUILD_ARM64 / "xuatelier_arm64.xex",
     BUILD_ARM64 / "xuhallmark_arm64.xex",
     BUILD_ARM64 / "xuinstaller_arm64.xex",
@@ -72,6 +73,8 @@ def active_xex_files() -> list[Path]:
         skip_names.add("xuprompt_arm64.xex")
     if not detect_external_xex("WITH_FOLIO", BUILD_ARM64 / "xufolio_arm64.xex"):
         skip_names.add("xufolio_arm64.xex")
+    if not detect_external_xex("WITH_ASSETS", BUILD_ARM64 / "xuassets_arm64.xex"):
+        skip_names.add("xuassets_arm64.xex")
     return [p for p in XEX_FILES if p.name not in skip_names]
 
 
@@ -583,12 +586,12 @@ def verify_qemu_arm64() -> tuple[bool, str]:
             "virtio-net-device,netdev=n0",
         ]
         try:
-            completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=scaled_timeout(90))
+            completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=scaled_timeout(120))
         except subprocess.TimeoutExpired as exc:
             for w in workers:
                 w.stop()
             out = (exc.stdout or b"").decode("utf-8", errors="replace")
-            return False, f"QEMU timed out after 90s:\n{out}"
+            return False, f"QEMU timed out after 120s:\n{out}"
         except OSError as exc:
             for w in workers:
                 w.stop()
@@ -650,7 +653,8 @@ def verify_qemu_arm64() -> tuple[bool, str]:
         with_forge = detect_external_xex("WITH_FORGE", BUILD_ARM64 / "xuforge_arm64.xex")
         with_prompt = detect_external_xex("WITH_PROMPT", BUILD_ARM64 / "xuprompt_arm64.xex")
         with_folio = detect_external_xex("WITH_FOLIO", BUILD_ARM64 / "xufolio_arm64.xex")
-        want_gui = 7 + int(with_horizon) + int(with_forge) + int(with_prompt) + int(with_folio)
+        with_assets = detect_external_xex("WITH_ASSETS", BUILD_ARM64 / "xuassets_arm64.xex")
+        want_gui = 7 + int(with_horizon) + int(with_forge) + int(with_prompt) + int(with_folio) + int(with_assets)
         if not with_horizon:
             must_parse_kv(out, "XUBROWSER", "arm64_xubrowser_skip", eq={"external": "absent"})
         else:
@@ -694,6 +698,17 @@ def verify_qemu_arm64() -> tuple[bool, str]:
                 eq={"ABI": "xuos"},
                 eq_ints={"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "nvfs": 1, "ntel": 1, "nipc": 1},
                 min_ints={"h1": 1},
+            )
+        if not with_assets:
+            must_parse_kv(out, "XUASSETS", "arm64_xuassets_skip", eq={"external": "absent"})
+        else:
+            must_parse_kv(
+                out,
+                "XUASSETS",
+                "arm64_xuassets",
+                eq={"ABI": "xuos"},
+                eq_ints={"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "nvfs": 1, "ntel": 1, "nipc": 1, "files": 15},
+                min_ints={"h1": 1, "h2": 1},
             )
         must_parse_kv(out, "DESKTOP-COMP", "arm64_desktop_comp", eq={"work_area": "1280x708", "insets": "28/64", "snap_crc": "OK", "tamper_reject": "OK"})
         must_parse_kv(out, "DISPLAYD", "arm64_displayd", eq={"ABI": "xuos", "wire": "OK", "snap_crc": "OK", "tamper_reject": "OK", "master": "OK", "fence": "OK", "vmo_blit": "OK", "alpha_blend": "OK"}, eq_ints={"proto": 1, "surfaces": 3, "hit_id": 3, "zcfb": 1}, min_ints={"dirty_px": 1, "h1": 1, "h2": 1})

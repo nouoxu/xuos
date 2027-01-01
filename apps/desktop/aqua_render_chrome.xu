@@ -322,6 +322,7 @@ fn (d &AqDesktop) menu_items(menu_id int) []AqMenuItem {
     app := d.active_app_id()
     if menu_id == 0 {
         items.push(AqMenuItem{label: aq_tr(d.is_zh, "Hallmark · About XUOS", "器铭 · 关于 XUOS"), shortcut: "", active: d.wins[1].vis == 1, sep_after: true})
+        items.push(AqMenuItem{label: aq_tr(d.is_zh, "Xu App Store & Assets...", "锐派应用商店与资源..."), shortcut: "", active: false, sep_after: false})
         items.push(AqMenuItem{label: aq_tr(d.is_zh, "Install XUOS to Disk...", "安装 XUOS 到硬盘..."), shortcut: "", active: false, sep_after: false})
         items.push(AqMenuItem{label: aq_tr(d.is_zh, "System Settings...", "系统设置..."), shortcut: "Alt+S", active: d.settings_open, sep_after: false})
         items.push(AqMenuItem{label: aq_tr(d.is_zh, "Users & Accounts...", "用户与账户..."), shortcut: "", active: false, sep_after: false})
@@ -959,7 +960,7 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
     aq_fill_rrect(base, f64(dock_x), f64(dock_y), f64(dock_w), f64(dock_h), 18.0, dock_tint, dock_a)
     aq_stroke_rrect(base, f64(dock_x), f64(dock_y), f64(dock_w), f64(dock_h), 18.0, 1.0, aq_sel_i(d.dark_mode, 0x4C4663, 0xCBD5E1), 175)
 
-    sep_y := f64(dock_y + 10 + 7 * d.dock_pitch() + 3)
+    sep_y := f64(dock_y + 10 + 8 * d.dock_pitch() + 3)
     aq_fill_rrect(base, f64(dock_x + 12), sep_y, f64(dock_w - 24), 1.0, 0.5, aq_sel_i(d.dark_mode, 0xFFFFFF, 0x475569), 130)
 
     $hov_pos := -1
@@ -967,8 +968,8 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
     in_dock_col := mx >= dock_x - 4 && mx <= dock_x + dock_w + 8
     top_w := d.top_win()
     for pos in 0:AQ_NUM_DOCK {
-        $app_id := 7
-        if pos < 7 && pos < d.dock_order.len {
+        $app_id := 8
+        if pos < 8 && pos < d.dock_order.len {
             app_id = d.dock_order[pos]
         }
         sy := f64(d.dock_slot_y(pos))
@@ -1015,13 +1016,13 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
         }
     }
 
-    if d.dock_drag_active && d.dock_drag_pos >= 0 && d.dock_drag_pos < 7 {
-        ins := aq_clamp_i(d.dock_drag_insert, 0, 7)
+    if d.dock_drag_active && d.dock_drag_pos >= 0 && d.dock_drag_pos < 8 {
+        ins := aq_clamp_i(d.dock_drag_insert, 0, 8)
         $line_y := dock_y + 8
-        if ins < 7 {
+        if ins < 8 {
             line_y = d.dock_slot_y(ins) - 4
         } else {
-            line_y = d.dock_slot_y(6) + item_sz + 3
+            line_y = d.dock_slot_y(7) + item_sz + 3
         }
         aq_fill_rrect(base, f64(dock_x + 6), f64(line_y - 1), f64(dock_w - 12), 2.5, 1.2, acc_b, 250)
         aq_fill_circle(base, f64(dock_x + 6), f64(line_y), 3.2, acc_b, 255)
@@ -1036,7 +1037,7 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
         aq_stroke_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, 1.4, acc_b, 240)
     } else if hov_pos >= 0 && hov_app >= 0 {
         $lbl := d.dock_label(hov_app)
-        if hov_pos < 7 && d.dock_reorder {
+        if hov_pos < 8 && d.dock_reorder {
             lbl = lbl + aq_tr(d.is_zh, " · Drag Reorder", " · 拖拽重排")
         }
         cy_d := d.dock_slot_y(hov_pos) + item_sz / 2

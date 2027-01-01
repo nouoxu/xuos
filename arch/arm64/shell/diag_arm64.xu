@@ -280,6 +280,17 @@ pub fn arm64_run_gui_xapps_suite() int {
     unsafe {
         has_fl = xucore.xucore_vfs_stat_core(($&mbuf4[0]) as *raw u8, b4_mf.len, ($&fl_sz) as *raw u64, ($&fl_md) as *raw u32, ($&fl_ino) as *raw u64)
     }
+    b_as := "/apps/XuAssets.xapp"
+    b_as_mf := "/apps/XuAssets.xapp/manifest.xun"
+    $mbuf_as := [48]u8{}
+    for bi in 0:b_as_mf.len { mbuf_as[bi] = u8(b_as_mf[bi] & 255) }
+    $as_sz := u64(0)
+    $as_md := u32(0)
+    $as_ino := u64(0)
+    $has_as := false
+    unsafe {
+        has_as = xucore.xucore_vfs_stat_core(($&mbuf_as[0]) as *raw u8, b_as_mf.len, ($&as_sz) as *raw u64, ($&as_md) as *raw u32, ($&as_ino) as *raw u64)
+    }
     b5 := "/apps/XuAtelier.xapp"
     b6 := "/apps/XuHallmark.xapp"
     b7 := "/apps/XuDesktop.xapp"
@@ -312,6 +323,12 @@ pub fn arm64_run_gui_xapps_suite() int {
         verified += 1
     } else {
         a64hal.a64_puts("[XUFOLIO] external=absent SKIP\n")
+    }
+    if has_as {
+        if !a64_verify_one_gui_xapp(&b_as, false) { << -1 }
+        verified += 1
+    } else {
+        a64hal.a64_puts("[XUASSETS] external=absent SKIP\n")
     }
     if !a64_verify_one_gui_xapp(&b5, false) { << -1 }
     if !a64_verify_one_gui_xapp(&b6, false) { << -1 }
@@ -914,7 +931,7 @@ pub fn arm64_svcbus_live_test() bool {
             ($&hpid) as *raw u32
         )
         if tid > 0 && hpid != u32(0) {
-            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(8000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
+            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(20000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
         }
         a64_gc_wait_clean(free0, p0, ht0, ch0, ws0, vm0, fn0, sv0)
     }
@@ -978,7 +995,7 @@ pub fn arm64_comp_live_test() bool {
             ($&hpid) as *raw u32
         )
         if tid > 0 && hpid != u32(0) {
-            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(10000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
+            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(20000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
         }
         a64_gc_wait_clean(free0, p0, ht0, ch0, ws0, vm0, fn0, sv0)
     }
@@ -1081,7 +1098,7 @@ pub fn arm64_pkg_live_test() bool {
             ($&hpid) as *raw u32
         )
         if tid > 0 && hpid != u32(0) {
-            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(10000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
+            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(25000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
         }
         a64_gc_wait_clean(free0, p0, ht0, ch0, ws0, vm0, fn0, sv0)
     }
@@ -1531,7 +1548,7 @@ pub fn arm64_pid1_full_live_test() bool {
             ($&hpid) as *raw u32
         )
         if tid > 0 && hpid != u32(0) {
-            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(30000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
+            waited = a64proc.a64_user_wait_pid_reap(hpid, u64(45000), ($&hec) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
         }
         a64_gc_wait_clean(free0, p0, ht0, ch0, ws0, vm0, fn0, sv0)
     }

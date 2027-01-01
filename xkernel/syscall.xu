@@ -1359,6 +1359,82 @@ pub fn syscall_session_seed_xex_msg(cap_mask u32, msg_ptr *raw u8, msg_len int, 
     << syscall_session_seed_xex_ipc(cap_mask, msg_ptr, msg_len, out_boot_chan, out_caps, out_cap_count, 0 as *raw u32)
 }
 
+pub fn syscall_seed_ht_xex_ipc(ht_id u32, cap_mask u32, msg_ptr *raw u8, msg_len int, out_boot_chan *raw u64, out_caps *raw u64, out_cap_count *raw u32, out_peer_ep *raw u32) bool {
+    if !is_ready() || ht_id == u32(0) {
+        << false
+    }
+    $ea := u32(0)
+    $eb := u32(0)
+    unsafe {
+        if chan_create_pair_raw(($&ea) as *raw u32, ($&eb) as *raw u32) != KERR_OK {
+            << false
+        }
+    }
+    $boot_msg := [16]u8{
+        u8(88), u8(69), u8(88), u8(45), u8(66), u8(79), u8(79), u8(84),
+        u8(45), u8(67), u8(65), u8(80), u8(45), u8(79), u8(75), u8(33)
+    } // "XEX-BOOT-CAP-OK!"
+    unsafe {
+        _ := chan_send_raw(eb, u32(0x58455831), ($&boot_msg[0]) as *raw u8, 16, u32(0))
+        if (msg_ptr as usize) != usize(0) && msg_len > 0 && msg_len <= CHAN_INLINE_MAX {
+            _ := chan_send_raw(eb, u32(0x58415050), msg_ptr, msg_len, u32(0))
+        }
+    }
+
+    ht := handle_table_ref(ht_id)
+    boot_h := ht.insert(OBJ_CHANNEL, ea, RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT)
+    if boot_h < 0 {
+        chan_release_ep(ea)
+        chan_release_ep(eb)
+        << false
+    }
+
+    $cnt := 0
+    $bit_idx := 0
+    while bit_idx < 19 && cnt < 16 {
+        bit := u32(1) << u32(bit_idx)
+        if (cap_mask & bit) != u32(0) {
+            $v := vmo_create(1)
+            if !v.is_valid() {
+                chan_release_ep(eb)
+                << false
+            }
+            pa := v.page_pa(0)
+            if pa != u64(0) {
+                kva := hal_pa_to_kva(pa)
+                unsafe {
+                    *(usize(kva) as *raw u64) = XAPP_CAP_MAGIC | u64(bit)
+                    *(usize(kva + u64(8)) as *raw u64) = u64(bit_idx + 1)
+                }
+            }
+            vid := v.into_raw()
+            ch := ht.insert(OBJ_VMO, vid, RIGHT_READ | RIGHT_MAP | RIGHT_DUP)
+            if ch < 0 {
+                vmo_release_id(vid)
+                chan_release_ep(eb)
+                << false
+            }
+            unsafe {
+                *(((out_caps as usize) + usize(cnt * 8)) as *raw u64) = u64(ch)
+            }
+            cnt += 1
+        }
+        bit_idx += 1
+    }
+
+    if (out_peer_ep as usize) != usize(0) {
+        unsafe { *out_peer_ep = eb }
+    } else {
+        chan_release_ep(eb)
+    }
+
+    unsafe {
+        *out_boot_chan = u64(boot_h)
+        *out_cap_count = u32(cnt)
+    }
+    << true
+}
+
 pub fn syscall_session_seed_xex_ipc(cap_mask u32, msg_ptr *raw u8, msg_len int, out_boot_chan *raw u64, out_caps *raw u64, out_cap_count *raw u32, out_peer_ep *raw u32) bool {
     if !is_ready() {
         << false
@@ -1383,82 +1459,12 @@ pub fn syscall_session_seed_xex_ipc(cap_mask u32, msg_ptr *raw u8, msg_len int, 
     unsafe {
         (*own_sys_session()).cap_mask = cap_mask
     }
-
-    $ea := u32(0)
-    $eb := u32(0)
-    unsafe {
-        if chan_create_pair_raw(($&ea) as *raw u32, ($&eb) as *raw u32) != KERR_OK {
-            syscall_session_cleanup()
-            << false
-        }
-    }
-    $boot_msg := [16]u8{
-        u8(88), u8(69), u8(88), u8(45), u8(66), u8(79), u8(79), u8(84),
-        u8(45), u8(67), u8(65), u8(80), u8(45), u8(79), u8(75), u8(33)
-    } // "XEX-BOOT-CAP-OK!"
-    unsafe {
-        _ := chan_send_raw(eb, u32(0x58455831), ($&boot_msg[0]) as *raw u8, 16, u32(0))
-        if (msg_ptr as usize) != usize(0) && msg_len > 0 && msg_len <= CHAN_INLINE_MAX {
-            _ := chan_send_raw(eb, u32(0x58415050), msg_ptr, msg_len, u32(0))
-        }
-    }
-
-    ht := handle_table_ref(ht_id)
-    boot_h := ht.insert(OBJ_CHANNEL, ea, RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT)
-    if boot_h < 0 {
-        chan_release_ep(ea)
-        chan_release_ep(eb)
+    if !syscall_seed_ht_xex_ipc(ht_id, cap_mask, msg_ptr, msg_len, out_boot_chan, out_caps, out_cap_count, out_peer_ep) {
         syscall_session_cleanup()
         << false
     }
     unsafe {
-        (*own_sys_session()).boot_chan_h = u32(boot_h)
-    }
-
-    $cnt := 0
-    $bit_idx := 0
-    while bit_idx < 19 && cnt < 16 {
-        bit := u32(1) << u32(bit_idx)
-        if (cap_mask & bit) != u32(0) {
-            $v := vmo_create(1)
-            if !v.is_valid() {
-                chan_release_ep(eb)
-                syscall_session_cleanup()
-                << false
-            }
-            pa := v.page_pa(0)
-            if pa != u64(0) {
-                kva := hal_pa_to_kva(pa)
-                unsafe {
-                    *(usize(kva) as *raw u64) = XAPP_CAP_MAGIC | u64(bit)
-                    *(usize(kva + u64(8)) as *raw u64) = u64(bit_idx + 1)
-                }
-            }
-            vid := v.into_raw()
-            ch := ht.insert(OBJ_VMO, vid, RIGHT_READ | RIGHT_MAP | RIGHT_DUP)
-            if ch < 0 {
-                vmo_release_id(vid)
-                chan_release_ep(eb)
-                syscall_session_cleanup()
-                << false
-            }
-            unsafe {
-                *(((out_caps as usize) + usize(cnt * 8)) as *raw u64) = u64(ch)
-            }
-            cnt += 1
-        }
-        bit_idx += 1
-    }
-
-    if (out_peer_ep as usize) != usize(0) {
-        unsafe { *out_peer_ep = eb }
-    } else {
-        chan_release_ep(eb)
-    }
-
-    unsafe {
-        *out_boot_chan = u64(boot_h)
-        *out_cap_count = u32(cnt)
+        (*own_sys_session()).boot_chan_h = u32(*out_boot_chan)
     }
     << true
 }

@@ -147,7 +147,7 @@ pub fn xapp_native_list() string {
 
 pub fn sys_native_telemetry(kind int) string {
     $cap := 4096
-    if kind == 1 { cap = 8192 }
+    if kind == 1 { cap = 32768 }
     else if kind == 2 { cap = 49152 }
     z := " "
     $buf := strings.repeat(&z, cap)
