@@ -951,10 +951,47 @@ pub fn (d $&AqDesktop) save_desktop_prefs() {
     }
 }
 
-pub fn (d $&AqDesktop) load_desktop_prefs() {
-    raw := try_read("/tmp/desktop.conf", "")
+fn apply_system_xun_desktop_defaults(d $&AqDesktop, path &string, need_wp $&bool) {
+    raw := try_read(*path + "", "")
     if raw.len == 0 { << }
+    lines := strings.split(&raw, "\n")
+    for ln in lines {
+        tr := strings.trim_space(&ln)
+        if tr.len == 0 || (tr[0] & 255) == 35 { -> }
+        col := strings.index_of(&tr, ":")
+        if col <= 0 || col + 1 >= tr.len { -> }
+        k := strings.trim_space(&tr[0:col])
+        $v := strings.trim_space(&tr[col + 1 : tr.len])
+        if aq_starts_with(&v, "!b ") { v = strings.trim_space(&v[3:v.len]) }
+        if k == "theme" {
+            if v == "light" && d.dark_mode {
+                d.dark_mode = false
+                *need_wp = true
+            } else if v == "dark" && !d.dark_mode {
+                d.dark_mode = true
+                *need_wp = true
+            }
+        } else if k == "window_controls_min" {
+            d.win_ctrl_show_min = v == "true" || v == "1"
+        } else if k == "window_controls_max" {
+            d.win_ctrl_show_max = v == "true" || v == "1"
+        } else if k == "window_controls_pin" {
+            d.win_ctrl_show_pin = v == "true" || v == "1"
+        }
+    }
+}
+
+pub fn (d $&AqDesktop) load_desktop_prefs() {
     $need_wp := false
+    p_etc := "/etc/xu/system.xun"
+    p_tmp := "/tmp/xu/system.xun"
+    apply_system_xun_desktop_defaults(d, &p_etc, $&need_wp)
+    apply_system_xun_desktop_defaults(d, &p_tmp, $&need_wp)
+    raw := try_read("/tmp/desktop.conf", "")
+    if raw.len == 0 {
+        if need_wp { d.wp_pixels = aq_build_wallpaper_mode(d.wp_theme, d.dark_mode) }
+        <<
+    }
     lines := strings.split(&raw, "\n")
     for ln in lines {
         eq := strings.index_of(&ln, "=")

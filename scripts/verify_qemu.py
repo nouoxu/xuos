@@ -231,6 +231,9 @@ def main() -> int:
     xuprompt_xex = os.path.join(build_dir, "xuprompt.xex")
     env_wp = os.environ.get("WITH_PROMPT")
     with_prompt = (env_wp == "1") if (env_wp is not None and env_wp != "") else os.path.isfile(xuprompt_xex)
+    xufolio_xex = os.path.join(build_dir, "xufolio.xex")
+    env_wfl = os.environ.get("WITH_FOLIO")
+    with_folio = (env_wfl == "1") if (env_wfl is not None and env_wfl != "") else os.path.isfile(xufolio_xex)
     kernel = os.path.join(build_dir, "os.elf")
     hello_elf = os.path.join(build_dir, "hello.elf")
     fault_elf = os.path.join(build_dir, "fault.elf")
@@ -275,7 +278,8 @@ def main() -> int:
     xuforge_manifest = os.path.join(forge_root, "manifest.xun")
     prompt_root = os.environ.get("PROMPT_ROOT", os.path.join(os.path.dirname(root_dir), "prompt"))
     xuprompt_manifest = os.path.join(prompt_root, "manifest.xun")
-    xufolio_manifest = os.path.join(root_dir, "apps", "folio", "manifest.xun")
+    folio_root = os.environ.get("FOLIO_ROOT", os.path.join(os.path.dirname(root_dir), "folio"))
+    xufolio_manifest = os.path.join(folio_root, "manifest.xun")
     xuatelier_manifest = os.path.join(root_dir, "apps", "atelier", "manifest.xun")
     xuhallmark_manifest = os.path.join(root_dir, "apps", "hallmark", "manifest.xun")
     xuinstaller_manifest = os.path.join(root_dir, "apps", "installer", "manifest.xun")
@@ -302,10 +306,18 @@ def main() -> int:
     win32_gui_demo = os.path.join(build_dir, "win32_gui_demo.exe")
     desktop_linux = os.path.join(build_dir, "desktop_linux")
     desktop_macos = os.path.join(build_dir, "desktop_macos")
-    font_ttf = os.path.join(root_dir, "assets", "font.ttf")
-    mono_ttf = os.path.join(root_dir, "assets", "mono.ttf")
-    cjk_ttf = os.path.join(root_dir, "assets", "cjk.ttf")
-    icons_ttf = os.path.join(root_dir, "assets", "icons.ttf")
+    xu_assets_root = os.environ.get("XU_ASSETS_ROOT", (os.path.join(os.path.dirname(root_dir), "assets") if os.path.isdir(os.path.join(os.path.dirname(root_dir), "assets")) else os.path.join(os.path.dirname(root_dir), "xu-assets")))
+    xu_fonts_dir = os.path.join(xu_assets_root, "fonts")
+    if not os.path.isfile(os.path.join(xu_fonts_dir, "font.ttf")):
+        xu_fonts_dir = os.path.join(root_dir, "assets")
+    font_ttf = os.path.join(xu_fonts_dir, "font.ttf")
+    mono_ttf = os.path.join(xu_fonts_dir, "mono.ttf")
+    cjk_ttf = os.path.join(xu_fonts_dir, "cjk.ttf")
+    icons_ttf = os.path.join(xu_fonts_dir, "icons.ttf")
+    sys_xun = os.path.join(xu_assets_root, "defaults", "system.xun")
+    store_xun = os.path.join(xu_assets_root, "defaults", "store.xun")
+    cat_xun = os.path.join(xu_assets_root, "defaults", "store_catalog.xun")
+    qr_png = os.path.join(xu_assets_root, "brand", "sponsor_qr.png")
     mkdisk = os.path.join(root_dir, "scripts", "mkdisk.py")
     mkfat32 = os.path.join(root_dir, "scripts", "mkfat32.py")
     mkext2 = os.path.join(root_dir, "scripts", "mkext2.py")
@@ -324,7 +336,6 @@ def main() -> int:
         xucore_native_xex,
         xuos_hosted_xex,
         xuscope_xex,
-        xufolio_xex,
         xuatelier_xex,
         xuhallmark_xex,
         xuinstaller_xex,
@@ -345,7 +356,6 @@ def main() -> int:
         xunative_manifest,
         xuhosted_manifest,
         xuscope_manifest,
-        xufolio_manifest,
         xuatelier_manifest,
         xuhallmark_manifest,
         xuinstaller_manifest,
@@ -381,6 +391,8 @@ def main() -> int:
         req_paths.extend([xubrowser_xex, xubrowser_manifest])
     if with_forge:
         req_paths.extend([xuforge_xex, xuforge_manifest])
+    if with_folio:
+        req_paths.extend([xufolio_xex, xufolio_manifest])
     if with_prompt:
         req_paths.extend([xuprompt_xex, xuprompt_manifest])
     for p in req_paths:
@@ -413,8 +425,6 @@ def main() -> int:
             f"/apps/XuHosted.xapp/bin/main-x64.xex={xuos_hosted_xex}",
             f"/apps/XuScope.xapp/manifest.xun={xuscope_manifest}",
             f"/apps/XuScope.xapp/bin/main-x64.xex={xuscope_xex}",
-            f"/apps/XuFolio.xapp/manifest.xun={xufolio_manifest}",
-            f"/apps/XuFolio.xapp/bin/main-x64.xex={xufolio_xex}",
             f"/apps/XuAtelier.xapp/manifest.xun={xuatelier_manifest}",
             f"/apps/XuAtelier.xapp/bin/main-x64.xex={xuatelier_xex}",
             f"/apps/XuHallmark.xapp/manifest.xun={xuhallmark_manifest}",
@@ -484,6 +494,21 @@ def main() -> int:
                     f"/apps/XuPrompt.xapp/bin/main-x64.xex={xuprompt_xex}",
                 ]
             )
+        if with_folio:
+            disk_args.extend(
+                [
+                    f"/apps/XuFolio.xapp/manifest.xun={xufolio_manifest}",
+                    f"/apps/XuFolio.xapp/bin/main-x64.xex={xufolio_xex}",
+                ]
+            )
+        for vfs_p, host_p in (
+            ("/etc/xu/system.xun", sys_xun),
+            ("/etc/xu/store.xun", store_xun),
+            ("/etc/xu/store_catalog.xun", cat_xun),
+            ("/etc/xu/sponsor_qr.png", qr_png),
+        ):
+            if os.path.isfile(host_p):
+                disk_args.append(f"{vfs_p}={host_p}")
         subprocess.check_call(disk_args)
         subprocess.check_call([sys.executable, mkfat32, nvme_img])
         subprocess.check_call([sys.executable, mkext2, sata_img])
@@ -802,7 +827,11 @@ def main() -> int:
                 raise AssertionError(f"[uitest] Expected [UI-DESKTOP] ABIs ['xuos', 'linux', 'macos'], got {ui_abis}:\n{out_ui}")
             if not re.search(r"\[UI-DESKTOP\] ABI=xuos xdf_bytes=\d+ h1=\d+ h2=\d+ zcfb=1 ninp=1 nspawn=1 nloc=1 npwr=1 nxlist=1 nnet=1 ntel=1 OK", out_ui):
                 raise AssertionError(f"[uitest] Missing xuos desktop capability vector:\n{out_ui}")
-            ui_tags = ["XUSCOPE", "XUFOLIO", "XUATELIER", "XUHALLMARK", "XUINSTALLER"]
+            ui_tags = ["XUSCOPE", "XUATELIER", "XUHALLMARK", "XUINSTALLER"]
+            if with_folio:
+                ui_tags.insert(0, "XUFOLIO")
+            else:
+                must_parse_kv(out_ui, "XUFOLIO", "uitest:XUFOLIO", eq={"external": "absent"})
             if with_prompt:
                 ui_tags.insert(0, "XUPROMPT")
             else:

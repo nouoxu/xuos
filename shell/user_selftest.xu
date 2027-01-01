@@ -405,16 +405,30 @@ pub fn ui_desktop_self_test() bool {
     }
 
     p_fl := "/apps/XuFolio.xapp"
-    rc_fl := kproc.user_run_xapp(&p_fl)
-    if rc_fl != u64(0) {
-        ok = false
-    }
+    p_fl_mf := "/apps/XuFolio.xapp/manifest.xun"
+    $fl_mbuf := [48]u8{}
+    for bi in 0:p_fl_mf.len { fl_mbuf[bi] = u8(p_fl_mf[bi] & 255) }
+    $fl_sz := u64(0)
+    $fl_md := u32(0)
+    $fl_ino := u64(0)
+    $has_fl := false
     unsafe {
-        cl := kproc.cpu_local()
-        if (*cl).fault_vec != u64(0) || (*cl).fb_presents < u64(1) { ok = false }
+        has_fl = kproc.vfs_stat_any(($&fl_mbuf[0]) as *raw u8, p_fl_mf.len, ($&fl_sz) as *raw u64, ($&fl_md) as *raw u32, ($&fl_ino) as *raw u64)
     }
-    if pmm.pmm_free_frames() != free_before {
-        ok = false
+    if has_fl {
+        rc_fl := kproc.user_run_xapp(&p_fl)
+        if rc_fl != u64(0) {
+            ok = false
+        }
+        unsafe {
+            cl := kproc.cpu_local()
+            if (*cl).fault_vec != u64(0) || (*cl).fb_presents < u64(1) { ok = false }
+        }
+        if pmm.pmm_free_frames() != free_before {
+            ok = false
+        }
+    } else {
+        x64.serial_puts("[XUFOLIO] external=absent SKIP\n")
     }
 
     p_at := "/apps/XuAtelier.xapp"

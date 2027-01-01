@@ -270,6 +270,16 @@ pub fn arm64_run_gui_xapps_suite() int {
         has_pm = xucore.xucore_vfs_stat_core(($&mbuf3[0]) as *raw u8, b3_mf.len, ($&pm_sz) as *raw u64, ($&pm_md) as *raw u32, ($&pm_ino) as *raw u64)
     }
     b4 := "/apps/XuFolio.xapp"
+    b4_mf := "/apps/XuFolio.xapp/manifest.xun"
+    $mbuf4 := [48]u8{}
+    for bi in 0:b4_mf.len { mbuf4[bi] = u8(b4_mf[bi] & 255) }
+    $fl_sz := u64(0)
+    $fl_md := u32(0)
+    $fl_ino := u64(0)
+    $has_fl := false
+    unsafe {
+        has_fl = xucore.xucore_vfs_stat_core(($&mbuf4[0]) as *raw u8, b4_mf.len, ($&fl_sz) as *raw u64, ($&fl_md) as *raw u32, ($&fl_ino) as *raw u64)
+    }
     b5 := "/apps/XuAtelier.xapp"
     b6 := "/apps/XuHallmark.xapp"
     b7 := "/apps/XuDesktop.xapp"
@@ -297,7 +307,12 @@ pub fn arm64_run_gui_xapps_suite() int {
     } else {
         a64hal.a64_puts("[XUPROMPT] external=absent SKIP\n")
     }
-    if !a64_verify_one_gui_xapp(&b4, false) { << -1 }
+    if has_fl {
+        if !a64_verify_one_gui_xapp(&b4, false) { << -1 }
+        verified += 1
+    } else {
+        a64hal.a64_puts("[XUFOLIO] external=absent SKIP\n")
+    }
     if !a64_verify_one_gui_xapp(&b5, false) { << -1 }
     if !a64_verify_one_gui_xapp(&b6, false) { << -1 }
     if !a64_verify_one_gui_xapp(&b10, false) { << -1 }
@@ -312,7 +327,7 @@ pub fn arm64_run_gui_xapps_suite() int {
         a64hal.a64_puts("[PROFILE-ISO] desktop_deny_mobile=FAIL\n")
         << -1
     }
-    verified += 8
+    verified += 7
     << verified
 }
 

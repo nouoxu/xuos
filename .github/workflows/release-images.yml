@@ -89,18 +89,21 @@ jobs:
           python3 scripts/check_versions.py
           python3 scripts/audit_verify_literals.py --max-literal-hits 0
 
-      - name: Checkout canonical standalone Forge & Prompt apps
+      - name: Checkout canonical standalone Forge, Prompt, Folio & assets repos
         shell: bash
         run: |
           git clone --depth 1 --branch dev https://github.com/nouoxu/forge.git "${RUNNER_TEMP}/forge"
           git clone --depth 1 --branch dev https://github.com/nouoxu/prompt.git "${RUNNER_TEMP}/prompt"
+          git clone --depth 1 --branch dev https://github.com/nouoxu/folio.git "${RUNNER_TEMP}/folio"
+          git clone --depth 1 --branch dev https://github.com/nouoxu/assets.git "${RUNNER_TEMP}/assets"
 
       - name: Build x86_64 kernel, userland daemons, and disk images
         run: |
           make HOST_XU_ROOT="${{ steps.xu.outputs.xu_home }}" \
             HOST_XU_LINUX_BIN="${{ steps.xu.outputs.xu_home }}/bin/xu" \
             FORGE_ROOT="${RUNNER_TEMP}/forge" PROMPT_ROOT="${RUNNER_TEMP}/prompt" \
-            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 \
+            FOLIO_ROOT="${RUNNER_TEMP}/folio" XU_ASSETS_ROOT="${RUNNER_TEMP}/assets" \
+            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 WITH_FOLIO=1 \
             CROSS_AS=as CROSS_CC=gcc CROSS_AR=ar CROSS_LD=ld CROSS_OBJCOPY=objcopy \
             build/BOOTX64.EFI build/BIOS_MBR.BIN build/BIOS_ST2.BIN all release
 
@@ -110,7 +113,8 @@ jobs:
           XUOS_QEMU_TIMEOUT_SCALE=3 make HOST_XU_ROOT="${{ steps.xu.outputs.xu_home }}" \
             HOST_XU_LINUX_BIN="${{ steps.xu.outputs.xu_home }}/bin/xu" \
             FORGE_ROOT="${RUNNER_TEMP}/forge" PROMPT_ROOT="${RUNNER_TEMP}/prompt" \
-            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 \
+            FOLIO_ROOT="${RUNNER_TEMP}/folio" XU_ASSETS_ROOT="${RUNNER_TEMP}/assets" \
+            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 WITH_FOLIO=1 \
             CROSS_AS=as CROSS_CC=gcc CROSS_AR=ar CROSS_LD=ld CROSS_OBJCOPY=objcopy \
             verify-release verify
 
@@ -208,18 +212,21 @@ jobs:
           echo "xu_home=${XU_HOME}" >> "$GITHUB_OUTPUT"
           echo "xu_arm64_bin=${XU_ARM64_BIN}" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout canonical standalone Forge & Prompt apps
+      - name: Checkout canonical standalone Forge, Prompt, Folio & assets repos
         shell: bash
         run: |
           git clone --depth 1 --branch dev https://github.com/nouoxu/forge.git "${RUNNER_TEMP}/forge"
           git clone --depth 1 --branch dev https://github.com/nouoxu/prompt.git "${RUNNER_TEMP}/prompt"
+          git clone --depth 1 --branch dev https://github.com/nouoxu/folio.git "${RUNNER_TEMP}/folio"
+          git clone --depth 1 --branch dev https://github.com/nouoxu/assets.git "${RUNNER_TEMP}/assets"
 
       - name: Build AArch64 kernels, UEFI bootloader, EL0 daemons/apps, and disk images
         run: |
           make HOST_XU_ROOT="${{ steps.xu.outputs.xu_home }}" \
             HOST_XU_ARM64_BIN="${{ steps.xu.outputs.xu_arm64_bin }}" \
             FORGE_ROOT="${RUNNER_TEMP}/forge" PROMPT_ROOT="${RUNNER_TEMP}/prompt" \
-            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 \
+            FOLIO_ROOT="${RUNNER_TEMP}/folio" XU_ASSETS_ROOT="${RUNNER_TEMP}/assets" \
+            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 WITH_FOLIO=1 \
             build/arm64/BOOTAA64.EFI arm64 arm64-release arm64-mobile-release
 
       - name: Verify AArch64 QEMU suites (desktop, release, mobile)
@@ -228,7 +235,8 @@ jobs:
           XUOS_QEMU_TIMEOUT_SCALE=4 make HOST_XU_ROOT="${{ steps.xu.outputs.xu_home }}" \
             HOST_XU_ARM64_BIN="${{ steps.xu.outputs.xu_arm64_bin }}" \
             FORGE_ROOT="${RUNNER_TEMP}/forge" PROMPT_ROOT="${RUNNER_TEMP}/prompt" \
-            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 \
+            FOLIO_ROOT="${RUNNER_TEMP}/folio" XU_ASSETS_ROOT="${RUNNER_TEMP}/assets" \
+            WITH_XU=1 WITH_HORIZON=0 WITH_FORGE=1 WITH_PROMPT=1 WITH_FOLIO=1 \
             verify-arm64-release verify-arm64-mobile verify-arm64
 
       - name: Package AArch64 QEMU image bundle

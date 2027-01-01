@@ -70,6 +70,8 @@ def active_xex_files() -> list[Path]:
         skip_names.add("xuforge_arm64.xex")
     if not detect_external_xex("WITH_PROMPT", BUILD_ARM64 / "xuprompt_arm64.xex"):
         skip_names.add("xuprompt_arm64.xex")
+    if not detect_external_xex("WITH_FOLIO", BUILD_ARM64 / "xufolio_arm64.xex"):
+        skip_names.add("xufolio_arm64.xex")
     return [p for p in XEX_FILES if p.name not in skip_names]
 
 
@@ -647,7 +649,8 @@ def verify_qemu_arm64() -> tuple[bool, str]:
         with_horizon = detect_external_xex("WITH_HORIZON", BUILD_ARM64 / "xubrowser_arm64.xex")
         with_forge = detect_external_xex("WITH_FORGE", BUILD_ARM64 / "xuforge_arm64.xex")
         with_prompt = detect_external_xex("WITH_PROMPT", BUILD_ARM64 / "xuprompt_arm64.xex")
-        want_gui = 8 + int(with_horizon) + int(with_forge) + int(with_prompt)
+        with_folio = detect_external_xex("WITH_FOLIO", BUILD_ARM64 / "xufolio_arm64.xex")
+        want_gui = 7 + int(with_horizon) + int(with_forge) + int(with_prompt) + int(with_folio)
         if not with_horizon:
             must_parse_kv(out, "XUBROWSER", "arm64_xubrowser_skip", eq={"external": "absent"})
         else:
@@ -679,6 +682,17 @@ def verify_qemu_arm64() -> tuple[bool, str]:
                 "arm64_xuprompt",
                 eq={"ABI": "xuos"},
                 eq_ints={"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "ntel": 1, "nipc": 1},
+                min_ints={"h1": 1},
+            )
+        if not with_folio:
+            must_parse_kv(out, "XUFOLIO", "arm64_xufolio_skip", eq={"external": "absent"})
+        else:
+            must_parse_kv(
+                out,
+                "XUFOLIO",
+                "arm64_xufolio",
+                eq={"ABI": "xuos"},
+                eq_ints={"zcfb": 1, "ninp": 1, "nloc": 1, "npwr": 1, "nnet": 1, "nvfs": 1, "ntel": 1, "nipc": 1},
                 min_ints={"h1": 1},
             )
         must_parse_kv(out, "DESKTOP-COMP", "arm64_desktop_comp", eq={"work_area": "1280x708", "insets": "28/64", "snap_crc": "OK", "tamper_reject": "OK"})

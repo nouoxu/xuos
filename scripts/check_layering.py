@@ -540,6 +540,7 @@ def main() -> int:
         "apps/desktop/xdf_sw.xu",
         "apps/atelier/xdf_sw.xu",
         "apps/atelier/fb_xuos.xu",
+        "apps/folio/main.xu",
         "apps/folio/fb_xuos.xu",
         "apps/forge/main.xu",
         "apps/forge/fb_xuos.xu",

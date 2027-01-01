@@ -161,6 +161,38 @@ ARM64_PROMPT_DISK_ARGS :=
 RV64_PROMPT_MANIFEST :=
 RV64_PROMPT_DISK_ARGS :=
 endif
+FOLIO_ROOT ?= $(abspath ../folio)
+WITH_FOLIO ?= $(if $(wildcard $(FOLIO_ROOT)/xu.xun),1,0)
+FOLIO_DIR := $(FOLIO_ROOT)
+ifeq ($(WITH_FOLIO),1)
+FOLIO_SRCS := $(shell find $(FOLIO_DIR) -maxdepth 3 -name '*.xu' ! -path '$(FOLIO_DIR)/tests/*' ! -name '*_test.xu') $(FOLIO_DIR)/xu.xun
+FOLIO_MANIFEST := $(FOLIO_DIR)/manifest.xun
+X64_FOLIO_DEPS := build/xufolio.xex $(FOLIO_MANIFEST)
+X64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-x64.xex=build/xufolio.xex
+ARM64_FOLIO_XEX := build/arm64/xufolio_arm64.xex
+ARM64_FOLIO_MANIFEST := $(FOLIO_MANIFEST)
+ARM64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-arm64.xex=build/arm64/xufolio_arm64.xex
+RV64_FOLIO_MANIFEST := $(FOLIO_MANIFEST)
+RV64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
+else
+FOLIO_SRCS :=
+FOLIO_MANIFEST :=
+X64_FOLIO_DEPS :=
+X64_FOLIO_DISK_ARGS :=
+ARM64_FOLIO_XEX :=
+ARM64_FOLIO_MANIFEST :=
+ARM64_FOLIO_DISK_ARGS :=
+RV64_FOLIO_MANIFEST :=
+RV64_FOLIO_DISK_ARGS :=
+endif
+XU_ASSETS_ROOT ?= $(if $(wildcard ../assets),$(abspath ../assets),$(abspath ../xu-assets))
+XU_ASSETS_FONT_DIR := $(if $(wildcard $(XU_ASSETS_ROOT)/fonts/font.ttf),$(XU_ASSETS_ROOT)/fonts,assets)
+XU_ASSETS_SYS_XUN := $(if $(wildcard $(XU_ASSETS_ROOT)/defaults/system.xun),$(XU_ASSETS_ROOT)/defaults/system.xun,)
+XU_ASSETS_STORE_XUN := $(if $(wildcard $(XU_ASSETS_ROOT)/defaults/store.xun),$(XU_ASSETS_ROOT)/defaults/store.xun,)
+XU_ASSETS_CAT_XUN := $(if $(wildcard $(XU_ASSETS_ROOT)/defaults/store_catalog.xun),$(XU_ASSETS_ROOT)/defaults/store_catalog.xun,)
+XU_ASSETS_QR_PNG := $(if $(wildcard $(XU_ASSETS_ROOT)/brand/sponsor_qr.png),$(XU_ASSETS_ROOT)/brand/sponsor_qr.png,)
+XU_ASSETS_DEPS := $(XU_ASSETS_FONT_DIR)/font.ttf $(XU_ASSETS_FONT_DIR)/mono.ttf $(XU_ASSETS_FONT_DIR)/cjk.ttf $(XU_ASSETS_FONT_DIR)/icons.ttf $(XU_ASSETS_SYS_XUN) $(XU_ASSETS_STORE_XUN) $(XU_ASSETS_CAT_XUN) $(XU_ASSETS_QR_PNG)
+XU_ASSETS_DISK_ARGS := /etc/font.ttf=$(XU_ASSETS_FONT_DIR)/font.ttf /etc/mono.ttf=$(XU_ASSETS_FONT_DIR)/mono.ttf /etc/cjk.ttf=$(XU_ASSETS_FONT_DIR)/cjk.ttf /etc/icons.ttf=$(XU_ASSETS_FONT_DIR)/icons.ttf $(if $(XU_ASSETS_SYS_XUN),/etc/xu/system.xun=$(XU_ASSETS_SYS_XUN)) $(if $(XU_ASSETS_STORE_XUN),/etc/xu/store.xun=$(XU_ASSETS_STORE_XUN)) $(if $(XU_ASSETS_CAT_XUN),/etc/xu/store_catalog.xun=$(XU_ASSETS_CAT_XUN)) $(if $(XU_ASSETS_QR_PNG),/etc/xu/sponsor_qr.png=$(XU_ASSETS_QR_PNG))
 WITH_XU ?= $(if $(and $(wildcard $(HOST_XU_ARM64_BIN)),$(wildcard $(HOST_XU_LINUX_BIN)),$(wildcard $(HOST_XU_STDLIB_ROOT)/runtime/core/core.xu)),1,0)
 ifeq ($(WITH_XU),1)
 ARM64_XU_DEPS := $(HOST_XU_ARM64_BIN) $(HOST_XU_STDLIB_ROOT)/runtime/core/core.xu
@@ -178,9 +210,8 @@ X64_EXTRA_DESKTOP_DEPS := build/desktop_linux build/desktop_macos
 X64_EXTRA_DESKTOP_ARGS := /bin/desktop_linux=build/desktop_linux /bin/desktop_macos=build/desktop_macos
 endif
 SCOPE_SRCS := apps/scope/main.xu apps/scope/i18n.xu apps/scope/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
-FOLIO_SRCS := apps/folio/main.xu apps/folio/i18n.xu apps/folio/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
 ATELIER_SRCS := apps/atelier/main.xu apps/atelier/i18n.xu apps/atelier/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
-HALLMARK_SRCS := apps/hallmark/main.xu apps/hallmark/i18n.xu apps/hallmark/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
+HALLMARK_SRCS := apps/hallmark/main.xu apps/hallmark/i18n.xu apps/hallmark/sponsor.xu apps/hallmark/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
 INSTALLER_SRCS := apps/installer/main.xu apps/installer/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
 XUDF_PKG_SRCS := $(wildcard xudf/*.xu)
 DRV_RNG_XU_SRCS := apps/drv_rng_xu/main.xu $(XUDF_PKG_SRCS)
@@ -377,7 +408,6 @@ build/desktop_macos: $(DESKTOP_SRCS) | build
 XEX_SPECS := \
 	xudesktop:DESKTOP_SRCS:apps/desktop \
 	xuscope:SCOPE_SRCS:apps/scope \
-	xufolio:FOLIO_SRCS:apps/folio \
 	xuatelier:ATELIER_SRCS:apps/atelier \
 	xuhallmark:HALLMARK_SRCS:apps/hallmark \
 	xuinstaller:INSTALLER_SRCS:apps/installer \
@@ -424,6 +454,11 @@ build/xuprompt.xex: $(PROMPT_SRCS) scripts/xuos_sign.py | build $(HOST_SIGNER_BI
 	$(XU) build --target=xuos-x64 $(XEX_BUILD_FLAGS) $(PROMPT_DIR) -o build/xuprompt.xex
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
+build/xufolio.xex: $(FOLIO_SRCS) scripts/xuos_sign.py | build $(HOST_SIGNER_BIN)
+	@test -f "$(FOLIO_DIR)/xu.xun" || (echo "Missing Folio repo at $(FOLIO_DIR); set FOLIO_ROOT=..." && exit 1)
+	$(XU) build --target=xuos-x64 $(XEX_BUILD_FLAGS) $(FOLIO_DIR) -o build/xufolio.xex
+	$(PYTHON) scripts/xuos_sign.py sign-xex $@
+
 build/boot.o: arch/x86_64/boot.S | build
 	$(CROSS_AS) --64 arch/x86_64/boot.S -o build/boot.o
 
@@ -442,7 +477,7 @@ build/os64_release.elf: build/boot.o build/kernel_xu_release.o arch/x86_64/linke
 build/os_release.elf: build/os64_release.elf
 	$(CROSS_OBJCOPY) --strip-unneeded -O elf32-i386 build/os64_release.elf build/os_release.elf
 
-build/disk.img: build/xudrv_rng.xex apps/drv_rng_xu/manifest.xun build/hello.elf build/fault.elf build/vfs_ipc.elf build/darwin_xnu.elf build/drvhost_c.elf build/virtio_rng_drv.elf build/virtio_drvhost.elf build/xucore_native.elf build/proccap.elf build/xucore_native.xex build/xuos_hosted_app.xex $(X64_HORIZON_DEPS) $(X64_FORGE_DEPS) $(X64_PROMPT_DEPS) $(X64_XU_DEPS) build/xuscope.xex build/xufolio.xex build/xuatelier.xex build/xuhallmark.xex build/xuinstaller.xex build/xudesktop.xex build/xudisplayd.xex build/xuherald.xex build/xulifecycled.xex build/xupowerd.xex build/xuportald.xex build/xuxunpd.xex build/xupkgd.xex build/xunetd.xex build/xuaudiod.xex build/xusecagentd.xex build/xukeychaind.xex build/xumobile.xex build/xuembedded.xex apps/native/manifest.xun apps/hosted/manifest.xun apps/scope/manifest.xun apps/folio/manifest.xun apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun build/linux_app build/macos_app build/windows_app.exe build/libxucocoa.elf build/libxuwin32.elf build/cocoa_demo_macos build/win32_gui_demo.exe $(X64_EXTRA_DESKTOP_DEPS) assets/font.ttf assets/mono.ttf assets/cjk.ttf assets/icons.ttf scripts/mkdisk.py | build
+build/disk.img: build/xudrv_rng.xex apps/drv_rng_xu/manifest.xun build/hello.elf build/fault.elf build/vfs_ipc.elf build/darwin_xnu.elf build/drvhost_c.elf build/virtio_rng_drv.elf build/virtio_drvhost.elf build/xucore_native.elf build/proccap.elf build/xucore_native.xex build/xuos_hosted_app.xex $(X64_HORIZON_DEPS) $(X64_FORGE_DEPS) $(X64_PROMPT_DEPS) $(X64_FOLIO_DEPS) $(X64_XU_DEPS) build/xuscope.xex build/xuatelier.xex build/xuhallmark.xex build/xuinstaller.xex build/xudesktop.xex build/xudisplayd.xex build/xuherald.xex build/xulifecycled.xex build/xupowerd.xex build/xuportald.xex build/xuxunpd.xex build/xupkgd.xex build/xunetd.xex build/xuaudiod.xex build/xusecagentd.xex build/xukeychaind.xex build/xumobile.xex build/xuembedded.xex apps/native/manifest.xun apps/hosted/manifest.xun apps/scope/manifest.xun apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun build/linux_app build/macos_app build/windows_app.exe build/libxucocoa.elf build/libxuwin32.elf build/cocoa_demo_macos build/win32_gui_demo.exe $(X64_EXTRA_DESKTOP_DEPS) $(XU_ASSETS_DEPS) scripts/mkdisk.py | build
 	$(PYTHON) scripts/mkdisk.py build/disk.img \
 		/bin/hello.elf=build/hello.elf \
 		/bin/fault.elf=build/fault.elf \
@@ -466,8 +501,7 @@ build/disk.img: build/xudrv_rng.xex apps/drv_rng_xu/manifest.xun build/hello.elf
 		/apps/XuScope.xapp/bin/main-x64.xex=build/xuscope.xex \
 		$(X64_FORGE_DISK_ARGS) \
 		$(X64_PROMPT_DISK_ARGS) \
-		/apps/XuFolio.xapp/manifest.xun=apps/folio/manifest.xun \
-		/apps/XuFolio.xapp/bin/main-x64.xex=build/xufolio.xex \
+		$(X64_FOLIO_DISK_ARGS) \
 		/apps/XuAtelier.xapp/manifest.xun=apps/atelier/manifest.xun \
 		/apps/XuAtelier.xapp/bin/main-x64.xex=build/xuatelier.xex \
 		/apps/XuHallmark.xapp/manifest.xun=apps/hallmark/manifest.xun \
@@ -511,10 +545,7 @@ build/disk.img: build/xudrv_rng.xex apps/drv_rng_xu/manifest.xun build/hello.elf
 		/bin/win32_gui_demo.exe=build/win32_gui_demo.exe \
 		$(X64_EXTRA_DESKTOP_ARGS) \
 		$(X64_XU_DISK_ARGS) \
-		/etc/font.ttf=assets/font.ttf \
-		/etc/mono.ttf=assets/mono.ttf \
-		/etc/cjk.ttf=assets/cjk.ttf \
-		/etc/icons.ttf=assets/icons.ttf
+		$(XU_ASSETS_DISK_ARGS)
 
 build/nvme.img: scripts/mkfat32.py | build
 	$(PYTHON) scripts/mkfat32.py build/nvme.img
@@ -552,7 +583,11 @@ ifeq ($(WITH_PROMPT),1)
 	$(XU) check $(PROMPT_DIR)
 	$(XU) check --target=xuos-x64 $(PROMPT_DIR)
 endif
-	$(XU) check --target=xuos-x64 apps/folio
+ifeq ($(WITH_FOLIO),1)
+	@test -f "$(FOLIO_DIR)/xu.xun" || (echo "Missing Folio repo at $(FOLIO_DIR); set FOLIO_ROOT=..." && exit 1)
+	$(XU) check $(FOLIO_DIR)
+	$(XU) check --target=xuos-x64 $(FOLIO_DIR)
+endif
 	$(XU) check --target=xuos-x64 apps/atelier
 	$(XU) check --target=xuos-x64 apps/hallmark
 	$(XU) check --target=xuos-x64 apps/installer
@@ -593,7 +628,7 @@ gui-console: build/os.elf build/disk.img build/nvme.img build/sata.img build/hos
 	$(QEMU) -accel tcg,thread=multi -M pc,vmport=on -m 512M -cpu $(CPU_FLAGS) -smp 2 -vga std -global VGA.refresh_rate=120 -display cocoa,show-cursor=off -kernel build/os.elf -drive file=build/disk.img,if=none,format=raw,id=hd0 -device virtio-blk-pci,drive=hd0 -drive file=build/nvme.img,if=none,format=raw,id=nvme0 -device nvme,serial=xuos0,drive=nvme0 -drive file=build/sata.img,if=none,format=raw,id=sata0 -device ich9-ahci,id=ahci -device ide-hd,drive=sata0,bus=ahci.0 -device virtio-rng-pci -device virtio-gpu-pci -device virtio-tablet-pci -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -audiodev coreaudio,id=snd0 -device AC97,audiodev=snd0 -fsdev local,id=fsdev0,path=build/hostshare,security_model=none -device virtio-9p-pci,fsdev=fsdev0,mount_tag=hostshare -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -serial stdio -no-reboot
 
 verify: build/os.elf build/disk.img build/nvme.img build/sata.img build/desktop_linux build/desktop_macos
-	WITH_HORIZON=$(WITH_HORIZON) WITH_FORGE=$(WITH_FORGE) WITH_PROMPT=$(WITH_PROMPT) $(PYTHON) scripts/verify_qemu.py
+	WITH_HORIZON=$(WITH_HORIZON) WITH_FORGE=$(WITH_FORGE) WITH_PROMPT=$(WITH_PROMPT) WITH_FOLIO=$(WITH_FOLIO) XU_ASSETS_ROOT=$(XU_ASSETS_ROOT) $(PYTHON) scripts/verify_qemu.py
 
 verify-release: build/os_release.elf build/disk.img build/nvme.img build/sata.img
 	$(PYTHON) scripts/verify_release.py
@@ -872,6 +907,11 @@ build/arm64/xuprompt_arm64.xex: $(PROMPT_SRCS) scripts/xuos_sign.py | build/arm6
 	$(XU) build --target=xuos-arm64 $(XEX_BUILD_FLAGS) $(PROMPT_DIR) -o $@
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
+build/arm64/xufolio_arm64.xex: $(FOLIO_SRCS) scripts/xuos_sign.py | build/arm64 $(wildcard $(XU)) $(HOST_SIGNER_BIN)
+	@test -f "$(FOLIO_DIR)/xu.xun" || (echo "Missing Folio repo at $(FOLIO_DIR); set FOLIO_ROOT=..." && exit 1)
+	$(XU) build --target=xuos-arm64 $(XEX_BUILD_FLAGS) $(FOLIO_DIR) -o $@
+	$(PYTHON) scripts/xuos_sign.py sign-xex $@
+
 build/arm64/linux_arm64_app: userprog/guest_cli.xu | build/arm64 $(wildcard $(XU))
 	$(XU) build --target=linux-arm64 userprog/guest_cli.xu -o $@
 
@@ -883,9 +923,9 @@ build/arm64/windows_arm64_app.exe: userprog/guest_cli.xu | build/arm64 $(wildcar
 
 ARM64_GUEST_BINS := build/arm64/linux_arm64_app build/arm64/macos_arm64_app build/arm64/windows_arm64_app.exe
 
-ARM64_XEX_BINS := build/arm64/app_arm64.xex build/arm64/xucore_native_arm64.xex build/arm64/xuos_hosted_arm64.xex build/arm64/xudesktop_arm64.xex $(ARM64_HORIZON_XEX) build/arm64/xuscope_arm64.xex $(ARM64_FORGE_XEX) $(ARM64_PROMPT_XEX) build/arm64/xufolio_arm64.xex build/arm64/xuatelier_arm64.xex build/arm64/xuhallmark_arm64.xex build/arm64/xuinstaller_arm64.xex build/arm64/xudisplayd_arm64.xex build/arm64/xuherald_arm64.xex build/arm64/xulifecycled_arm64.xex build/arm64/xupowerd_arm64.xex build/arm64/xuportald_arm64.xex build/arm64/xuxunpd_arm64.xex build/arm64/xupkgd_arm64.xex build/arm64/xunetd_arm64.xex build/arm64/xuaudiod_arm64.xex build/arm64/xusecagentd_arm64.xex build/arm64/xukeychaind_arm64.xex build/arm64/xumobile_arm64.xex build/arm64/xuembedded_arm64.xex
+ARM64_XEX_BINS := build/arm64/app_arm64.xex build/arm64/xucore_native_arm64.xex build/arm64/xuos_hosted_arm64.xex build/arm64/xudesktop_arm64.xex $(ARM64_HORIZON_XEX) build/arm64/xuscope_arm64.xex $(ARM64_FORGE_XEX) $(ARM64_PROMPT_XEX) $(ARM64_FOLIO_XEX) build/arm64/xuatelier_arm64.xex build/arm64/xuhallmark_arm64.xex build/arm64/xuinstaller_arm64.xex build/arm64/xudisplayd_arm64.xex build/arm64/xuherald_arm64.xex build/arm64/xulifecycled_arm64.xex build/arm64/xupowerd_arm64.xex build/arm64/xuportald_arm64.xex build/arm64/xuxunpd_arm64.xex build/arm64/xupkgd_arm64.xex build/arm64/xunetd_arm64.xex build/arm64/xuaudiod_arm64.xex build/arm64/xusecagentd_arm64.xex build/arm64/xukeychaind_arm64.xex build/arm64/xumobile_arm64.xex build/arm64/xuembedded_arm64.xex
 
-build/arm64/disk.img: $(ARM64_XEX_BINS) $(ARM64_GUEST_BINS) $(ARM64_XU_DEPS) build/arm64/virtio_drvhost_arm64.elf apps/native/manifest.xun apps/hosted/manifest.xun $(ARM64_HORIZON_MANIFEST) apps/scope/manifest.xun $(ARM64_FORGE_MANIFEST) $(ARM64_PROMPT_MANIFEST) apps/folio/manifest.xun apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun assets/font.ttf assets/mono.ttf assets/cjk.ttf assets/icons.ttf scripts/mkdisk.py | build/arm64
+build/arm64/disk.img: $(ARM64_XEX_BINS) $(ARM64_GUEST_BINS) $(ARM64_XU_DEPS) build/arm64/virtio_drvhost_arm64.elf apps/native/manifest.xun apps/hosted/manifest.xun $(ARM64_HORIZON_MANIFEST) apps/scope/manifest.xun $(ARM64_FORGE_MANIFEST) $(ARM64_PROMPT_MANIFEST) $(ARM64_FOLIO_MANIFEST) apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun $(XU_ASSETS_DEPS) scripts/mkdisk.py | build/arm64
 	$(PYTHON) scripts/mkdisk.py build/arm64/disk.img \
 		/bin/virtio_drvhost_arm64.elf=build/arm64/virtio_drvhost_arm64.elf \
 		/bin/xucore_native.xex=build/arm64/xucore_native_arm64.xex \
@@ -902,8 +942,7 @@ build/arm64/disk.img: $(ARM64_XEX_BINS) $(ARM64_GUEST_BINS) $(ARM64_XU_DEPS) bui
 		/apps/XuScope.xapp/bin/main-arm64.xex=build/arm64/xuscope_arm64.xex \
 		$(ARM64_FORGE_DISK_ARGS) \
 		$(ARM64_PROMPT_DISK_ARGS) \
-		/apps/XuFolio.xapp/manifest.xun=apps/folio/manifest.xun \
-		/apps/XuFolio.xapp/bin/main-arm64.xex=build/arm64/xufolio_arm64.xex \
+		$(ARM64_FOLIO_DISK_ARGS) \
 		/apps/XuAtelier.xapp/manifest.xun=apps/atelier/manifest.xun \
 		/apps/XuAtelier.xapp/bin/main-arm64.xex=build/arm64/xuatelier_arm64.xex \
 		/apps/XuHallmark.xapp/manifest.xun=apps/hallmark/manifest.xun \
@@ -938,10 +977,7 @@ build/arm64/disk.img: $(ARM64_XEX_BINS) $(ARM64_GUEST_BINS) $(ARM64_XU_DEPS) bui
 		/apps/XuMobile.xapp/bin/main-arm64.xex=build/arm64/xumobile_arm64.xex \
 		/apps/XuEmbedded.xapp/manifest.xun=shells/embedded/manifest.xun \
 		/apps/XuEmbedded.xapp/bin/main-arm64.xex=build/arm64/xuembedded_arm64.xex \
-		/etc/font.ttf=assets/font.ttf \
-		/etc/mono.ttf=assets/mono.ttf \
-		/etc/cjk.ttf=assets/cjk.ttf \
-		/etc/icons.ttf=assets/icons.ttf
+		$(XU_ASSETS_DISK_ARGS)
 
 build/arm64/gen_xex_arm64.xu: build/arm64/app_arm64.xex scripts/embed_xex32.py | build/arm64
 	$(PYTHON) scripts/embed_xex32.py build/arm64/app_arm64.xex $@ '$$arm64' --pkg '@xuos/arch/arm64/shell' --tag '$$!cfg(release)'
@@ -1017,7 +1053,10 @@ ifeq ($(WITH_PROMPT),1)
 	@test -f "$(PROMPT_DIR)/xu.xun" || (echo "Missing Prompt repo at $(PROMPT_DIR); set PROMPT_ROOT=..." && exit 1)
 	$(XU) check --target=xuos-arm64 $(PROMPT_DIR)
 endif
-	$(XU) check --target=xuos-arm64 apps/folio
+ifeq ($(WITH_FOLIO),1)
+	@test -f "$(FOLIO_DIR)/xu.xun" || (echo "Missing Folio repo at $(FOLIO_DIR); set FOLIO_ROOT=..." && exit 1)
+	$(XU) check --target=xuos-arm64 $(FOLIO_DIR)
+endif
 	$(XU) check --target=xuos-arm64 apps/atelier
 	$(XU) check --target=xuos-arm64 apps/hallmark
 	$(XU) check --target=xuos-arm64 apps/installer
@@ -1048,7 +1087,7 @@ gui-arm64: build/arm64/arm64.img build/arm64/disk.img build/nvme.img build/sata.
 	$(QEMU_AARCH64) $(ARM64_ACCEL) -M virt -global virtio-mmio.force-legacy=false -m 512M -smp 2 -kernel build/arm64/arm64.img -append ui -drive file=build/arm64/disk.img,if=none,format=raw,id=hd0 -device virtio-blk-device,drive=hd0 -drive file=build/nvme.img,if=none,format=raw,id=hd1 -device virtio-blk-device,drive=hd1 -drive file=build/sata.img,if=none,format=raw,id=hd2 -device virtio-blk-device,drive=hd2 -device virtio-gpu-device,xres=1280,yres=800 -device virtio-keyboard-device -device virtio-tablet-device -device virtio-rng-device -netdev user,id=n0 -device virtio-net-device,netdev=n0 -display cocoa,show-cursor=off -serial stdio -monitor none -no-reboot
 
 verify-arm64: build/arm64/arm64.elf build/arm64/arm64.img build/arm64/disk.img build/nvme.img build/sata.img build/arm64/libxudf_arm64.a $(ARM64_XEX_BINS)
-	WITH_HORIZON=$(WITH_HORIZON) WITH_FORGE=$(WITH_FORGE) WITH_PROMPT=$(WITH_PROMPT) $(PYTHON) scripts/verify_arm64.py
+	WITH_HORIZON=$(WITH_HORIZON) WITH_FORGE=$(WITH_FORGE) WITH_PROMPT=$(WITH_PROMPT) WITH_FOLIO=$(WITH_FOLIO) XU_ASSETS_ROOT=$(XU_ASSETS_ROOT) $(PYTHON) scripts/verify_arm64.py
 
 verify-arm64-release: arm64-release build/arm64/disk.img build/nvme.img build/sata.img
 	$(PYTHON) scripts/verify_arm64_release.py
@@ -1101,7 +1140,7 @@ build/riscv64/xu%_rv64.xex: $(RV64_XAPP_COMMON) userprog/rv64_xapps/daemon_rv64.
 
 RV64_ALL_XEX := build/riscv64/xucore_native_rv64.xex build/riscv64/xuherald_rv64.xex build/riscv64/xuapp_stub_rv64.xex $(RV64_DAEMON_XEX)
 
-build/riscv64/disk.img: build/riscv64/linux_app_rv64 $(RV64_ALL_XEX) assets/font.ttf assets/mono.ttf assets/cjk.ttf assets/icons.ttf apps/native/manifest.xun apps/hosted/manifest.xun apps/desktop/manifest.xun apps/scope/manifest.xun $(RV64_FORGE_MANIFEST) $(RV64_PROMPT_MANIFEST) apps/folio/manifest.xun apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun scripts/mkdisk.py | build/riscv64
+build/riscv64/disk.img: build/riscv64/linux_app_rv64 $(RV64_ALL_XEX) $(XU_ASSETS_DEPS) apps/native/manifest.xun apps/hosted/manifest.xun apps/desktop/manifest.xun apps/scope/manifest.xun $(RV64_FORGE_MANIFEST) $(RV64_PROMPT_MANIFEST) $(RV64_FOLIO_MANIFEST) apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun scripts/mkdisk.py | build/riscv64
 	$(PYTHON) scripts/mkdisk.py build/riscv64/disk.img \
 		/bin/linux_app_rv64=build/riscv64/linux_app_rv64 \
 		/bin/xucore_native.xex=build/riscv64/xucore_native_rv64.xex \
@@ -1115,8 +1154,7 @@ build/riscv64/disk.img: build/riscv64/linux_app_rv64 $(RV64_ALL_XEX) assets/font
 		/apps/XuScope.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex \
 		$(RV64_FORGE_DISK_ARGS) \
 		$(RV64_PROMPT_DISK_ARGS) \
-		/apps/XuFolio.xapp/manifest.xun=apps/folio/manifest.xun \
-		/apps/XuFolio.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex \
+		$(RV64_FOLIO_DISK_ARGS) \
 		/apps/XuAtelier.xapp/manifest.xun=apps/atelier/manifest.xun \
 		/apps/XuAtelier.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex \
 		/apps/XuHallmark.xapp/manifest.xun=apps/hallmark/manifest.xun \
@@ -1149,10 +1187,7 @@ build/riscv64/disk.img: build/riscv64/linux_app_rv64 $(RV64_ALL_XEX) assets/font
 		/apps/XuMobile.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex \
 		/apps/XuEmbedded.xapp/manifest.xun=shells/embedded/manifest.xun \
 		/apps/XuEmbedded.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex \
-		/etc/font.ttf=assets/font.ttf \
-		/etc/mono.ttf=assets/mono.ttf \
-		/etc/cjk.ttf=assets/cjk.ttf \
-		/etc/icons.ttf=assets/icons.ttf
+		$(XU_ASSETS_DISK_ARGS)
 
 build/riscv64/riscv64.elf: $(RISCV64_XU_SRCS) $(RISCV64_PKG_CORE_SRCS) $(RISCV64_PKG_DIAG_SRCS) $(RISCV64_SHARED_DEPS) | build/riscv64 $(wildcard $(XU))
 	$(XU) build --profile=freestanding --target=riscv64-none --base-addr=0x80200000 -o $@ $(RISCV64_XU_SRCS)
@@ -1219,6 +1254,8 @@ help:
 	@printf "  WITH_HORIZON=0|1          Include Horizon browser (default: auto-detect ../horizon)\n"
 	@printf "  WITH_FORGE=0|1            Include Forge editor (default: auto-detect ../forge)\n"
 	@printf "  WITH_PROMPT=0|1           Include Prompt terminal (default: auto-detect ../prompt)\n"
+	@printf "  WITH_FOLIO=0|1            Include Folio file explorer (default: auto-detect ../folio)\n"
+	@printf "  XU_ASSETS_ROOT=...        Shared assets root (default: ../assets)\n"
 	@printf "  WITH_XU=0|1               Pack /bin/xu toolchain (default: auto-detect ../xu)\n"
 	@printf "  XEX_BUILD_FLAGS=...       Override .xex build flags (default: --size-aggressive --strip)\n"
 

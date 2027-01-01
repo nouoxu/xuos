@@ -63,6 +63,8 @@ struct HallmarkState {
     boot_ipc_ok bool
     request_exit bool
     copied_msg string
+    show_sponsor bool
+    sponsor SponsorQr
 }
 
 fn clamp_i(v int, lo int, hi int) int { << xdf.clamp_i(v, lo, hi) }
@@ -295,6 +297,17 @@ fn render_hallmark(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl
             stroke_rect(base, 676, ly, 552, 42, sel_i(act, xdf.XU_BRAND_GLOW, bdr), 255)
             draw_text(base, fstack, atl, 698.0, f64(ly + 12), 13.5, sel_i(act, 0xFFFFFF, fg), 255, act, lang_labels[li] + "", 684, ly, 1220, ly + 42)
         }
+
+        draw_text(base, fstack, atl, 676.0, 542.0, 15.0, xdf.XU_AMBER, 255, true, "客户使用反馈与赞赏 / Feedback & Sponsor", 672, 536, 1240, 570)
+        fill_rect(base, 676, 580, 552, 44, elev, 255)
+        stroke_rect(base, 676, 580, 552, 44, bdr, 255)
+        draw_text(base, fstack, atl, 698.0, 593.0, 13.2, xdf.XU_SKY, 255, true, "反馈邮箱: support@ripetap.com", 684, 580, 1220, 624)
+        h_sp := mx >= 676 && mx <= 942 && my >= 640 && my <= 688
+        fill_rect(base, 676, 640, 266, 48, sel_i(h_sp, 0xF59E0B, 0xD97706), 255)
+        draw_text(base, fstack, atl, 734.0, 656.0, 13.2, 0xFFFFFF, 255, true, "赞赏支持 · Sponsor", 680, 640, 938, 688)
+        fill_rect(base, 962, 640, 266, 48, elev, 255)
+        stroke_rect(base, 962, 640, 266, 48, bdr, 255)
+        draw_text(base, fstack, atl, 984.0, 656.0, 11.8, muted, 255, false, "锐派应用商店: assets --store", 966, 640, 1224, 688)
     } else {
         // Capability Audit Matrix View (x = 24..1256, y = 74..748)
         fill_rect(base, 24, 74, 1232, 674, surf, 255)
@@ -386,6 +399,9 @@ fn render_hallmark(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl
         if mx >= 1156 && mx <= 1192 { draw_tooltip(base, fstack, atl, 1174, 124, hallmark_tr(&st.loc, "hallmark.btn_export"), st.dark) }
         else if mx >= 1200 && mx <= 1236 { draw_tooltip(base, fstack, atl, 1218, 124, hallmark_tr(&st.loc, "hallmark.btn_refresh"), st.dark) }
     }
+    if st.show_sponsor {
+        render_sponsor_overlay(base, st, fstack, atl)
+    }
 }
 
 fn sample_hash(base *raw u32) u64 { << xdf.sample_hash_u64(base, hmk_w(), hmk_h()) }
@@ -415,6 +431,7 @@ fn audit_caps_ok(apps &[]HallmarkApp) bool {
     $dt_ok := false
     $has_br := false
     $br_ok := false
+    $has_fl := false
     $fl_ok := false
     $at_ok := false
     for a in apps {
@@ -432,6 +449,7 @@ fn audit_caps_ok(apps &[]HallmarkApp) bool {
                 br_ok = true
             }
         } else if a.bundle == "/apps/XuFolio.xapp" {
+            has_fl = true
             if a.caps == "fb0,in,vfs.ro" && a.denies > 0 && a.last_deny == "vfs.rw:/tmp" {
                 fl_ok = true
             }
@@ -441,7 +459,7 @@ fn audit_caps_ok(apps &[]HallmarkApp) bool {
             }
         }
     }
-    << hm_ok && dt_ok && (!has_br || br_ok) && fl_ok && at_ok
+    << hm_ok && dt_ok && (!has_br || br_ok) && (!has_fl || fl_ok) && at_ok
 }
 
 fn main() int {
@@ -479,7 +497,9 @@ fn main() int {
         apps: parse_xapps(&xl),
         boot_ipc_ok: false,
         request_exit: false,
-        copied_msg: ""
+        copied_msg: "",
+        show_sponsor: false,
+        sponsor: sponsor_qr_empty()
     }
     apply_bootstrap_ipc($&st)
 
@@ -576,7 +596,10 @@ fn main() int {
             } else if ek == 2 {
                 mx = ex
                 my = ey
-                if my >= 12 && my <= 42 {
+                if st.show_sponsor {
+                    st.show_sponsor = false
+                    dirty_ui = true
+                } else if my >= 12 && my <= 42 {
                     if mx >= 776 && mx <= 812 {
                         st.copied_msg = "Copied: XuOS v0.57.0 (" + sel_s(xu_target_arch() == 0, "arm64", "x86_64") + ") · " + st.loc + " · " + str(st.apps.len) + " xapps"
                         dirty_ui = true
@@ -624,6 +647,10 @@ fn main() int {
                                 dirty_ui = true
                             }
                         }
+                    } else if mx >= 676 && mx <= 942 && my >= 640 && my <= 688 {
+                        ensure_sponsor_qr($&st.sponsor)
+                        st.show_sponsor = true
+                        dirty_ui = true
                     } else if mx >= 676 && mx <= 1228 && my >= 364 && my <= 514 {
                         li := (my - 364) / 54
                         if li >= 0 && li < 3 {
@@ -641,7 +668,10 @@ fn main() int {
                 code := ev & 0xFFFF
                 mods := (ev >> 16) & 0xFF
                 has_cmd := (mods & (xdf.MOD_CMD | xdf.MOD_CTRL)) != 0
-                if code == 27 || (has_cmd && (code == 113 || code == 81 || code == 119 || code == 87)) {
+                if code == 27 && st.show_sponsor {
+                    st.show_sponsor = false
+                    dirty_ui = true
+                } else if code == 27 || (has_cmd && (code == 113 || code == 81 || code == 119 || code == 87)) {
                     st.request_exit = true
                     <-
                 } else if has_cmd && (code == 99 || code == 67) {

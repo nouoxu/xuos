@@ -1,0 +1,96 @@
+@main
+
+#image/png
+#ui/font
+#xuos/xdf
+
+struct SponsorQr {
+    w int
+    h int
+    rgba []u8
+    loaded bool
+}
+
+fn sponsor_qr_empty() SponsorQr {
+    << SponsorQr{w: 0, h: 0, rgba: []u8{}, loaded: false}
+}
+
+fn ensure_sponsor_qr(qr $&SponsorQr) {
+    if qr.loaded { << }
+    qr.loaded = true
+    raw := try_read_ro("/etc/xu/sponsor_qr.png", "")
+    if raw.len < 24 { << }
+    img := png.decode_rgba8_string(&raw) >>> (err) {
+        _ := err
+        <<
+    }
+    w := img.rect.max.x - img.rect.min.x
+    h := img.rect.max.y - img.rect.min.y
+    need := w * h * 4
+    if w <= 0 || h <= 0 || img.pix.len < need { << }
+    $pix := []u8{}
+    pix.resize_zero(need)
+    for i in 0:need {
+        pix[i] = img.pix[i]
+    }
+    qr.w = w
+    qr.h = h
+    qr.rgba = pix
+}
+
+fn blit_qr_scaled(base *raw u32, qr &SponsorQr, dx int, dy int, dw int, dh int) {
+    if qr.w <= 0 || qr.h <= 0 || dw <= 0 || dh <= 0 { << }
+    sw_win := hmk_w()
+    sh_win := hmk_h()
+    for y in 0:dh {
+        py := dy + y
+        if py < 0 || py >= sh_win { -> }
+        sy := (y * qr.h) / dh
+        row_off := py * sw_win
+        for x in 0:dw {
+            px := dx + x
+            if px < 0 || px >= sw_win { -> }
+            sx := (x * qr.w) / dw
+            si := (sy * qr.w + sx) * 4
+            a := int(qr.rgba[si + 3])
+            if a <= 0 { -> }
+            rgb := (int(qr.rgba[si]) << 16) | (int(qr.rgba[si + 1]) << 8) | int(qr.rgba[si + 2])
+            if a >= 255 {
+                unsafe {
+                    p := ((base as usize) + usize((row_off + px) * 4)) as *raw u32
+                    *p = u32(0xFF000000 | rgb)
+                }
+            } else {
+                blend_px(base, row_off + px, rgb, a)
+            }
+        }
+    }
+}
+
+fn render_sponsor_overlay(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl $&font.GlyphAtlas) {
+    fill_rect(base, 0, 0, hmk_w(), hmk_h(), 0x000000, 160)
+    mw := 400
+    mh := 496
+    mx := (hmk_w() - mw) / 2
+    my := (hmk_h() - mh) / 2
+    elev := sel_i(st.dark, xdf.XU_DARK_ELEVATED, xdf.XU_LIGHT_ELEVATED)
+    fg := sel_i(st.dark, xdf.XU_DARK_TEXT, xdf.XU_LIGHT_TEXT)
+    fill_rect(base, mx, my, mw, mh, elev, 255)
+    stroke_rect(base, mx, my, mw, mh, 0xD97706, 255)
+    fill_rect(base, mx + 20, my + 18, mw - 40, 36, 0xD97706, 255)
+    draw_text(base, fstack, atl, f64(mx + 34), f64(my + 27), 13.5, 0xFFFFFF, 255, true, "赞赏支持 · 锐派 (RipeTap)", mx + 24, my + 18, mx + mw - 24, my + 54)
+    qbox := 268
+    qx := mx + (mw - qbox) / 2
+    qy := my + 68
+    fill_rect(base, qx, qy, qbox, qbox, 0xFFFFFF, 255)
+    if st.sponsor.w > 0 {
+        blit_qr_scaled(base, &st.sponsor, qx + 8, qy + 8, qbox - 16, qbox - 16)
+    } else {
+        draw_text(base, fstack, atl, f64(qx + 42), f64(qy + 124), 12.0, 0x334155, 255, false, "/etc/xu/sponsor_qr.png", qx + 12, qy, qx + qbox - 12, qy + qbox)
+    }
+    draw_text(base, fstack, atl, f64(mx + 44), f64(qy + qbox + 14), 12.4, fg, 255, false, "“如果能得您的支持，我们会更加努力”", mx + 12, qy + qbox + 8, mx + mw - 12, qy + qbox + 38)
+    draw_text(base, fstack, atl, f64(mx + 74), f64(qy + qbox + 42), 11.4, 0xF59E0B, 255, false, "锐派 的赞赏码 · support@ripetap.com", mx + 12, qy + qbox + 36, mx + mw - 12, qy + qbox + 66)
+    draw_text(base, fstack, atl, f64(mx + 44), f64(qy + qbox + 66), 11.2, 0x38BDF8, 255, false, "International Ko-fi: https://ko-fi.com/ripetap", mx + 12, qy + qbox + 60, mx + mw - 12, qy + qbox + 88)
+    fill_rect(base, mx + mw - 110, my + mh - 50, 88, 32, 0xD97706, 255)
+    draw_text(base, fstack, atl, f64(mx + mw - 84), f64(my + mh - 42), 12.2, 0xFFFFFF, 255, true, "关闭", mx + mw - 110, my + mh - 50, mx + mw - 22, my + mh - 18)
+}

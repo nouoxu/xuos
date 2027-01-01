@@ -1,6 +1,0 @@
-module: xufolio
-version: !ver 0.1.2
-xu: !ver 0.21.12
-
-require:
-  xuos: "file:../.."
