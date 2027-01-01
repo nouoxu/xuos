@@ -211,6 +211,51 @@ pub fn comp_client_poll_input(buf_ptr u64, max_bytes int) int {
     << written
 }
 
+pub fn comp_client_poll_hw_input(buf_ptr u64, max_bytes int) int {
+    if buf_ptr == u64(0) || max_bytes < 16 { << 0 }
+    $written := 0
+    unsafe {
+        if !g_cc_active || g_cc_in_rx_h <= 0 || g_cc_in_key == u64(0) { << 0 }
+        while written + 16 <= max_bytes {
+            $rtag := 0
+            $pkt := WirePacket48{bytes: [48]u8{}, len: 0}
+            trc := display_input_try_recv_raw(g_cc_in_rx_h, $&rtag, $&pkt)
+            if trc <= 0 { <- }
+            $imsg := input_msg_new(u32(0), u32(0), i32(0), i32(0), i32(0), u32(0), u32(0), u32(0))
+            if input_msg_open_key32(&pkt, &g_cc_in_key32, g_cc_sid, g_cc_in_min_seq, $&imsg) {
+                g_cc_in_min_seq = imsg.seq + u32(1)
+                $ev_k := i32(0)
+                $ev_v := imsg.val
+                if imsg.kind == COMP_IN_POINTER_MOVE {
+                    ev_k = i32(1)
+                } else if imsg.kind == COMP_IN_POINTER_DOWN || imsg.kind == COMP_IN_TOUCH_DOWN {
+                    ev_k = i32(2)
+                    if (ev_v & i32(7)) == i32(0) { ev_v = ev_v | i32(1) }
+                } else if imsg.kind == COMP_IN_POINTER_UP || imsg.kind == COMP_IN_TOUCH_UP {
+                    ev_k = i32(3)
+                    ev_v = ev_v & i32(-2)
+                } else if imsg.kind == COMP_IN_RIGHT_DOWN {
+                    ev_k = i32(4)
+                    if (ev_v & i32(7)) == i32(0) { ev_v = ev_v | i32(2) }
+                } else if imsg.kind == COMP_IN_RIGHT_UP {
+                    ev_k = i32(5)
+                    ev_v = ev_v & i32(-3)
+                } else if imsg.kind == COMP_IN_KEY_DOWN {
+                    ev_k = i32(6)
+                } else if imsg.kind == COMP_IN_WHEEL {
+                    ev_k = i32(7)
+                }
+                if ev_k != i32(0) {
+                    dst := usize(buf_ptr + u64(written)) as *raw sys.XuInputEvent
+                    *dst = sys.XuInputEvent{kind: ev_k, x: imsg.local_x, y: imsg.local_y, val: ev_v}
+                    written += 16
+                }
+            }
+        }
+    }
+    << written
+}
+
 pub fn comp_app_fb_map(surface_id u32, role u32, w int, h int) u64 {
     $cva := u64(0)
     if comp_client_try_connect(surface_id, role, w, h, $&cva) && cva != u64(0) {
@@ -228,7 +273,7 @@ pub fn comp_app_fb_present(y0 int, y1 int) bool {
 
 pub fn comp_app_input_poll(buf_ptr u64, max_bytes int) int {
     if comp_client_is_active() {
-        << comp_client_poll_input(buf_ptr, max_bytes)
+        << comp_client_poll_hw_input(buf_ptr, max_bytes)
     }
     << sys.input_native_poll(buf_ptr, max_bytes)
 }

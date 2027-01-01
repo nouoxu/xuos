@@ -48,6 +48,7 @@ const XHCI_IR_ERDP         = u64(0x18)
 
 const XHCI_TRB_CYCLE       = u32(0x01)
 const XHCI_TRB_TC          = u32(0x02)
+const XHCI_TRB_ISP         = u32(0x04)
 const XHCI_TRB_IOC         = u32(0x20)
 const XHCI_TRB_IDT         = u32(0x40)
 const XHCI_TRB_DIR_IN      = u32(0x10000)
@@ -174,6 +175,7 @@ struct UsbXhciCtrl {
     hub_cnt int
     hubs [MAX_XHCI_HUBS]UsbXhciHub
     last_rescan_ticks u64
+    poll_busy u32
     lock sync.IrqSpinlock
 }
 
@@ -229,6 +231,7 @@ fn xhci_bios_handoff(bar0_va u64, hcc1 u32) {
     $hops := 0
     while hops < 32 {
         cap := xhci_r32(bar0_va, off)
+        if cap == u32(0xFFFFFFFF) || cap == u32(0) { <- }
         cid := cap & u32(0xFF)
         nxt := u64((cap >> u32(8)) & u32(0xFF)) * u64(4)
         if cid == u32(1) {
@@ -316,11 +319,12 @@ fn xhci_queue_int_in(ci int, dev_idx int) {
         if dev_idx < 0 || dev_idx >= g_xhcis[ci].hid_cnt { << }
         if g_xhcis[ci].hids[dev_idx].active == 0 { << }
         buf_kva := g_xhcis[ci].hids[dev_idx].int_buf_kva
-        mem.memset(usize(buf_kva) as *raw u8, u8(0), 64)
-        hal.hal_dma_sync_for_device(buf_kva, usize(64), hal.HAL_DMA_FROM_DEVICE)
+        mem.memset(usize(buf_kva) as *raw u8, u8(0), 256)
+        hal.hal_dma_sync_for_device(buf_kva, usize(256), hal.HAL_DMA_FROM_DEVICE)
         buf_pa := hal.hal_dma_kva_to_pa(buf_kva)
         $mp := g_xhcis[ci].hids[dev_idx].max_pkt
-        if mp == u32(0) || mp > u32(64) { mp = u32(8) }
+        if mp == u32(0) { mp = u32(8) }
+        if mp > u32(256) { mp = u32(256) }
         $idx := g_xhcis[ci].hids[dev_idx].int_idx
         $pcs := g_xhcis[ci].hids[dev_idx].int_pcs
         trb_pa := xhci_ring_enq(
@@ -330,7 +334,7 @@ fn xhci_queue_int_in(ci int, dev_idx int) {
             u32(buf_pa & u64(0xFFFFFFFF)),
             u32(buf_pa >> u64(32)),
             mp,
-            (XHCI_TRB_TYPE_NORMAL << u32(10)) | XHCI_TRB_IOC
+            (XHCI_TRB_TYPE_NORMAL << u32(10)) | XHCI_TRB_ISP | XHCI_TRB_IOC
         )
         g_xhcis[ci].hids[dev_idx].int_idx = idx
         g_xhcis[ci].hids[dev_idx].int_pcs = pcs
@@ -496,7 +500,7 @@ fn xhci_ep0_in_len(ci int, ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32, slot
     hal.hal_dma_sync_for_device(data_kva, usize(len), hal.HAL_DMA_FROM_DEVICE)
     data_pa := hal.hal_dma_kva_to_pa(data_kva)
     _ := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, s0, s1, u32(8), (XHCI_TRB_TYPE_SETUP << u32(10)) | XHCI_TRB_TRT_IN | XHCI_TRB_IDT)
-    data_trb_pa := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, u32(data_pa & u64(0xFFFFFFFF)), u32(data_pa >> u64(32)), len, (XHCI_TRB_TYPE_DATA << u32(10)) | XHCI_TRB_DIR_IN)
+    data_trb_pa := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, u32(data_pa & u64(0xFFFFFFFF)), u32(data_pa >> u64(32)), len, (XHCI_TRB_TYPE_DATA << u32(10)) | XHCI_TRB_DIR_IN | XHCI_TRB_ISP)
     st_pa := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, u32(0), u32(0), u32(0), (XHCI_TRB_TYPE_STATUS << u32(10)) | XHCI_TRB_IOC)
     arch.mb()
     $cc := u32(0)
@@ -679,9 +683,11 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
             if speed == u32(1) && dev_mps0 != max_pkt0 && (dev_mps0 == u32(8) || dev_mps0 == u32(16) || dev_mps0 == u32(32) || dev_mps0 == u32(64)) {
                 mem.memset(usize(in_ctx_kva) as *raw u8, u8(0), 4096)
                 volatile_write(usize(in_ctx_kva + u64(4)) as *raw u32, u32(0x2))
+                xhci_set_slot_ctx(in_ctx_kva + csz, u32(1), speed, route_str, root_port, tt_slot, tt_port, u32(0), u32(0))
+                cur_ep0_pa := hal.hal_dma_kva_to_pa(ep0_kva + u64(ep0_idx) * u64(XHCI_TRB_BYTES))
                 volatile_write(usize(ep0_ctx + u64(4)) as *raw u32, (dev_mps0 << u32(16)) | (u32(4) << u32(3)) | (u32(3) << u32(1)))
-                volatile_write(usize(ep0_ctx + u64(8)) as *raw u32, u32(ep0_pa & u64(0xFFFFFFFF)) | u32(1))
-                volatile_write(usize(ep0_ctx + u64(12)) as *raw u32, u32(ep0_pa >> u64(32)))
+                volatile_write(usize(ep0_ctx + u64(8)) as *raw u32, u32(cur_ep0_pa & u64(0xFFFFFFFF)) | (ep0_pcs & u32(1)))
+                volatile_write(usize(ep0_ctx + u64(12)) as *raw u32, u32(cur_ep0_pa >> u64(32)))
                 volatile_write(usize(ep0_ctx + u64(16)) as *raw u32, u32(8))
                 hal.hal_dma_sync_for_device(in_ctx_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
                 $esid := u32(0)
@@ -765,7 +771,7 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                 if cur_hid_idx >= 0 && cands[cur_hid_idx].hid_rdesc_len == u32(0) {
                     rlen := u32(volatile_read(usize(data_kva + u64(doff + 7)) as *raw u8)) |
                             (u32(volatile_read(usize(data_kva + u64(doff + 8)) as *raw u8)) << u32(8))
-                    if rlen > u32(0) && rlen <= u32(512) {
+                    if rlen > u32(0) && rlen <= u32(1024) {
                         cands[cur_hid_idx].hid_rdesc_len = rlen
                     }
                 }
@@ -984,21 +990,21 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
             sub := cands[k].if_sub
             pro := cands[k].if_proto
             $req_rlen := cands[k].hid_rdesc_len
-            if req_rlen == u32(0) || req_rlen > u32(512) { req_rlen = u32(256) }
+            if req_rlen == u32(0) || req_rlen > u32(1024) { req_rlen = u32(256) }
 
             $kind := HID_DEV_NONE
             $lay := usb_empty_hid_layout()
             if sub == u8(1) && pro == u8(1) {
                 kind = HID_DEV_KBD
                 if !xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000B21), u32(inum)) {
-                    mem.memset(usize(data_kva) as *raw u8, u8(0), 512)
+                    mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
                     $rd_act := 0
                     if xhci_ep0_in_len(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x22000681), (req_rlen << u32(16)) | u32(inum), data_kva, req_rlen, ($&rd_act) as *raw int) && rd_act > 0 {
                         lay = usb_parse_hid_report_desc(data_kva, rd_act)
                     }
                 }
             } else {
-                mem.memset(usize(data_kva) as *raw u8, u8(0), 512)
+                mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
                 $rd_act := 0
                 if xhci_ep0_in_len(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x22000681), (req_rlen << u32(16)) | u32(inum), data_kva, req_rlen, ($&rd_act) as *raw int) && rd_act > 0 {
                     lay = usb_parse_hid_report_desc(data_kva, rd_act)
@@ -1012,6 +1018,9 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                     }
                 } else if lay.valid != 0 {
                     kind = HID_DEV_RDESC_PTR
+                    if sub == u8(1) {
+                        _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00010B21), u32(inum))
+                    }
                 } else if sub == u8(1) && pro == u8(2) {
                     kind = HID_DEV_MOUSE_REL
                     _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000B21), u32(inum))
@@ -1059,9 +1068,10 @@ fn xhci_probe_root_port(ci int, port_num u32) {
         portsc_init := xhci_r32(op_base, port_off)
         if (portsc_init & u32(1)) == u32(0) { << }
         if (portsc_init & u32(2)) == u32(0) {
-            xhci_w32(op_base, port_off, (portsc_init & u32(0x0E00C3E0)) | u32(0x10))
+            xhci_w32(op_base, port_off, (portsc_init & u32(0x0E00C3E0)) | u32(0x210))
             if !xhci_wait_bits(op_base, port_off, u32(0x10), u32(0)) { << }
             if !xhci_wait_bits(op_base, port_off, u32(2), u32(2)) { << }
+            xhci_sleep_ms(10)
         }
         portsc := xhci_r32(op_base, port_off)
         if (portsc & u32(0x00FE0000)) != u32(0) {
@@ -1173,12 +1183,21 @@ pub fn xhci_init_bar0(bar0_va u64, bus u8, dev u8, func u8, verbose bool) int {
         pmm.pmm_free_contiguous(ctrl_raw, 4)
         << -1
     }
-    xhci_sleep_ms(20)
-
     $csz := u64(32)
     if (hcc1 & u32(4)) != u32(0) { csz = u64(64) }
     $scan_ports := max_ports
     if scan_ports > u32(63) { scan_ports = u32(63) }
+    $pp_p := u32(1)
+    while pp_p <= scan_ports {
+        poff := XHCI_OP_PORTSC_BASE + u64(pp_p - u32(1)) * XHCI_PORT_STRIDE
+        ps0 := xhci_r32(op_base, poff)
+        if (ps0 & u32(0x200)) == u32(0) {
+            xhci_w32(op_base, poff, (ps0 & u32(0x0E00C3E0)) | u32(0x200))
+        }
+        pp_p += u32(1)
+    }
+    xhci_sleep_ms(25)
+
     unsafe {
         g_xhcis[ci].verbose = verbose
         g_xhcis[ci].bus = bus
@@ -1203,6 +1222,7 @@ pub fn xhci_init_bar0(bar0_va u64, bus u8, dev u8, func u8, verbose bool) int {
         g_xhcis[ci].hid_cnt = 0
         g_xhcis[ci].hub_cnt = 0
         g_xhcis[ci].last_rescan_ticks = hal.arch_ticks()
+        g_xhcis[ci].poll_busy = u32(1)
         for pi in 0:64 { g_xhcis[ci].port_bound[pi] = u8(0) }
         g_xhcis[ci].ready = 1
         g_xhci_cnt = ci + 1
@@ -1215,6 +1235,9 @@ pub fn xhci_init_bar0(bar0_va u64, bus u8, dev u8, func u8, verbose bool) int {
             xhci_probe_root_port(ci, p)
         }
         p += u32(1)
+    }
+    unsafe {
+        arch.atomic_store_u32(($&g_xhcis[ci].poll_busy) as *raw u32, u32(0))
     }
     if verbose {
         unsafe {
@@ -1362,6 +1385,9 @@ pub fn xhci_poll_all() {
         if g_xhci_cnt <= 0 { << }
         for ci in 0:g_xhci_cnt {
             if g_xhcis[ci].ready == 0 { -> }
+            if arch.atomic_cas_u32(($&g_xhcis[ci].poll_busy) as *raw u32, u32(0), u32(1)) != u32(0) {
+                ->
+            }
             $reset_hid := -1
             hot_port := xhci_poll_ctrl_locked(ci, ($&reset_hid) as *raw int)
             if reset_hid >= 0 && reset_hid < g_xhcis[ci].hid_cnt {
@@ -1409,6 +1435,7 @@ pub fn xhci_poll_all() {
                     xhci_rescan_hub_ports(ci, hbi)
                 }
             }
+            arch.atomic_store_u32(($&g_xhcis[ci].poll_busy) as *raw u32, u32(0))
         }
     }
 }

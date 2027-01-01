@@ -176,8 +176,15 @@ pub fn hal_dma_sync_for_cpu(kva u64, len usize, dir int) {
         if dir == HAL_DMA_TO_DEVICE {
             arch.rmb()
         } else if dir == HAL_DMA_FROM_DEVICE {
-            if (g_hal_dma_ops.op_inval_range as *raw u8) != 0 as *raw u8 {
+            $cl := u64(g_hal_dma_ops.cache_line_bytes)
+            if cl < u64(16) { cl = u64(64) }
+            line_mask := cl - u64(1)
+            unaligned := ((kva & line_mask) != u64(0)) || (((kva + u64(len)) & line_mask) != u64(0))
+            if !unaligned && (g_hal_dma_ops.op_inval_range as *raw u8) != 0 as *raw u8 {
                 f := g_hal_dma_ops.op_inval_range
+                f(kva, len)
+            } else if (g_hal_dma_ops.op_clean_inval_range as *raw u8) != 0 as *raw u8 {
+                f := g_hal_dma_ops.op_clean_inval_range
                 f(kva, len)
             } else {
                 arch.dcache_clean_invalidate_range(kva, len)
@@ -489,6 +496,7 @@ pub fn hal_pci_scan_all(out *raw pci.PciDevice, max_devs int) int {
                             }
                             total += 1
                             if (cur.header_type & u8(0x7F)) == u8(1) || (cur.class_code == u8(0x06) && cur.subclass == u8(0x04)) {
+                                hal_pci_enable_bus_master(cur.bus, cur.dev, cur.func)
                                 sec_bus := int(hal_pci_cfg_r8(cur.bus, cur.dev, cur.func, u16(0x19)))
                                 $sub_bus := int(hal_pci_cfg_r8(cur.bus, cur.dev, cur.func, u16(0x1A)))
                                 if sub_bus < sec_bus { sub_bus = sec_bus }

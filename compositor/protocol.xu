@@ -43,6 +43,9 @@ pub const COMP_IN_TOUCH_DOWN = u32(6)
 pub const COMP_IN_TOUCH_UP = u32(7)
 pub const COMP_IN_FOCUS_GAINED = u32(8)
 pub const COMP_IN_FOCUS_LOST = u32(9)
+pub const COMP_IN_RIGHT_DOWN = u32(10)
+pub const COMP_IN_RIGHT_UP = u32(11)
+pub const COMP_IN_WHEEL = u32(12)
 
 const CRC32C_NIB = [16]u32{
     u32(0x00000000), u32(0x105EC76F), u32(0x20BD8EDE), u32(0x30E349B1),

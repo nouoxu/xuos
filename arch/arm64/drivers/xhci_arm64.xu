@@ -6,9 +6,13 @@ $freestanding
 
 xusb #xuos/drivers/usb
 
-pub fn a64_xhci_init_pci(bar0_va u64) bool {
+pub fn a64_xhci_init_pci_bdf(bar0_va u64, bus u8, dev u8, func u8) bool {
     xusb.usb_register_evdev_hook(a64_input_push_evdev)
-    << xusb.xhci_init_bar0(bar0_va, u8(0), u8(0), u8(0), true) >= 0
+    << xusb.xhci_init_bar0(bar0_va, bus, dev, func, true) >= 0
+}
+
+pub fn a64_xhci_init_pci(bar0_va u64) bool {
+    << a64_xhci_init_pci_bdf(bar0_va, u8(0), u8(0), u8(0))
 }
 
 pub fn a64_xhci_poll_input() {

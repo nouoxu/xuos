@@ -850,6 +850,27 @@ pub fn xucore_do_fb_present(y0 int, y1 int) {
     hal.arch_note_fb_present()
 }
 
+pub fn xucore_translate_hw_events_for_master(buf *raw u8, byte_len int) {
+    if (buf as usize) == usize(0) || byte_len < 16 {
+        <<
+    }
+    $off := 0
+    unsafe {
+        while off + 16 <= byte_len {
+            kp := ((buf as usize) + usize(off)) as *raw i32
+            k := *kp
+            if k == i32(1) { *kp = i32(3) }       // HW Move -> COMP_IN_POINTER_MOVE
+            else if k == i32(2) { *kp = i32(4) }  // HW Left Down -> COMP_IN_POINTER_DOWN
+            else if k == i32(3) { *kp = i32(5) }  // HW Left Up -> COMP_IN_POINTER_UP
+            else if k == i32(4) { *kp = i32(10) } // HW Right Down -> COMP_IN_RIGHT_DOWN
+            else if k == i32(5) { *kp = i32(11) } // HW Right Up -> COMP_IN_RIGHT_UP
+            else if k == i32(6) { *kp = i32(1) }  // HW Key Down -> COMP_IN_KEY_DOWN
+            else if k == i32(7) { *kp = i32(12) } // HW Wheel -> COMP_IN_WHEEL
+            off += 16
+        }
+    }
+}
+
 pub fn xucore_export_ui_step(op u8, packed_coords u64, buf *raw u8, max_len int) int {
     if op == xkernel.XURING_UI_PRESENT {
         y0 := int(packed_coords & u64(0xFFFF))
@@ -870,6 +891,7 @@ pub fn xucore_export_ui_step(op u8, packed_coords u64, buf *raw u8, max_len int)
         if !hal.arch_ui_smoke_mode() && hal.arch_fb_is_ready() {
             hal.arch_fb_sync_cursor()
         }
+        is_master := xkernel.input_master_is_owner_ht(xkernel.syscall_current_ht_id())
         $total := 0
         while max_len - total >= 16 {
             $chunk := max_len - total
@@ -877,16 +899,23 @@ pub fn xucore_export_ui_step(op u8, packed_coords u64, buf *raw u8, max_len int)
             $got := xkernel.input_master_pop_injected(((buf as usize) + usize(total)) as *raw u8, chunk)
             if got < chunk {
                 $hw_got := 0
+                hw_ptr := ((buf as usize) + usize(total + got)) as *raw u8
                 unsafe {
-                    hw_got = hal.arch_input_read_events(((buf as usize) + usize(total + got)) as *raw u8, chunk - got)
+                    hw_got = hal.arch_input_read_events(hw_ptr, chunk - got)
                 }
                 if hw_got > 0 {
+                    if is_master {
+                        xucore_translate_hw_events_for_master(hw_ptr, hw_got)
+                    }
                     got += hw_got
                 }
             }
             if got <= 0 { <- }
             total += got
             if got < chunk || total >= max_len { <- }
+        }
+        if total > 0 && !hal.arch_ui_smoke_mode() && hal.arch_fb_is_ready() {
+            hal.arch_fb_sync_cursor()
         }
         xkernel.input_master_note_poll()
         << total

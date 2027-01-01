@@ -92,18 +92,31 @@ pub fn a64_pcie_ensure_bar_opts(bus int, dev int, func int, bar_idx int, min_spa
         old_cmd := a64_pcie_cfg_r16(bus, dev, func, PCI_REG_CMD)
         a64_pcie_cfg_w16(bus, dev, func, PCI_REG_CMD, old_cmd & u16(0xFFFC))
         a64_pcie_cfg_w32(bus, dev, func, reg, u32(0xFFFFFFFF))
+        $mask_hi := u32(0xFFFFFFFF)
+        if is64 && bar_idx < 5 {
+            a64_pcie_cfg_w32(bus, dev, func, reg + 4, u32(0xFFFFFFFF))
+        }
         mask_lo := a64_pcie_cfg_r32(bus, dev, func, reg) & u32(0xFFFFFFF0)
+        if is64 && bar_idx < 5 {
+            mask_hi = a64_pcie_cfg_r32(bus, dev, func, reg + 4)
+        }
         a64_pcie_cfg_w32(bus, dev, func, reg, lo)
+        if is64 && bar_idx < 5 {
+            a64_pcie_cfg_w32(bus, dev, func, reg + 4, hi)
+        }
         $span := min_span
         if span < u64(0x10000) { span = u64(0x10000) }
-        if mask_lo != u32(0) {
+        if is64 && bar_idx < 5 {
+            mask64 := (u64(mask_hi) << u64(32)) | u64(mask_lo)
+            if mask64 != u64(0) {
+                inv64 := (mask64 ^ 0xFFFFFFFFFFFFFFFFu64) + u64(1)
+                if inv64 > span { span = inv64 }
+            }
+        } else if mask_lo != u32(0) {
             inv := u64((mask_lo ^ u32(0xFFFFFFFF)) + u32(1))
             if inv > span { span = inv }
         }
         if span > max_span && max_span >= u64(0x10000) { span = max_span }
-        if is64 && bar_idx < 5 {
-            a64_pcie_cfg_w32(bus, dev, func, reg + 4, hi)
-        }
         a64_pcie_cfg_w16(bus, dev, func, PCI_REG_CMD, old_cmd | u16(0x0406))
         mapped := a64hal.arm64_map_mmio_region(cur, span, wc)
         if mapped != u64(0) { << mapped }
@@ -390,6 +403,10 @@ pub fn a64_pcie_probe_storage() {
                     if vid == u16(0xFFFF) || vid == u16(0x0000) { -> }
                     ht := a64_pcie_cfg_r8(bus, dev, func, PCI_REG_HDRTYPE) & u8(0x7F)
                     if ht == u8(1) {
+                        bcmd := a64_pcie_cfg_r16(bus, dev, func, PCI_REG_CMD)
+                        if (bcmd & u16(0x0006)) != u16(0x0006) {
+                            a64_pcie_cfg_w16(bus, dev, func, PCI_REG_CMD, bcmd | u16(0x0006))
+                        }
                         sec := int(a64_pcie_cfg_r8(bus, dev, func, 0x19))
                         $sub := int(a64_pcie_cfg_r8(bus, dev, func, 0x1A))
                         if sub < sec { sub = sec }
@@ -433,7 +450,7 @@ pub fn a64_pcie_probe_storage() {
                         a64hal.serial_puts("\n")
                         bar0_va := a64_pcie_ensure_bar32(bus, dev, func, 0)
                         if bar0_va != u64(0) {
-                            _ := a64_xhci_init_pci(bar0_va)
+                            _ := a64_xhci_init_pci_bdf(bar0_va, u8(bus), u8(dev), u8(func))
                         }
                     } else if vid == u16(0x15AD) && did == u16(0x0406) {
                         a64hal.serial_puts("[PCIE] vmware-svga3 bus=")

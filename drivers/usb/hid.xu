@@ -130,7 +130,7 @@ pub fn usb_empty_hid_layout() UsbHidLayout {
 
 pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
     $lay := usb_empty_hid_layout()
-    if dlen <= 0 || dlen > 512 { << lay }
+    if dlen <= 0 || dlen > 1024 { << lay }
     $usage_page := 0
     $log_min := 0
     $log_max := 0
@@ -152,7 +152,7 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
     $st_rcnt := [4]int{}
     $st_rid := [4]int{}
 
-    $usages := [16]int{}
+    $usages := [32]int{}
     $u_cnt := 0
     $u_min := 0
     $u_max := -1
@@ -162,7 +162,7 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
     $pos := 0
     $steps := 0
     unsafe {
-        while pos < dlen && steps < 512 {
+        while pos < dlen && steps < 1024 {
             steps += 1
             b := int(volatile_read(usize(desc_kva + u64(pos)) as *raw u8))
             if b == 0xFE {
@@ -202,7 +202,13 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
             if itype == 1 {
                 if itag == 0 { usage_page = uval }
                 else if itag == 1 { log_min = sval }
-                else if itag == 2 { log_max = sval }
+                else if itag == 2 {
+                    if log_min >= 0 && sval < log_min && uval >= log_min {
+                        log_max = uval
+                    } else {
+                        log_max = sval
+                    }
+                }
                 else if itag == 7 { rep_size = uval }
                 else if itag == 8 {
                     cur_rep_id = uval & 0xFF
@@ -228,7 +234,7 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
                 }
             } else if itype == 2 {
                 if itag == 0 {
-                    if u_cnt < 16 {
+                    if u_cnt < 32 {
                         usages[u_cnt] = uval & 0xFFFF
                         u_cnt += 1
                     }
@@ -295,7 +301,7 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
                                         lay.y_min = log_min
                                         lay.y_max = log_max
                                         ptr_rep_id = cur_rep_id
-                                    } else if u == 0x38 && lay.w_sz == 0 {
+                                    } else if (u == 0x38 || (u == 0x32 && is_rel)) && lay.w_sz == 0 {
                                         lay.w_off = foff
                                         lay.w_sz = rep_size
                                         lay.w_min = log_min
@@ -374,7 +380,7 @@ fn usb_emit_mod_diff(old_m u8, new_m u8, bit u8, ev_key int) {
 }
 
 pub fn usb_dispatch_kbd_report(buf_kva u64, lay &UsbHidLayout, prev_keys *raw u8) {
-    hal.hal_dma_sync_for_cpu(buf_kva, usize(64), hal.HAL_DMA_FROM_DEVICE)
+    hal.hal_dma_sync_for_cpu(buf_kva, usize(256), hal.HAL_DMA_FROM_DEVICE)
     unsafe {
         $off := u64(0)
         if lay.has_rep_id != 0 {
@@ -444,7 +450,7 @@ fn usb_emit_btns_diff(old_b int, new_b int) {
 }
 
 pub fn usb_dispatch_ptr_report(buf_kva u64, kind int, lay &UsbHidLayout, prev_btns *raw int) {
-    hal.hal_dma_sync_for_cpu(buf_kva, usize(64), hal.HAL_DMA_FROM_DEVICE)
+    hal.hal_dma_sync_for_cpu(buf_kva, usize(256), hal.HAL_DMA_FROM_DEVICE)
     unsafe {
         $btns := 0
         if kind == HID_DEV_RDESC_PTR {
@@ -460,12 +466,14 @@ pub fn usb_dispatch_ptr_report(buf_kva u64, kind int, lay &UsbHidLayout, prev_bt
                 $ry := usb_extract_bits_s(buf_kva, lay.y_off, lay.y_sz)
                 if lay.x_min >= 0 { rx = int(usb_extract_bits_u(buf_kva, lay.x_off, lay.x_sz)) }
                 if lay.y_min >= 0 { ry = int(usb_extract_bits_u(buf_kva, lay.y_off, lay.y_sz)) }
-                $xr := lay.x_max - lay.x_min
-                $yr := lay.y_max - lay.y_min
-                if xr <= 0 { xr = 32767 }
-                if yr <= 0 { yr = 32767 }
-                $sx := ((rx - lay.x_min) * 32767) / xr
-                $sy := ((ry - lay.y_min) * 32767) / yr
+                $xr := i64(lay.x_max) - i64(lay.x_min)
+                $yr := i64(lay.y_max) - i64(lay.y_min)
+                if xr <= i64(0) { xr = i64(32767) }
+                if yr <= i64(0) { yr = i64(32767) }
+                $sx := 0
+                $sy := 0
+                if xr > i64(0) { sx = int(((i64(rx) - i64(lay.x_min)) * i64(32767)) / xr) }
+                if yr > i64(0) { sy = int(((i64(ry) - i64(lay.y_min)) * i64(32767)) / yr) }
                 if sx < 0 { sx = 0 }
                 if sx > 32767 { sx = 32767 }
                 if sy < 0 { sy = 0 }

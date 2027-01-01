@@ -544,6 +544,7 @@ fn xucore_sys_input_poll(user_va u64, bytes u64) u64 {
     if !hal.arch_ui_smoke_mode() && hal.arch_fb_is_ready() {
         hal.arch_fb_sync_cursor()
     }
+    is_master := xkernel.input_master_is_owner_ht(xkernel.syscall_current_ht_id())
     $ev_buf := [512]u8{}
     $done := 0
     req := int(bytes)
@@ -555,8 +556,12 @@ fn xucore_sys_input_poll(user_va u64, bytes u64) u64 {
             if chunk < 16 { <- }
             $n := xkernel.input_master_pop_injected(evp, chunk)
             if n < chunk {
-                hw := hal.arch_input_read_events(((evp as usize) + usize(n)) as *raw u8, chunk - n)
+                hw_ptr := ((evp as usize) + usize(n)) as *raw u8
+                hw := hal.arch_input_read_events(hw_ptr, chunk - n)
                 if hw > 0 {
+                    if is_master {
+                        xucore_translate_hw_events_for_master(hw_ptr, hw)
+                    }
                     xkernel.exec_guard_note_hw_input()
                     n += hw
                 }
@@ -568,6 +573,9 @@ fn xucore_sys_input_poll(user_va u64, bytes u64) u64 {
             done += n
             if n < chunk { <- }
         }
+    }
+    if done > 0 && !hal.arch_ui_smoke_mode() && hal.arch_fb_is_ready() {
+        hal.arch_fb_sync_cursor()
     }
     xkernel.input_master_note_poll()
     << u64(done)

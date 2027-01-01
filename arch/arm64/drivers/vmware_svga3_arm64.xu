@@ -62,6 +62,7 @@ struct A64Svga3State {
     tclo_cookie_lo u64
     tclo_cookie_hi u64
     last_poll_cntpct u64
+    poll_busy u32
 }
 
 static $g_svga3 A64Svga3State
@@ -405,7 +406,6 @@ pub fn a64_svga3_init_pci(bus int, dev int, func int) bool {
                 g_svga3.tclo_cookie_lo = clo
                 g_svga3.tclo_cookie_hi = chi
                 g_svga3.tclo_open = 1
-                _ := rpc_send_bytes(ch, clo, chi, 0 as *raw u8, 0)
             }
             svga3_send_caps()
         }
@@ -432,11 +432,15 @@ pub fn a64_svga3_poll_resize() {
         if g_svga3.ready == 0 || g_svga3.bdoor_ok == 0 || g_svga3.tclo_open == 0 {
             <<
         }
+        if arch.atomic_cas_u32(($&g_svga3.poll_busy) as *raw u32, u32(0), u32(1)) != u32(0) {
+            <<
+        }
         now := arch.arm64_cntpct()
         $frq := arch.arm64_cntfrq()
         if frq < u64(1000) { frq = u64(62500000) }
         interval := frq / u64(10)
         if now >= g_svga3.last_poll_cntpct && (now - g_svga3.last_poll_cntpct) < interval {
+            arch.atomic_store_u32(($&g_svga3.poll_busy) as *raw u32, u32(0))
             <<
         }
         g_svga3.last_poll_cntpct = now
@@ -457,7 +461,6 @@ pub fn a64_svga3_poll_resize() {
                     g_svga3.tclo_cookie_lo = clo
                     g_svga3.tclo_cookie_hi = chi
                     g_svga3.tclo_open = 1
-                    _ := rpc_send_bytes(ch, clo, chi, 0 as *raw u8, 0)
                     svga3_send_caps()
                 }
                 <-
@@ -468,7 +471,6 @@ pub fn a64_svga3_poll_resize() {
             $mlen := int(u32(regs[1] & u64(0xFFFFFFFF)))
             if mlen <= 0 {
                 bdoor_msg_call($&regs, u32(BDOOR_CMD_MESSAGE) | (u32(MSG_TYPE_RECVSTATUS) << u32(16)), u32(MSG_STATUS_SUCCESS), g_svga3.tclo_chan, g_svga3.tclo_cookie_lo, g_svga3.tclo_cookie_hi)
-                _ := rpc_send_bytes(g_svga3.tclo_chan, g_svga3.tclo_cookie_lo, g_svga3.tclo_cookie_hi, 0 as *raw u8, 0)
                 guard += 1
                 ->
             }
@@ -490,5 +492,6 @@ pub fn a64_svga3_poll_resize() {
             svga3_handle_tclo_msg(&buf, copy_len)
             guard += 1
         }
+        arch.atomic_store_u32(($&g_svga3.poll_busy) as *raw u32, u32(0))
     }
 }

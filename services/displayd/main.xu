@@ -754,7 +754,7 @@ fn displayd_serve_loop() int {
             eval := rd_raw_i32_le(&raw_buf, off + 12)
             off += 16
 
-            if ekind >= i32(3) && ekind <= i32(7) {
+            if (ekind >= i32(3) && ekind <= i32(7)) || (ekind >= i32(10) && ekind <= i32(12)) {
                 if cursor_shape > u32(0) {
                     old_cr := compositor.rect_new(cursor_x, cursor_y, 16, 16)
                     $ncx := int(ex)
@@ -770,7 +770,7 @@ fn displayd_serve_loop() int {
                 }
                 hit_i := hit_test_surfaces(&surfs, int(ex), int(ey))
                 if hit_i >= 0 {
-                    if ekind == i32(4) || ekind == i32(6) {
+                    if ekind == i32(4) || ekind == i32(6) || ekind == i32(10) {
                         if focus_sidx != hit_i {
                             if focus_sidx >= 0 && surfs[focus_sidx].active {
                                 _ := send_surface_input($&surfs, focus_sidx, compositor.COMP_IN_FOCUS_LOST, i32(0), i32(0), i32(0), u32(0), $&routed_events)

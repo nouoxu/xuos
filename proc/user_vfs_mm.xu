@@ -1822,6 +1822,7 @@ pub fn sys_read_fd(fd u64, buf u64, len u64) u64 {
                 display.fb_sync_hw_cursor(drv_in.mouse_get_x(), drv_in.mouse_get_y())
             }
         }
+        is_master := xkernel.input_master_is_owner_ht(xkernel.syscall_current_ht_id())
         $ev_buf := [512]u8{}
         $done := 0
         $req := int(len)
@@ -1833,8 +1834,14 @@ pub fn sys_read_fd(fd u64, buf u64, len u64) u64 {
                 if chunk < 16 { <- }
                 $n := xkernel.input_master_pop_injected(evp, chunk)
                 if n < chunk {
-                    hw := drv_in.input_read_events(((evp as usize) + usize(n)) as *raw u8, chunk - n)
-                    if hw > 0 { n += hw }
+                    hw_ptr := ((evp as usize) + usize(n)) as *raw u8
+                    hw := drv_in.input_read_events(hw_ptr, chunk - n)
+                    if hw > 0 {
+                        if is_master {
+                            xucore.xucore_translate_hw_events_for_master(hw_ptr, hw)
+                        }
+                        n += hw
+                    }
                 }
                 if n <= 0 { <- }
                 if !user_copy_to_user(buf + u64(done), evp, usize(n)) {
