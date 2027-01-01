@@ -578,7 +578,7 @@ fn pkgd_handle_remove(desc_name &string, installed_cnt $&int) u8 {
 // ===== A/B OTA Staging, Commit & Rollback =====
 
 fn pkgd_ota_load() pkg.OtaSlotState {
-    def_v := "0.83.0"
+    def_v := "0.83.1"
     $st := pkg.ota_default_slot_state(&def_v)
     p := PKGD_OTA_SLOT_PATH
     doc := pkg.rt_vnode_read_text(&p)

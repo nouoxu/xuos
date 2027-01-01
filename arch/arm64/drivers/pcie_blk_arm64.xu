@@ -261,11 +261,16 @@ fn a64_nvme_queue_init(sq_pa u64, cq_pa u64, qid u16, depth u16, dstrd u32) A64N
 }
 
 fn a64_nvme_wait_ready(bar0 u64, want_ready bool) bool {
+    start_ms := a64hal.trap_ticks()
     $spins := 0
-    while spins < 5000000 {
+    while spins < 500000000 {
         csts := a64_nvme_r32(bar0, NVME_REG_CSTS)
         is_rdy := (csts & u32(1)) != u32(0)
         if is_rdy == want_ready { << true }
+        if (spins & 4095) == 4095 {
+            now_ms := a64hal.trap_ticks()
+            if now_ms > start_ms && (now_ms - start_ms) >= u64(15000) { << false }
+        }
         arch.pause()
         spins += 1
     }
@@ -292,16 +297,21 @@ fn a64_nvme_submit_and_wait(bar0 u64, q *raw A64NvmeQueue, cmd *raw A64NvmeSqe) 
 
         head := (*q).cq_head
         cqe_ptr := (*q).cq_base + u64(head) * u64(16)
+        start_ms := a64hal.trap_ticks()
         $spins := 0
         $dw3 := u32(0)
         $got := false
-        while spins < 10000000 {
+        while spins < 500000000 {
             arch.rmb()
             dw3 = volatile_read(usize(cqe_ptr + u64(12)) as *raw u32)
             phase := u16((dw3 >> u32(16)) & u32(1))
             if phase == (*q).cq_phase {
                 got = true
                 <-
+            }
+            if (spins & 4095) == 4095 {
+                now_ms := a64hal.trap_ticks()
+                if now_ms > start_ms && (now_ms - start_ms) >= u64(15000) { <- }
             }
             arch.pause()
             spins += 1

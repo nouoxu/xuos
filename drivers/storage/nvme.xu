@@ -31,7 +31,7 @@ const NVME_DMA_PAGES = 21
 const NVME_BOUNCE_SECS = 128
 const NVME_SQE_SIZE = 64
 const NVME_CQE_SIZE = 16
-const NVME_POLL_MAX = 5000000
+const NVME_POLL_MAX = 500000000
 
 const NVME_ADMIN_CREATE_IOSQ = 0x01
 const NVME_ADMIN_CREATE_IOCQ = 0x05
@@ -147,6 +147,7 @@ fn nvme_queue_init(sq_base u64, cq_base u64, qid u16, depth u16, dstrd u32) Nvme
 }
 
 fn nvme_wait_ready(bar0 u64, want_ready bool) bool {
+    start_ms := x64.mono_ticks_ms()
     $steps := 0
     while steps < NVME_POLL_MAX {
         csts := mmio.read32(bar0, u64(NVME_REG_CSTS))
@@ -156,6 +157,12 @@ fn nvme_wait_ready(bar0 u64, want_ready bool) bool {
         rdy := (csts & u32(1)) != u32(0)
         if rdy == want_ready {
             << true
+        }
+        if (steps & 4095) == 4095 {
+            now_ms := x64.mono_ticks_ms()
+            if now_ms > start_ms && (now_ms - start_ms) >= u64(15000) {
+                << false
+            }
         }
         arch.pause()
         steps += 1
@@ -187,6 +194,7 @@ fn nvme_submit_and_wait(bar0 u64, q *raw NvmeQueue, cmd *raw NvmeSqe) bool {
 
         cqe_addr := x64.vmm_phys_to_hhdm((*q).cq_base) + u64((*q).cq_head) * u64(NVME_CQE_SIZE)
         want_phase := u32((*q).cq_phase)
+        start_ms := x64.mono_ticks_ms()
         $steps := 0
         $matched := false
         $cid_status := u32(0)
@@ -199,6 +207,12 @@ fn nvme_submit_and_wait(bar0 u64, q *raw NvmeQueue, cmd *raw NvmeSqe) bool {
                 cid_status = volatile_read((cqe_addr + u64(12)) as *raw u32)
                 matched = true
                 <-
+            }
+            if (steps & 4095) == 4095 {
+                now_ms := x64.mono_ticks_ms()
+                if now_ms > start_ms && (now_ms - start_ms) >= u64(15000) {
+                    <-
+                }
             }
             arch.pause()
             steps += 1

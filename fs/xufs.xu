@@ -3258,11 +3258,12 @@ pub struct XuFsTargetWriter {
     pub saved_slot int
     pub target_slot int
     pub stage_pa u64
+    pub stage_pages int
     pub ops xkernel.BlkDevOps
 }
 
 pub fn xufs_writer_empty(ops xkernel.BlkDevOps) XuFsTargetWriter {
-    << XuFsTargetWriter{active: false, saved_slot: 0, target_slot: 1, stage_pa: u64(0), ops: ops}
+    << XuFsTargetWriter{active: false, saved_slot: 0, target_slot: 1, stage_pa: u64(0), stage_pages: 0, ops: ops}
 }
 
 pub fn xufs_writer_begin(w *raw XuFsTargetWriter, ops xkernel.BlkDevOps, part_lba u64, part_sectors u64) bool {
@@ -3270,7 +3271,12 @@ pub fn xufs_writer_begin(w *raw XuFsTargetWriter, ops xkernel.BlkDevOps, part_lb
     target_slot := 1
     tv := vol_ensure_struct(target_slot)
     if (tv as usize) == usize(0) { << false }
-    stage := pmm.pmm_alloc_contiguous(4)
+    $spages := 16
+    $stage := pmm.pmm_alloc_contiguous(spages)
+    if stage == u64(0) {
+        spages = 4
+        stage = pmm.pmm_alloc_contiguous(spages)
+    }
     if stage == u64(0) { << false }
     unsafe {
         (*tv).blk = ops
@@ -3278,16 +3284,67 @@ pub fn xufs_writer_begin(w *raw XuFsTargetWriter, ops xkernel.BlkDevOps, part_lb
         (*tv).part_start_lba = part_lba
         (*tv).part_sectors = part_sectors
         if !fs_mount_at_slot(target_slot) {
-            pmm.pmm_free_contiguous(stage, 4)
+            pmm.pmm_free_contiguous(stage, spages)
             << false
         }
         (*w).active = true
         (*w).saved_slot = vol_cur_slot()
         (*w).target_slot = target_slot
         (*w).stage_pa = stage
+        (*w).stage_pages = spages
         (*w).ops = ops
     }
     << true
+}
+
+fn xufs_writer_mkdir_deferred(path *raw u8, path_len int) bool {
+    v := vol_cur()
+    if (v as usize) == usize(0) { << false }
+    unsafe {
+        if (*v).mounted == u32(0) { << false }
+        (*v).rw_lock.write_lock()
+        $ino := u64(0)
+        $rec := fs_inode_zero()
+        if fs_resolve_path(v, path, path_len, true, ($&ino) as *raw u64, ($&rec) as *raw XuFsInodeV5) {
+            (*v).rw_lock.write_unlock()
+            << (rec.flags & XUFS_FLAG_DIR) != u32(0)
+        }
+        ok := fs_create_inode_locked(v, path, path_len, XUFS_FLAG_DIR, XUFS_MODE_IFDIR | u32(0x1ED), u16(0), ($&ino) as *raw u64, ($&rec) as *raw XuFsInodeV5) && xufs_maybe_checkpoint(v)
+        (*v).rw_lock.write_unlock()
+        << ok
+    }
+}
+
+fn xufs_writer_write_deferred(path *raw u8, path_len int, offset int, data *raw u8, data_len int, truncate_to_end bool, create_flags u32) int {
+    if offset < 0 || data_len < 0 { << -1 }
+    v := vol_cur()
+    if (v as usize) == usize(0) { << -1 }
+    $n := -1
+    $ok := false
+    unsafe {
+        if (*v).mounted == u32(0) { << -1 }
+        (*v).rw_lock.write_lock()
+        $ino := u64(0)
+        $rec := fs_inode_zero()
+        eff_create := create_flags | XUFS_FLAG_FILE
+        if !fs_resolve_path(v, path, path_len, true, ($&ino) as *raw u64, ($&rec) as *raw XuFsInodeV5) {
+            $mode := XUFS_MODE_IFREG | u32(0x1A4)
+            if (eff_create & XUFS_FLAG_EXEC) != u32(0) { mode = XUFS_MODE_IFREG | u32(0x1ED) }
+            if !fs_create_inode_locked(v, path, path_len, eff_create, mode, u16(0), ($&ino) as *raw u64, ($&rec) as *raw XuFsInodeV5) {
+                (*v).rw_lock.write_unlock()
+                << -1
+            }
+        }
+        n = fs_write_ino_at_locked(v, ino, ($&rec) as *raw XuFsInodeV5, u64(offset), data, data_len, truncate_to_end)
+        if n < 0 {
+            (*v).rw_lock.write_unlock()
+            << -1
+        }
+        ok = xufs_maybe_checkpoint(v)
+        (*v).rw_lock.write_unlock()
+    }
+    if !ok { << -1 }
+    << n
 }
 
 pub fn xufs_writer_add_dir(w *raw XuFsTargetWriter, path *raw u8, plen int) bool {
@@ -3295,7 +3352,7 @@ pub fn xufs_writer_add_dir(w *raw XuFsTargetWriter, path *raw u8, plen int) bool
         if !(*w).active { << false }
         prev := vol_cur_slot()
         _ := vol_set_cur_slot((*w).target_slot)
-        ok := fs_mkdir(path, plen)
+        ok := xufs_writer_mkdir_deferred(path, plen)
         _ := vol_set_cur_slot(prev)
         << ok
     }
@@ -3307,7 +3364,7 @@ pub fn xufs_writer_add_file(w *raw XuFsTargetWriter, path *raw u8, plen int, dat
         prev := vol_cur_slot()
         _ := vol_set_cur_slot((*w).target_slot)
         $cf := flags & (XUFS_FLAG_FILE | XUFS_FLAG_EXEC | XUFS_FLAG_QUARANTINE)
-        n := fs_write_at_flags(path, plen, 0, data, int(data_len), true, cf | XUFS_FLAG_FILE, u16(0))
+        n := xufs_writer_write_deferred(path, plen, 0, data, int(data_len), true, cf | XUFS_FLAG_FILE)
         _ := vol_set_cur_slot(prev)
         << n == int(data_len)
     }
@@ -3319,23 +3376,25 @@ pub fn xufs_writer_add_file_from_xufs(w *raw XuFsTargetWriter, src_path *raw u8,
         src_sz := fs_file_size(src_path, slen)
         if src_sz < 0 { << false }
         buf := vol_kva((*w).stage_pa)
+        $max_chunk := (*w).stage_pages * 4096
+        if max_chunk <= 0 { max_chunk = 16384 }
         $off := 0
         $cf := (flags & (XUFS_FLAG_FILE | XUFS_FLAG_EXEC | XUFS_FLAG_QUARANTINE)) | XUFS_FLAG_FILE
         if src_sz == 0 {
             prev := vol_cur_slot()
             _ := vol_set_cur_slot((*w).target_slot)
-            ok := fs_write_at_flags(dst_path, dlen, 0, 0 as *raw u8, 0, true, cf, u16(0)) == 0
+            ok := xufs_writer_write_deferred(dst_path, dlen, 0, 0 as *raw u8, 0, true, cf) == 0
             _ := vol_set_cur_slot(prev)
             << ok
         }
         while off < src_sz {
             $chunk := src_sz - off
-            if chunk > 16384 { chunk = 16384 }
+            if chunk > max_chunk { chunk = max_chunk }
             got := fs_read_at(src_path, slen, off, buf, chunk)
             if got != chunk { << false }
             prev := vol_cur_slot()
             _ := vol_set_cur_slot((*w).target_slot)
-            nw := fs_write_at_flags(dst_path, dlen, off, buf, chunk, off == 0, cf, u16(0))
+            nw := xufs_writer_write_deferred(dst_path, dlen, off, buf, chunk, off == 0, cf)
             _ := vol_set_cur_slot(prev)
             if nw != chunk { << false }
             off += chunk
@@ -3353,8 +3412,9 @@ pub fn xufs_writer_finish(w *raw XuFsTargetWriter) bool {
         _ := fs_unmount_slot((*w).target_slot)
         _ := vol_set_cur_slot(prev)
         if (*w).stage_pa != u64(0) {
-            pmm.pmm_free_contiguous((*w).stage_pa, 4)
+            pmm.pmm_free_contiguous((*w).stage_pa, (*w).stage_pages)
             (*w).stage_pa = u64(0)
+            (*w).stage_pages = 0
         }
         (*w).active = false
         << ok
@@ -3368,8 +3428,9 @@ pub fn xufs_writer_abort(w *raw XuFsTargetWriter) {
         _ := fs_unmount_slot((*w).target_slot)
         _ := vol_set_cur_slot(prev)
         if (*w).stage_pa != u64(0) {
-            pmm.pmm_free_contiguous((*w).stage_pa, 4)
+            pmm.pmm_free_contiguous((*w).stage_pa, (*w).stage_pages)
             (*w).stage_pa = u64(0)
+            (*w).stage_pages = 0
         }
         (*w).active = false
     }

@@ -517,13 +517,18 @@ fn blk_submit_chunk_idx(idx int, sector u64, count int, buf *raw u8, is_write bo
         }
 
         used_idx_p := usize(used_pa + u64(2)) as *raw u16
+        start_ms := a64hal.trap_ticks()
         $spins := 0
         $cur_used := g_a64_blks[idx].last_used
-        while spins < 20000000 {
+        while spins < 500000000 {
             arch.rmb()
             cur_used = volatile_read(used_idx_p)
             if cur_used != g_a64_blks[idx].last_used {
                 <-
+            }
+            if (spins & 4095) == 4095 {
+                now_ms := a64hal.trap_ticks()
+                if now_ms > start_ms && (now_ms - start_ms) >= u64(15000) { <- }
             }
             arch.pause()
             spins += 1
@@ -597,13 +602,18 @@ fn blk_flush_idx(idx int) bool {
         }
 
         used_idx_p := usize(used_pa + u64(2)) as *raw u16
+        start_ms := a64hal.trap_ticks()
         $spins := 0
         $cur_used := g_a64_blks[idx].last_used
-        while spins < 20000000 {
+        while spins < 500000000 {
             arch.rmb()
             cur_used = volatile_read(used_idx_p)
             if cur_used != g_a64_blks[idx].last_used {
                 <-
+            }
+            if (spins & 4095) == 4095 {
+                now_ms := a64hal.trap_ticks()
+                if now_ms > start_ms && (now_ms - start_ms) >= u64(15000) { <- }
             }
             arch.pause()
             spins += 1

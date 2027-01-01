@@ -8,7 +8,7 @@ $freestanding
 // + Rodeh (2008) Top-Down Lazy Reference Counting ("REFCOUNT_TREE") for O(1) Snapshots & Clones.
 
 const BT_PAYLOAD_END = 4096
-const BT_DIRTY_WATERMARK = 44
+const BT_DIRTY_WATERMARK = 36
 
 pub fn bt_node_ptr(v *raw XuFsVolume, slot int) *raw u8 {
     unsafe { << vol_kva((*v).ncache_pa[slot]) }
@@ -334,13 +334,13 @@ pub fn bt_seek_ge(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, targe
                 << false
             }
             bt_node_pin(v, slot)
+            path_slot[depth] = slot
             np := bt_node_ptr(v, slot)
             hdr := np as *raw XuFsBtreeHdr
             n := int((*hdr).nitems)
             if (*hdr).level == u8(0) {
                 $exact := false
                 $idx := bt_leaf_bsearch(np, n, target, ($&exact) as *raw bool)
-                path_slot[depth] = slot
                 path_idx[depth] = idx
                 if idx < n {
                     sl := bt_leaf_slot_ptr(np, idx)
@@ -406,7 +406,6 @@ pub fn bt_seek_ge(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, targe
                 << false
             }
             ci := bt_int_choose_child(np, n, target)
-            path_slot[depth] = slot
             path_idx[depth] = ci
             ep := bt_int_entry_ptr(np, ci)
             cur_blk = (*ep).child_blk
@@ -435,6 +434,7 @@ pub fn bt_seek_le(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, targe
                 << false
             }
             bt_node_pin(v, slot)
+            path_slot[depth] = slot
             np := bt_node_ptr(v, slot)
             hdr := np as *raw XuFsBtreeHdr
             n := int((*hdr).nitems)
@@ -505,7 +505,6 @@ pub fn bt_seek_le(v *raw XuFsVolume, root *raw XuFsBlockPtr, tree_kind u8, targe
                 << false
             }
             ci := bt_int_choose_child(np, n, target)
-            path_slot[depth] = slot
             path_idx[depth] = ci
             ep := bt_int_entry_ptr(np, ci)
             cur_blk = (*ep).child_blk
@@ -893,7 +892,9 @@ fn bt_leaf_rebuild_split(v *raw XuFsVolume, left_slot int, tree_kind u8, owner_i
                 oi += 1
             }
             item_cost := XUFS_LEAF_SLOT_BYTES + item_len
-            if !on_right && li > 0 && (vi == tot - 1 || (left_used + item_cost > half_target && left_used > 0) || bt_leaf_free_bytes(lnp) < item_cost) {
+            max_leaf_bytes := BT_PAYLOAD_END - XUFS_BTREE_HDR_BYTES
+            rem_bytes := total_bytes - left_used
+            if !on_right && li > 0 && (vi == tot - 1 || (left_used + item_cost > half_target && rem_bytes <= max_leaf_bytes) || bt_leaf_free_bytes(lnp) < item_cost) {
                 on_right = true
             }
             if !on_right {

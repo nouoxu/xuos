@@ -414,8 +414,10 @@ pub fn xufs_txg_commit(v *raw XuFsVolume) bool {
 }
 
 pub fn xufs_maybe_checkpoint(v *raw XuFsVolume) bool {
-    if bt_needs_txg_flush(v) {
-        << xufs_txg_commit(v)
+    unsafe {
+        if bt_needs_txg_flush(v) || (*v).pending_free_cnt >= u32(192) {
+            << xufs_txg_commit(v)
+        }
     }
     << true
 }
