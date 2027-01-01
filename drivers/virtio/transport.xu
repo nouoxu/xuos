@@ -1,0 +1,566 @@
+@xuos/drivers/virtio
+$freestanding
+
+// Unified Cross-Architecture VirtIO Transport & Split Virtqueue Engine (`@xuos/drivers/virtio`).
+// Supports VirtIO-MMIO v1/v2 (`0x74726976`) and VirtIO 1.0+ Modern PCIe across x86_64, ARM64,
+// and RISC-V 64 via `@xuos/hal` (`HalPciHostConfig` + `HalDmaOps`).
+
+#core/arch
+#core/mem
+#core/pci
+#core/virtio
+#xuos/hal
+pmm #xuos/hal/pmm
+
+pub const VTRANS_NONE       = u8(0)
+pub const VTRANS_MMIO_V1    = u8(1)
+pub const VTRANS_MMIO_V2    = u8(2)
+pub const VTRANS_PCI_MODERN = u8(3)
+
+pub const VIRTIO_DEV_SND        = u32(25)
+pub const VIRTIO_PCI_MODERN_SND = u16(0x1059)
+
+@repr("C")
+pub struct VirtQueue {
+    pub q_idx u16
+    pub q_size u16
+    pub avail_idx u16
+    pub last_used_idx u16
+    pub ring_kva u64
+    pub desc_kva u64
+    pub avail_kva u64
+    pub used_kva u64
+    pub desc_pa u64
+    pub avail_pa u64
+    pub used_pa u64
+    pub notify_va u64
+    pub ring_pages int
+    pub active int
+}
+
+@repr("C")
+pub struct VirtioTransport {
+    pub kind u8
+    pub bus u8
+    pub dev u8
+    pub func u8
+    pub dev_id u32
+    pub mmio_base u64
+    pub common_cfg u64
+    pub notify_base u64
+    pub notify_mult u32
+    pub feat_lo u32
+    pub isr_cfg u64
+    pub device_cfg u64
+    pub bar_phys u64
+    pub bar_span u64
+}
+
+pub fn vq_empty() VirtQueue {
+    << VirtQueue{
+        q_idx: u16(0),
+        q_size: u16(0),
+        avail_idx: u16(0),
+        last_used_idx: u16(0),
+        ring_kva: u64(0),
+        desc_kva: u64(0),
+        avail_kva: u64(0),
+        used_kva: u64(0),
+        desc_pa: u64(0),
+        avail_pa: u64(0),
+        used_pa: u64(0),
+        notify_va: u64(0),
+        ring_pages: 0,
+        active: 0
+    }
+}
+
+pub fn vtrans_empty() VirtioTransport {
+    << VirtioTransport{
+        kind: VTRANS_NONE,
+        bus: u8(0),
+        dev: u8(0),
+        func: u8(0),
+        dev_id: u32(0),
+        mmio_base: u64(0),
+        common_cfg: u64(0),
+        notify_base: u64(0),
+        notify_mult: u32(0),
+        feat_lo: u32(0),
+        isr_cfg: u64(0),
+        device_cfg: u64(0),
+        bar_phys: u64(0),
+        bar_span: u64(0)
+    }
+}
+
+fn vt_mmio_r32(base u64, off int) u32 {
+    unsafe { << volatile_read(usize(base + u64(off)) as *raw u32) }
+}
+
+fn vt_mmio_w32(base u64, off int, val u32) {
+    unsafe { volatile_write(usize(base + u64(off)) as *raw u32, val) }
+}
+
+pub fn vtrans_probe_mmio(mmio_base u64, expect_dev_id u32, feat_lo_mask u32, out *raw VirtioTransport) bool {
+    if mmio_base == u64(0) || (out as usize) == usize(0) {
+        << false
+    }
+    if vt_mmio_r32(mmio_base, virtio.VIRTIO_MMIO_MAGIC_VALUE) != u32(virtio.VIRTIO_MAGIC) {
+        << false
+    }
+    ver := vt_mmio_r32(mmio_base, virtio.VIRTIO_MMIO_VERSION)
+    if ver != u32(1) && ver != u32(2) {
+        << false
+    }
+    did := vt_mmio_r32(mmio_base, virtio.VIRTIO_MMIO_DEVICE_ID)
+    if did == u32(0) || (expect_dev_id != u32(0) && did != expect_dev_id) {
+        << false
+    }
+
+    vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_STATUS, u32(virtio.VIRTIO_STATUS_RESET))
+    arch.fence()
+    vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_STATUS, u32(virtio.VIRTIO_STATUS_ACKNOWLEDGE))
+    vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_STATUS, u32(virtio.VIRTIO_STATUS_ACKNOWLEDGE | virtio.VIRTIO_STATUS_DRIVER))
+
+    vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_DEVICE_FEATURES_SEL, u32(0))
+    dev_lo := vt_mmio_r32(mmio_base, virtio.VIRTIO_MMIO_DEVICE_FEATURES)
+    neg_lo := dev_lo & feat_lo_mask
+    vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_DRIVER_FEATURES_SEL, u32(0))
+    vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_DRIVER_FEATURES, neg_lo)
+
+    $kind := VTRANS_MMIO_V1
+    if ver == u32(2) {
+        kind = VTRANS_MMIO_V2
+        vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_DEVICE_FEATURES_SEL, u32(1))
+        dev_hi := vt_mmio_r32(mmio_base, virtio.VIRTIO_MMIO_DEVICE_FEATURES)
+        vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_DRIVER_FEATURES_SEL, u32(1))
+        vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_DRIVER_FEATURES, (dev_hi & u32(2)) | u32(1))
+        st_fok := u32(virtio.VIRTIO_STATUS_ACKNOWLEDGE | virtio.VIRTIO_STATUS_DRIVER | virtio.VIRTIO_STATUS_FEATURES_OK)
+        vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_STATUS, st_fok)
+        if (vt_mmio_r32(mmio_base, virtio.VIRTIO_MMIO_STATUS) & u32(virtio.VIRTIO_STATUS_FEATURES_OK)) == u32(0) {
+            vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_STATUS, u32(virtio.VIRTIO_STATUS_FAILED))
+            << false
+        }
+    } else {
+        vt_mmio_w32(mmio_base, virtio.VIRTIO_MMIO_GUEST_PAGE_SIZE, u32(4096))
+    }
+
+    unsafe {
+        *out = VirtioTransport{
+            kind: kind,
+            bus: u8(0),
+            dev: u8(0),
+            func: u8(0),
+            dev_id: did,
+            mmio_base: mmio_base,
+            common_cfg: u64(0),
+            notify_base: mmio_base + u64(virtio.VIRTIO_MMIO_QUEUE_NOTIFY),
+            notify_mult: u32(0),
+            feat_lo: neg_lo,
+            isr_cfg: mmio_base + u64(virtio.VIRTIO_MMIO_INTERRUPT_STATUS),
+            device_cfg: mmio_base + u64(virtio.VIRTIO_MMIO_CONFIG),
+            bar_phys: hal.hal_dma_kva_to_pa(mmio_base),
+            bar_span: u64(0x200)
+        }
+    }
+    << true
+}
+
+pub fn vtrans_probe_pci_bdf(
+    bus u8,
+    dev u8,
+    func u8,
+    feat_lo_mask u32,
+    require_devcfg bool,
+    out *raw VirtioTransport
+) bool {
+    if !hal.hal_pci_is_available() || (out as usize) == usize(0) {
+        << false
+    }
+    vid := hal.hal_pci_cfg_r16(bus, dev, func, u16(0x00))
+    did := hal.hal_pci_cfg_r16(bus, dev, func, u16(0x02))
+    if vid != u16(virtio.VIRTIO_PCI_VENDOR) {
+        << false
+    }
+    status := hal.hal_pci_cfg_r16(bus, dev, func, u16(0x06))
+    if (status & u16(0x0010)) == u16(0) {
+        << false
+    }
+
+    $cap_off := u16(hal.hal_pci_cfg_r8(bus, dev, func, u16(0x34)) & u8(0xFC))
+    $common_va := u64(0)
+    $notify_va := u64(0)
+    $notify_mult := u32(0)
+    $isr_va := u64(0)
+    $devcfg_va := u64(0)
+    $first_bar_pa := u64(0)
+    $first_bar_span := u64(0)
+    $steps := 0
+
+    while cap_off >= u16(0x40) && cap_off <= u16(0xFC) && steps < 48 {
+        d0 := hal.hal_pci_cfg_r32(bus, dev, func, cap_off)
+        cid := d0 & u32(0xFF)
+        nxt := u16((d0 >> u32(8)) & u32(0xFC))
+        if cid == u32(pci.PCI_CAP_VENDOR) {
+            cfg_type := (d0 >> u32(24)) & u32(0xFF)
+            if cfg_type >= u32(1) && cfg_type <= u32(4) {
+                d1 := hal.hal_pci_cfg_r32(bus, dev, func, cap_off + u16(4))
+                bar_idx := u8(d1 & u32(0xFF))
+                off := u64(hal.hal_pci_cfg_r32(bus, dev, func, cap_off + u16(8)))
+                $len := u64(hal.hal_pci_cfg_r32(bus, dev, func, cap_off + u16(12)))
+                if len == u64(0) || len > u64(0x100000) {
+                    len = u64(4096)
+                }
+                if bar_idx < u8(6) {
+                    $bpa := u64(0)
+                    $bspan := u64(0)
+                    need := off + len
+                    $bva := u64(0)
+                    unsafe {
+                        bva = hal.hal_pci_ensure_bar_mapped(
+                            bus, dev, func, bar_idx, need, u64(0x04000000), false,
+                            ($&bpa) as *raw u64, ($&bspan) as *raw u64
+                        )
+                    }
+                    if bva != u64(0) {
+                        if first_bar_pa == u64(0) {
+                            first_bar_pa = bpa
+                            first_bar_span = bspan
+                        }
+                        reg_va := bva + off
+                        if cfg_type == u32(virtio.VIRTIO_PCI_CAP_COMMON_CFG) && common_va == u64(0) {
+                            common_va = reg_va
+                        } else if cfg_type == u32(virtio.VIRTIO_PCI_CAP_NOTIFY_CFG) && notify_va == u64(0) {
+                            notify_va = reg_va
+                            notify_mult = hal.hal_pci_cfg_r32(bus, dev, func, cap_off + u16(16))
+                        } else if cfg_type == u32(virtio.VIRTIO_PCI_CAP_ISR_CFG) && isr_va == u64(0) {
+                            isr_va = reg_va
+                        } else if cfg_type == u32(virtio.VIRTIO_PCI_CAP_DEVICE_CFG) && devcfg_va == u64(0) {
+                            devcfg_va = reg_va
+                        }
+                    }
+                }
+            }
+        }
+        if nxt == u16(0) || nxt == cap_off {
+            <-
+        }
+        cap_off = nxt
+        steps += 1
+    }
+
+    if common_va == u64(0) || notify_va == u64(0) {
+        << false
+    }
+    if require_devcfg && devcfg_va == u64(0) {
+        << false
+    }
+
+    hal.hal_pci_enable_bus_master(bus, dev, func)
+
+    $neg_lo := u32(0)
+    unsafe {
+        st_p := usize(common_va + u64(virtio.VIRTIO_COMMON_STATUS)) as *raw u8
+        volatile_write(st_p, u8(virtio.VIRTIO_STATUS_RESET))
+        arch.mb()
+        volatile_write(st_p, u8(virtio.VIRTIO_STATUS_ACKNOWLEDGE))
+        volatile_write(st_p, u8(virtio.VIRTIO_STATUS_ACKNOWLEDGE | virtio.VIRTIO_STATUS_DRIVER))
+
+        volatile_write(usize(common_va + u64(virtio.VIRTIO_COMMON_DEV_FEAT_SEL)) as *raw u32, u32(0))
+        dev_lo := volatile_read(usize(common_va + u64(virtio.VIRTIO_COMMON_DEV_FEAT)) as *raw u32)
+        neg_lo = dev_lo & feat_lo_mask
+        volatile_write(usize(common_va + u64(virtio.VIRTIO_COMMON_DRV_FEAT_SEL)) as *raw u32, u32(0))
+        volatile_write(usize(common_va + u64(virtio.VIRTIO_COMMON_DRV_FEAT)) as *raw u32, neg_lo)
+
+        volatile_write(usize(common_va + u64(virtio.VIRTIO_COMMON_DEV_FEAT_SEL)) as *raw u32, u32(1))
+        dev_hi := volatile_read(usize(common_va + u64(virtio.VIRTIO_COMMON_DEV_FEAT)) as *raw u32)
+        volatile_write(usize(common_va + u64(virtio.VIRTIO_COMMON_DRV_FEAT_SEL)) as *raw u32, u32(1))
+        volatile_write(usize(common_va + u64(virtio.VIRTIO_COMMON_DRV_FEAT)) as *raw u32, (dev_hi & u32(2)) | u32(1))
+
+        st_fok := u8(virtio.VIRTIO_STATUS_ACKNOWLEDGE | virtio.VIRTIO_STATUS_DRIVER | virtio.VIRTIO_STATUS_FEATURES_OK)
+        volatile_write(st_p, st_fok)
+        arch.mb()
+        if (volatile_read(st_p) & u8(virtio.VIRTIO_STATUS_FEATURES_OK)) == u8(0) {
+            volatile_write(st_p, u8(virtio.VIRTIO_STATUS_FAILED))
+            << false
+        }
+
+        *out = VirtioTransport{
+            kind: VTRANS_PCI_MODERN,
+            bus: bus,
+            dev: dev,
+            func: func,
+            dev_id: u32(did),
+            mmio_base: u64(0),
+            common_cfg: common_va,
+            notify_base: notify_va,
+            notify_mult: notify_mult,
+            feat_lo: neg_lo,
+            isr_cfg: isr_va,
+            device_cfg: devcfg_va,
+            bar_phys: first_bar_pa,
+            bar_span: first_bar_span
+        }
+    }
+    << true
+}
+
+pub fn vtrans_find_pci(
+    legacy_did u16,
+    modern_did u16,
+    feat_lo_mask u32,
+    require_devcfg bool,
+    out *raw VirtioTransport
+) bool {
+    if !hal.hal_pci_is_available() || (out as usize) == usize(0) {
+        << false
+    }
+    $devs := [64]pci.PciDevice{}
+    $cnt := 0
+    unsafe { cnt = hal.hal_pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 64) }
+    $lim := cnt
+    if lim > 64 { lim = 64 }
+    $i := 0
+    while i < lim {
+        d := devs[i]
+        if d.vendor_id == u16(virtio.VIRTIO_PCI_VENDOR) &&
+           ((modern_did != u16(0) && d.device_id == modern_did) ||
+            (legacy_did != u16(0) && d.device_id == legacy_did)) {
+            if vtrans_probe_pci_bdf(d.bus, d.dev, d.func, feat_lo_mask, require_devcfg, out) {
+                << true
+            }
+        }
+        i += 1
+    }
+    << false
+}
+
+pub fn vtrans_setup_queue(tr *raw VirtioTransport, q_idx u16, req_q u16, out_vq *raw VirtQueue) bool {
+    if (tr as usize) == usize(0) || (out_vq as usize) == usize(0) || req_q < u16(2) {
+        << false
+    }
+    unsafe {
+        kind := (*tr).kind
+        if kind == VTRANS_NONE {
+            << false
+        }
+        $qmax := u16(0)
+        if kind == VTRANS_PCI_MODERN {
+            cc := (*tr).common_cfg
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_SELECT)) as *raw u16, q_idx)
+            qmax = volatile_read(usize(cc + u64(virtio.VIRTIO_COMMON_Q_SIZE)) as *raw u16)
+        } else {
+            mb := (*tr).mmio_base
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_SEL, u32(q_idx))
+            qmax = u16(vt_mmio_r32(mb, virtio.VIRTIO_MMIO_QUEUE_NUM_MAX) & u32(0xFFFF))
+        }
+        if qmax < u16(2) {
+            << false
+        }
+        $qsz := req_q
+        if qsz > u16(64) { qsz = u16(64) }
+        if qsz > qmax { qsz = qmax }
+
+        raw_alloc := pmm.pmm_alloc_contiguous(2)
+        if raw_alloc == u64(0) {
+            << false
+        }
+        ring_pa := hal.hal_dma_kva_to_pa(raw_alloc)
+        ring_kva := hal.hal_dma_pa_to_kva(ring_pa)
+        mem.memset(usize(ring_kva) as *raw u8, u8(0), 8192)
+
+        desc_kva := ring_kva
+        avail_kva := ring_kva + u64(qsz) * u64(16)
+        used_kva := ring_kva + u64(4096)
+        desc_pa := ring_pa
+        avail_pa := ring_pa + u64(qsz) * u64(16)
+        used_pa := ring_pa + u64(4096)
+        hal.hal_dma_sync_for_device(ring_kva, usize(8192), hal.HAL_DMA_BIDIR)
+
+        $notify_va := (*tr).notify_base
+        if kind == VTRANS_PCI_MODERN {
+            cc := (*tr).common_cfg
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_SIZE)) as *raw u16, qsz)
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_MSIX)) as *raw u16, u16(0xFFFF))
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_DESC_LO)) as *raw u32, u32(desc_pa & u64(0xFFFFFFFF)))
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_DESC_HI)) as *raw u32, u32(desc_pa >> u64(32)))
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_AVAIL_LO)) as *raw u32, u32(avail_pa & u64(0xFFFFFFFF)))
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_AVAIL_HI)) as *raw u32, u32(avail_pa >> u64(32)))
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_USED_LO)) as *raw u32, u32(used_pa & u64(0xFFFFFFFF)))
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_USED_HI)) as *raw u32, u32(used_pa >> u64(32)))
+            noff := volatile_read(usize(cc + u64(virtio.VIRTIO_COMMON_Q_NOTIFY_OFF)) as *raw u16)
+            notify_va = (*tr).notify_base + u64(noff) * u64((*tr).notify_mult)
+            volatile_write(usize(cc + u64(virtio.VIRTIO_COMMON_Q_ENABLE)) as *raw u16, u16(1))
+        } else if kind == VTRANS_MMIO_V2 {
+            mb := (*tr).mmio_base
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_NUM, u32(qsz))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_DESC_LOW, u32(desc_pa & u64(0xFFFFFFFF)))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_DESC_HIGH, u32(desc_pa >> u64(32)))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_DRIVER_LOW, u32(avail_pa & u64(0xFFFFFFFF)))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_DRIVER_HIGH, u32(avail_pa >> u64(32)))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_DEVICE_LOW, u32(used_pa & u64(0xFFFFFFFF)))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_DEVICE_HIGH, u32(used_pa >> u64(32)))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_READY, u32(1))
+        } else {
+            mb := (*tr).mmio_base
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_NUM, u32(qsz))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_ALIGN, u32(4096))
+            vt_mmio_w32(mb, virtio.VIRTIO_MMIO_QUEUE_PFN, u32(desc_pa >> u64(12)))
+        }
+
+        *out_vq = VirtQueue{
+            q_idx: q_idx,
+            q_size: qsz,
+            avail_idx: u16(0),
+            last_used_idx: u16(0),
+            ring_kva: raw_alloc,
+            desc_kva: desc_kva,
+            avail_kva: avail_kva,
+            used_kva: used_kva,
+            desc_pa: desc_pa,
+            avail_pa: avail_pa,
+            used_pa: used_pa,
+            notify_va: notify_va,
+            ring_pages: 2,
+            active: 1
+        }
+    }
+    << true
+}
+
+pub fn vtrans_driver_ok(tr *raw VirtioTransport) {
+    if (tr as usize) == usize(0) { << }
+    unsafe {
+        kind := (*tr).kind
+        if kind == VTRANS_PCI_MODERN && (*tr).common_cfg != u64(0) {
+            st_p := usize((*tr).common_cfg + u64(virtio.VIRTIO_COMMON_STATUS)) as *raw u8
+            cur := volatile_read(st_p)
+            volatile_write(st_p, cur | u8(virtio.VIRTIO_STATUS_DRIVER_OK))
+        } else if (kind == VTRANS_MMIO_V1 || kind == VTRANS_MMIO_V2) && (*tr).mmio_base != u64(0) {
+            $st := u32(virtio.VIRTIO_STATUS_ACKNOWLEDGE | virtio.VIRTIO_STATUS_DRIVER | virtio.VIRTIO_STATUS_DRIVER_OK)
+            if kind == VTRANS_MMIO_V2 {
+                st = st | u32(virtio.VIRTIO_STATUS_FEATURES_OK)
+            }
+            vt_mmio_w32((*tr).mmio_base, virtio.VIRTIO_MMIO_STATUS, st)
+        }
+        arch.mb()
+    }
+}
+
+pub fn vtrans_reset(tr *raw VirtioTransport) {
+    if (tr as usize) == usize(0) { << }
+    unsafe {
+        kind := (*tr).kind
+        if kind == VTRANS_PCI_MODERN && (*tr).common_cfg != u64(0) {
+            volatile_write(usize((*tr).common_cfg + u64(virtio.VIRTIO_COMMON_STATUS)) as *raw u8, u8(0))
+        } else if (kind == VTRANS_MMIO_V1 || kind == VTRANS_MMIO_V2) && (*tr).mmio_base != u64(0) {
+            vt_mmio_w32((*tr).mmio_base, virtio.VIRTIO_MMIO_STATUS, u32(0))
+        }
+        arch.mb()
+    }
+}
+
+pub fn vq_free(vq *raw VirtQueue) {
+    if (vq as usize) == usize(0) { << }
+    unsafe {
+        if (*vq).ring_kva != u64(0) && (*vq).ring_pages > 0 {
+            pmm.pmm_free_contiguous((*vq).ring_kva, (*vq).ring_pages)
+        }
+        *vq = vq_empty()
+    }
+}
+
+pub fn vtrans_ack_irq(tr *raw VirtioTransport) u32 {
+    if (tr as usize) == usize(0) { << u32(0) }
+    unsafe {
+        if (*tr).kind == VTRANS_PCI_MODERN {
+            if (*tr).isr_cfg != u64(0) {
+                << u32(volatile_read(usize((*tr).isr_cfg) as *raw u8))
+            }
+        } else if ((*tr).kind == VTRANS_MMIO_V1 || (*tr).kind == VTRANS_MMIO_V2) && (*tr).mmio_base != u64(0) {
+            st := vt_mmio_r32((*tr).mmio_base, virtio.VIRTIO_MMIO_INTERRUPT_STATUS)
+            if st != u32(0) {
+                vt_mmio_w32((*tr).mmio_base, virtio.VIRTIO_MMIO_INTERRUPT_ACK, st)
+            }
+            << st
+        }
+    }
+    << u32(0)
+}
+
+pub fn vtrans_cfg_r32(tr *raw VirtioTransport, off u32) u32 {
+    if (tr as usize) == usize(0) { << u32(0) }
+    unsafe {
+        if (*tr).device_cfg == u64(0) { << u32(0) }
+        << volatile_read(usize((*tr).device_cfg + u64(off)) as *raw u32)
+    }
+}
+
+pub fn vq_write_desc(vq *raw VirtQueue, idx u16, pa u64, len u32, flags u16, next u16) {
+    if (vq as usize) == usize(0) { << }
+    unsafe {
+        if (*vq).active == 0 || idx >= (*vq).q_size { << }
+        dp := usize((*vq).desc_kva + u64(idx) * u64(16)) as *raw virtio.VirtqDesc
+        *dp = virtio.VirtqDesc{
+            addr: pa,
+            len: len,
+            flags: flags,
+            next: next
+        }
+    }
+}
+
+pub fn vq_kick(tr *raw VirtioTransport, vq *raw VirtQueue, head_desc u16) {
+    if (tr as usize) == usize(0) || (vq as usize) == usize(0) { << }
+    unsafe {
+        qsz := (*vq).q_size
+        if (*vq).active == 0 || qsz == u16(0) { << }
+        slot := u64((*vq).avail_idx % qsz)
+        volatile_write(usize((*vq).avail_kva + u64(4) + slot * u64(2)) as *raw u16, head_desc)
+        arch.wmb()
+        next_av := u16((u32((*vq).avail_idx) + u32(1)) & u32(0xFFFF))
+        (*vq).avail_idx = next_av
+        volatile_write(usize((*vq).avail_kva + u64(2)) as *raw u16, next_av)
+        hal.hal_dma_sync_for_device((*vq).desc_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+        arch.mb()
+        if (*tr).kind == VTRANS_PCI_MODERN {
+            volatile_write(usize((*vq).notify_va) as *raw u16, (*vq).q_idx)
+        } else {
+            volatile_write(usize((*vq).notify_va) as *raw u32, u32((*vq).q_idx))
+        }
+    }
+}
+
+pub fn vq_poll_used(
+    tr *raw VirtioTransport,
+    vq *raw VirtQueue,
+    max_spins int,
+    out_id *raw u32,
+    out_len *raw u32
+) bool {
+    if (tr as usize) == usize(0) || (vq as usize) == usize(0) { << false }
+    unsafe {
+        qsz := (*vq).q_size
+        if (*vq).active == 0 || qsz == u16(0) { << false }
+        used_idx_p := usize((*vq).used_kva + u64(2)) as *raw u16
+        $spins := 0
+        while spins < max_spins {
+            hal.hal_dma_sync_for_cpu((*vq).used_kva, usize(4096), hal.HAL_DMA_FROM_DEVICE)
+            cur := volatile_read(used_idx_p)
+            if cur != (*vq).last_used_idx {
+                if qsz == u16(0) { << false }
+                uslot := u64((*vq).last_used_idx % qsz)
+                elem := *(usize((*vq).used_kva + u64(4) + uslot * u64(8)) as *raw virtio.VirtqUsedElem)
+                (*vq).last_used_idx = u16((u32((*vq).last_used_idx) + u32(1)) & u32(0xFFFF))
+                _ := vtrans_ack_irq(tr)
+                if (out_id as usize) != usize(0) { *out_id = elem.id }
+                if (out_len as usize) != usize(0) { *out_len = elem.len }
+                << true
+            }
+            arch.pause()
+            spins += 1
+        }
+    }
+    << false
+}

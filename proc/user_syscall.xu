@@ -1008,23 +1008,41 @@ pub fn drv_sys_info(drv_h u64, out_uptr u64) u64 {
 }
 
 fn drv_sys_proxy_reg_impl(hid u16, dev_class u64, chan_h u64, name_uptr u64, name_len u64) u64 {
+    raw_cls := u8(dev_class & u64(0xFF))
+    want_live := (raw_cls & drivers.DRV_PROXY_LIVE_FLAG) != u8(0)
     $ep_id := u32(0)
+    $live_ep := u32(0)
     $nbuf := [24]u8{}
     unsafe {
         crc := xkernel.syscall_resolve_channel(int(chan_h), xkernel.RIGHT_READ | xkernel.RIGHT_WRITE, ($&ep_id) as *raw u32)
         if crc != xkernel.KERR_OK {
             << kerr_u64(crc)
         }
+        if want_live {
+            if !xkernel.chan_retain_ep(ep_id) {
+                << kerr_u64(xkernel.KERR_BAD_HANDLE)
+            }
+            live_ep = ep_id
+        }
         cl := cpu_local()
         pml4 := (*cl).active_user_pml4
         if pml4 == u64(0) {
+            if live_ep != u32(0) {
+                xkernel.chan_release_ep(live_ep)
+            }
             << kerr_u64(xkernel.KERR_NO_MEM)
         }
         if !drv_copy_from_user_pml4(pml4, ($&nbuf[0]) as *raw u8, name_uptr, usize(name_len)) {
+            if live_ep != u32(0) {
+                xkernel.chan_release_ep(live_ep)
+            }
             << kerr_u64(xkernel.KERR_BAD_ADDRESS)
         }
-        pidx := drivers.global_drvhost_proxy_register_raw(hid, u8(dev_class), u32(chan_h), ($&nbuf[0]) as *raw u8, int(name_len))
+        pidx := drivers.global_drvhost_proxy_register_ep_raw(hid, raw_cls, u32(chan_h), live_ep, ($&nbuf[0]) as *raw u8, int(name_len))
         if pidx < 0 {
+            if live_ep != u32(0) {
+                xkernel.chan_release_ep(live_ep)
+            }
             << kerr_u64(xkernel.KERR_ACCESS_DENIED)
         }
         << u64(pidx)
@@ -1032,7 +1050,12 @@ fn drv_sys_proxy_reg_impl(hid u16, dev_class u64, chan_h u64, name_uptr u64, nam
 }
 
 pub fn drv_sys_proxy_reg(drv_h u64, dev_class u64, chan_h u64, name_uptr u64, name_len u64) u64 {
-    if dev_class > u64(16) || name_len == u64(0) || name_len > u64(24) || name_uptr == u64(0) {
+    if (dev_class & 0xFFFFFFFFFFFFFF00u64) != u64(0) {
+        << kerr_u64(xkernel.KERR_INVALID_ARG)
+    }
+    raw_cls := u8(dev_class & u64(0xFF))
+    cls := raw_cls & drivers.DRV_PROXY_CLASS_MASK
+    if cls == u8(0) || cls > u8(16) || name_len == u64(0) || name_len > u64(24) || name_uptr == u64(0) {
         << kerr_u64(xkernel.KERR_INVALID_ARG)
     }
     $hid := u16(0)

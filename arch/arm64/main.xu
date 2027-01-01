@@ -13,6 +13,7 @@ $freestanding
 
 #core/arch
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/xkernel
 #xuos/hal
 #xuos/hal/pmm
@@ -64,10 +65,12 @@ fn a64_reboot() {
     _ := a64hal.arm64_psci_call(u64(arch.PSCI_SYSTEM_RESET), u64(0), u64(0), u64(0))
 }
 
+fn a64_map_mmio_kva(bar_phys u64, bar_span u64) u64 {
+    << a64hal.arm64_map_mmio_region(bar_phys, bar_span, false)
+}
+
 fn a64_map_mmio_span(bar_phys u64, bar_span u64) bool {
-    _ := bar_phys
-    _ := bar_span
-    << true
+    << a64hal.arm64_map_mmio_region(bar_phys, bar_span, false) != u64(0)
 }
 
 fn a64_unix_seconds() u64 {
@@ -91,6 +94,7 @@ fn arch_arm64_init_platform() {
         op_serial_put_buf: a64hal.serial_put_buf,
         op_map_mmio_span: a64_map_mmio_span
     })
+    hal.arch_register_mmio_kva_mapper(a64_map_mmio_kva)
     hal.arch_register_unix_seconds_fn(a64_unix_seconds)
 }
 
@@ -143,11 +147,20 @@ fn main() int {
     a64hal.pmm_init()
     a64hal.pmm_init_highmem()
     hal.arch_register_hhdm_ops(a64hal.arm64_pa_to_kva, a64hal.arm64_kva_to_pa)
+    a64hal.arm64_init_pci_dma_hal()
     if !mm_ok {
         << fail_and_shutdown(30)
     }
     if !a64proc.arm64_ensure_xucore_pool() {
         << fail_and_shutdown(69)
+    }
+    a64_sim_bytes := drvsim.drivers_sim_arena_bytes()
+    if a64_sim_bytes > usize(0) {
+        a64_sim_pages := int((a64_sim_bytes + usize(4095)) / usize(4096))
+        a64_sim_pa := pmm.pmm_alloc_contiguous(a64_sim_pages)
+        if a64_sim_pa == u64(0) || !drvsim.drivers_bind_sim_arena(usize(a64_sim_pa) as *raw u8, usize(a64_sim_pages) * usize(4096)) {
+            << fail_and_shutdown(69)
+        }
     }
 
     rc := a64sh.arm64_run_boot_diag()

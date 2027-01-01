@@ -5,6 +5,7 @@ $freestanding
 // XuOS RISC-V 64 Bare-Metal Entrypoint (QEMU `virt` Sv39 S-mode/U-mode + OpenSBI SMP).
 
 #core/arch
+drvsim #xuos/drivers/sim
 #xuos/fs
 #xuos/hal/pmm
 #xuos/kconfig
@@ -38,6 +39,17 @@ fn main() int {
         rv64hal.serial_puts("[RV64] ERROR: Sv39 MMU init failed\n")
         rv64hal.rv64_power_off()
         << 2
+    }
+    rv64hal.rv64_init_early_hal()
+    rv64_sim_bytes := drvsim.drivers_sim_arena_bytes()
+    if rv64_sim_bytes > usize(0) {
+        rv64_sim_pages := int((rv64_sim_bytes + usize(4095)) / usize(4096))
+        rv64_sim_pa := pmm.pmm_alloc_contiguous(rv64_sim_pages)
+        if rv64_sim_pa == u64(0) || !drvsim.drivers_bind_sim_arena(usize(rv64_sim_pa) as *raw u8, usize(rv64_sim_pages) * usize(4096)) {
+            rv64hal.serial_puts("[RV64] ERROR: drivers sim PMM arena init failed\n")
+            rv64hal.rv64_power_off()
+            << 1
+        }
     }
     rv64hal.rv64_trap_init_hart(0)
     rv64hal.rv64_plic_init_bsp()

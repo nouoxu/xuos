@@ -1,0 +1,33 @@
+@xuos/drivers
+$freestanding
+$!riscv32
+$!arm32
+$!xtensa
+$!wasm32
+
+// Scaled XuDF Capacities for 64-bit Targets (x86_64, AArch64, RISC-V 64).
+
+pub const MAX_REGISTERED_DRIVERS = 64
+pub const DRV_EVENT_RING_CAP = 32
+
+pub const MAX_DEV_NODES = 128
+pub const MAX_DRV_MODULES = 48
+pub const MAX_HW_IRQS = 64
+
+pub const MAX_BUS_MATCH_RULES = 48
+pub const MAX_BUS_APERTURES = 128
+
+pub const MAX_DRV_HOSTS = 16
+pub const MAX_USER_CLASS_PROXIES = 16
+pub const DEFAULT_HOST_DMA_LIMIT = 33554432u64 // 32 MiB per isolated DriverHost
+
+pub const MAX_DRVHOST_IOMMU_DOMAINS = 16
+pub const MAX_DRVHOST_IOMMU_MAPPINGS = 64
+
+pub const MAX_CLASS_BLK = 16
+pub const MAX_CLASS_NET = 8
+pub const MAX_CLASS_DISP = 8
+pub const MAX_CLASS_INPUT = 16
+pub const MAX_CLASS_AUDIO = 8
+pub const MAX_CLASS_RNG = 8
+pub const MAX_CLASS_CHAR = 8

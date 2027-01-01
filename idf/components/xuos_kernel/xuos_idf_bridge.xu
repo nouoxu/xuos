@@ -2,6 +2,7 @@
 $freestanding
 
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/embedded
 #xuos/surfaces
 #xuos/xkernel
@@ -1137,7 +1138,7 @@ fn xuos_k_dispatch(args_ptr int) int {
         if op == KOP_XUNP_V30_SELFTEST {
             $ok_v30 := xkernel.XEX_CO_FLAG_EXEC_SM == u32(1024) &&
                        sizeof(xkernel.XexStartInfo) == 304 &&
-                       drivers.self_test() &&
+                       drvsim.self_test() &&
                        surfaces.self_test() &&
                        xkernel.xapp_surface_self_test()
             if ok_v30 {
@@ -1150,7 +1151,7 @@ fn xuos_k_dispatch(args_ptr int) int {
         if op == KOP_XUNP_V31_SELFTEST {
             $ok_v31 := xkernel.XEX_CO_FLAG_SHELL_ZUC == u32(2048) &&
                        sizeof(xkernel.XexStartInfo) == 304 &&
-                       drivers.self_test() &&
+                       drvsim.self_test() &&
                        surfaces.self_test() &&
                        xkernel.xapp_surface_self_test()
             if ok_v31 {

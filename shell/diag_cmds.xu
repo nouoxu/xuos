@@ -9,6 +9,7 @@ $!cfg(release)
 #core/task
 #core/virtio
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/surfaces
 #xuos/surfaces/desktop_ui
 #xuos/surfaces/embedded_ui
@@ -830,7 +831,7 @@ fn cmd_selftest(coop_ok bool) {
     }
 
     // 97. Xu + XuOS v0.32.0 Co-Design (0-Syscall /proc+/dev+POSIX/40 / Zero-Heap SM2 / Driver IRQ Domains+4-Surface A11Y Bus)
-    drv_surf_ok := drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test()
+    drv_surf_ok := drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test()
     if drv_surf_ok && xuv32_self_test() {
         x64.serial_puts("[PASS] 97/100 Xu v0.32.0 Co-Design (0-Syscall /proc+POSIX/40 / Zero-Heap SM2 / Driver IRQ+4-Surface Input Bus)\n")
         passed += 1
@@ -1624,132 +1625,132 @@ fn cmd_xuv31test_h(coop_ok bool) {
 
 fn cmd_xuv32test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV32", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv32_self_test())
+    diag_report("XUV32", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv32_self_test())
 }
 
 fn cmd_xuv33test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV33", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv33_self_test())
+    diag_report("XUV33", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv33_self_test())
 }
 
 fn cmd_xuv34test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV34", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv34_self_test())
+    diag_report("XUV34", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv34_self_test())
 }
 
 fn cmd_xuv35test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV35", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv35_self_test())
+    diag_report("XUV35", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv35_self_test())
 }
 
 fn cmd_xuv36test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV36", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv36_self_test())
+    diag_report("XUV36", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv36_self_test())
 }
 
 fn cmd_xuv37test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV37", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv37_self_test())
+    diag_report("XUV37", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv37_self_test())
 }
 
 fn cmd_xuv38test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV38", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv38_self_test())
+    diag_report("XUV38", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv38_self_test())
 }
 
 fn cmd_xuv39test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV39", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv39_self_test())
+    diag_report("XUV39", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv39_self_test())
 }
 
 fn cmd_xuv40test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV40", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv40_self_test())
+    diag_report("XUV40", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv40_self_test())
 }
 
 fn cmd_xuv41test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV41", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv41_self_test())
+    diag_report("XUV41", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv41_self_test())
 }
 
 fn cmd_xuv42test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV42", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv42_self_test())
+    diag_report("XUV42", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv42_self_test())
 }
 
 fn cmd_xuv43test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV43", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv43_self_test())
+    diag_report("XUV43", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv43_self_test())
 }
 
 fn cmd_xuv44test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV44", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv44_self_test())
+    diag_report("XUV44", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv44_self_test())
 }
 
 fn cmd_xuv45test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV45", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv45_self_test())
+    diag_report("XUV45", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv45_self_test())
 }
 
 fn cmd_xuv46test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV46", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv46_self_test())
+    diag_report("XUV46", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv46_self_test())
 }
 
 fn cmd_xuv47test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV47", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv47_self_test())
+    diag_report("XUV47", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv47_self_test())
 }
 
 fn cmd_xuv48test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV48", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv48_self_test())
+    diag_report("XUV48", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv48_self_test())
 }
 
 fn cmd_xuv49test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV49", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv49_self_test())
+    diag_report("XUV49", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv49_self_test())
 }
 
 fn cmd_xuv50test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV50", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv50_self_test())
+    diag_report("XUV50", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv50_self_test())
 }
 
 fn cmd_xuv51test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV51", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv51_self_test())
+    diag_report("XUV51", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv51_self_test())
 }
 
 fn cmd_xuv52test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV52", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv52_self_test())
+    diag_report("XUV52", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv52_self_test())
 }
 
 fn cmd_xuv53test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV53", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv53_self_test())
+    diag_report("XUV53", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv53_self_test())
 }
 
 fn cmd_xuv54test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV54", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv54_self_test())
+    diag_report("XUV54", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv54_self_test())
 }
 
 fn cmd_xuv55test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV55", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv55_self_test())
+    diag_report("XUV55", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv55_self_test())
 }
 
 fn cmd_xuv56test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV56", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv56_self_test())
+    diag_report("XUV56", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv56_self_test())
 }
 
 fn cmd_xuv57test_h(coop_ok bool) {
     _ := coop_ok
-    diag_report("XUV57", drivers.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv57_self_test())
+    diag_report("XUV57", drvsim.self_test() && surfaces.self_test() && embedded_ui.self_test() && mobile_ui.self_test() && desktop_ui.self_test() && server_ui.self_test() && xuv57_self_test())
 }
 
 fn cmd_tls13test_h(coop_ok bool) {
@@ -1800,53 +1801,53 @@ fn cmd_drvinfo_h(coop_ok bool) {
     x64.serial_puts(" apertures=")
     x64.serial_put_dec(drivers.global_aperture_count())
     x64.serial_puts(" dma_timelines=")
-    x64.serial_put_dec(drivers.global_dma_timeline_count())
+    x64.serial_put_dec(drvsim.global_dma_timeline_count())
     x64.serial_puts(" iommu_domains=")
     x64.serial_put_dec(drivers.global_iommu_domain_count())
     x64.serial_puts(" msix_groups=")
     x64.serial_put_dec(drivers.global_msix_group_count())
     x64.serial_puts(" suspend_snaps=")
-    x64.serial_put_dec(drivers.global_suspend_snapshot_count())
+    x64.serial_put_dec(drvsim.global_suspend_snapshot_count())
     x64.serial_puts(" dirty_bitmaps=")
-    x64.serial_put_dec(drivers.global_dirty_bitmap_count())
+    x64.serial_put_dec(drvsim.global_dirty_bitmap_count())
     x64.serial_puts(" qos_policies=")
-    x64.serial_put_dec(drivers.global_qos_policy_count())
+    x64.serial_put_dec(drvsim.global_qos_policy_count())
     x64.serial_puts(" thermal_stage=")
-    x64.serial_put_dec(int(drivers.global_thermal_stage()))
+    x64.serial_put_dec(int(drvsim.global_thermal_stage()))
     x64.serial_puts(" clk_gates=")
-    x64.serial_put_dec(drivers.global_clk_gate_count())
+    x64.serial_put_dec(drvsim.global_clk_gate_count())
     x64.serial_puts(" fw_ab_pairs=")
-    x64.serial_put_dec(drivers.global_fw_ab_pair_count())
+    x64.serial_put_dec(drvsim.global_fw_ab_pair_count())
     x64.serial_puts(" opp_domains=")
-    x64.serial_put_dec(drivers.global_opp_domain_count())
+    x64.serial_put_dec(drvsim.global_opp_domain_count())
     x64.serial_puts(" pmu_overflows=")
-    x64.serial_put_dec(int(drivers.global_pmu_overflow_count()))
+    x64.serial_put_dec(int(drvsim.global_pmu_overflow_count()))
     x64.serial_puts(" sriov_pfs=")
-    x64.serial_put_dec(drivers.global_sriov_pf_count())
+    x64.serial_put_dec(drvsim.global_sriov_pf_count())
     x64.serial_puts(" cxl_devs=")
-    x64.serial_put_dec(drivers.global_cxl_dev_count())
+    x64.serial_put_dec(drvsim.global_cxl_dev_count())
     x64.serial_puts(" ufshci_ctrls=")
-    x64.serial_put_dec(drivers.global_ufshci_active_ctrls())
+    x64.serial_put_dec(drvsim.global_ufshci_active_ctrls())
     x64.serial_puts(" zns_ns=")
-    x64.serial_put_dec(drivers.global_zns_active_namespaces())
+    x64.serial_put_dec(drvsim.global_zns_active_namespaces())
     x64.serial_puts(" vfs_dax=")
-    x64.serial_put_dec(drivers.global_virtio_fs_active_mounts())
+    x64.serial_put_dec(drvsim.global_virtio_fs_active_mounts())
     x64.serial_puts(" vsock=")
-    x64.serial_put_dec(drivers.global_virtio_vsock_active_transports())
+    x64.serial_put_dec(drvsim.global_virtio_vsock_active_transports())
     x64.serial_puts(" viommu=")
-    x64.serial_put_dec(drivers.global_virtio_iommu_active_instances())
+    x64.serial_put_dec(drvsim.global_virtio_iommu_active_instances())
     x64.serial_puts(" vcrypto=")
-    x64.serial_put_dec(drivers.global_virtio_crypto_active_instances())
+    x64.serial_put_dec(drvsim.global_virtio_crypto_active_instances())
     x64.serial_puts(" vmem=")
-    x64.serial_put_dec(drivers.global_virtio_mem_active_instances())
+    x64.serial_put_dec(drvsim.global_virtio_mem_active_instances())
     x64.serial_puts(" pmem=")
-    x64.serial_put_dec(drivers.global_virtio_pmem_active_instances())
+    x64.serial_put_dec(drvsim.global_virtio_pmem_active_instances())
     x64.serial_puts(" vsnd=")
-    x64.serial_put_dec(drivers.global_virtio_snd_active_instances())
+    x64.serial_put_dec(drvsim.global_virtio_snd_active_instances())
     x64.serial_puts(" vgpio=")
-    x64.serial_put_dec(int(drivers.global_virtio_gpio_active_instances()))
+    x64.serial_put_dec(int(drvsim.global_virtio_gpio_active_instances()))
     x64.serial_puts(" vi2c=")
-    x64.serial_put_dec(int(drivers.global_virtio_i2c_active_instances()))
+    x64.serial_put_dec(int(drvsim.global_virtio_i2c_active_instances()))
     x64.serial_puts(" class_mask=")
     x64.serial_put_hex(u64(drivers.global_class_mask()))
     x64.serial_puts("\n")
@@ -1897,7 +1898,7 @@ fn cmd_drvinfo_h(coop_ok bool) {
     x64.serial_puts(" hosts=")
     x64.serial_put_dec(drivers.global_drvhost_count())
     x64.serial_puts("\n")
-    if drivers.self_test() {
+    if drvsim.self_test() {
         x64.serial_puts("[DRV] selftest=OK\n")
     } else {
         x64.serial_puts("[DRV] selftest=FAIL\n")
@@ -2162,7 +2163,7 @@ fn cmd_drvctl_hosts() {
 }
 
 fn cmd_drvctl_test() {
-    core_ok := drivers.class_ops_self_test() && drivers.devmgr_self_test() && drivers.drvhost_self_test() && kproc.drvhost_cap_self_test()
+    core_ok := drvsim.class_ops_self_test() && drvsim.devmgr_self_test() && drvsim.drvhost_self_test() && kproc.drvhost_cap_self_test()
     $blk_ok := true
     if drivers.global_class_blk_count() > 0 {
         $sec0 := [512]u8{}
@@ -2198,6 +2199,7 @@ fn cmd_drvhosttest_h(coop_ok bool) {
 fn cmd_hwdrvtest_h(coop_ok bool) {
     _ := coop_ok
     _ := hwdrv_self_test()
+    _ := xudf_live_self_test()
 }
 
 fn cmd_sysdtest_h(coop_ok bool) {

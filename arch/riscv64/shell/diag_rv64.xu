@@ -9,6 +9,7 @@ $!cfg(release)
 #core/mem
 #core/mmu
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/fs
 #xuos/hal/pmm
 #xuos/surfaces
@@ -384,7 +385,7 @@ pub fn rv64_run_full_os_selftests() int {
 
     // 3. Shared xkernel/drivers/surfaces selftests
     if !xkernel.xucore_self_test() { << 30 }
-    if !drivers.self_test() { << 31 }
+    if !drvsim.self_test() { << 31 }
     if !surfaces.self_test() { << 32 }
 
     // 4. Sv39 security hardening

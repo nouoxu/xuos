@@ -6,10 +6,13 @@ $x64
 #core/mem
 #core/pci
 #core/sync
+#xuos/xkernel
 #xuos/hal/pmm
 #xuos/drivers/bus
+audhw #xuos/drivers/audio_hw
 
-// Intel 82801AA AC'97 PCI Audio Driver (48000 Hz stereo PCM16 via DMA BDL ring).
+// x86_64 Unified Hardware Audio Dispatcher: Intel AC'97 PCI (`0x8086:0x2415`) +
+// Cross-Arch VirtIO-Snd 1.2 PCI (`0x1AF4:0x1059`) + Intel HDA PCIe (`04:03`).
 
 const AC97_VENDOR_ID = u16(0x8086)
 const AC97_DEVICE_ID = u16(0x2415)
@@ -122,7 +125,7 @@ pub fn audio_init() bool {
         found = pci.pci_find_device(AC97_VENDOR_ID, AC97_DEVICE_ID, ($&dev) as *raw pci.PciDevice)
     }
     if !found {
-        << false
+        << audhw.audio_hw_probe_pci()
     }
 
     // Enable PCI I/O Space (bit 0) and Bus Master DMA (bit 2).
@@ -192,11 +195,23 @@ pub fn audio_init() bool {
 
 pub fn audio_is_ready() bool {
     unsafe {
-        << (*audio_st()).ready != u8(0)
+        if (*audio_st()).ready != u8(0) {
+            << true
+        }
     }
+    << audhw.audio_hw_is_ready()
 }
 
-/// Enqueues interleaved stereo PCM16 samples from kernel memory into AC'97 BDL ring.
+pub fn audio_backend() u32 {
+    unsafe {
+        if (*audio_st()).ready != u8(0) {
+            << xkernel.AUDIO_BACKEND_AC97_PCI
+        }
+    }
+    << audhw.audio_hw_backend()
+}
+
+/// Enqueues interleaved stereo PCM16 samples from kernel memory into AC'97 / VirtIO-Snd / Intel HDA.
 /// Returns bytes actually queued (non-blocking).
 pub fn audio_write_pcm16(buf_ptr u64, byte_len int) int {
     if buf_ptr == u64(0) || byte_len < 4 {
@@ -205,6 +220,9 @@ pub fn audio_write_pcm16(buf_ptr u64, byte_len int) int {
     unsafe {
         st := audio_st()
         if (*st).ready == u8(0) {
+            if audhw.audio_hw_is_ready() {
+                << audhw.audio_hw_write_pcm16(buf_ptr, byte_len)
+            }
             << 0
         }
         guard := (*st).lock.acquire()
@@ -276,6 +294,9 @@ pub fn audio_ctl(cmd int, arg int) int {
     unsafe {
         st := audio_st()
         if (*st).ready == u8(0) {
+            if audhw.audio_hw_is_ready() {
+                << audhw.audio_hw_ctl(cmd, arg)
+            }
             << -19 // -ENODEV
         }
         guard := (*st).lock.acquire()

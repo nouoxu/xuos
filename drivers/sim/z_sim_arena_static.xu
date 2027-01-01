@@ -1,0 +1,19 @@
+@xuos/drivers/sim
+$freestanding
+$!cfg(release)
+$!x64
+$!arm64
+$!riscv64
+
+// Static .bss fallback arena for 32-bit embedded/MCU diagnostic builds.
+
+@align(16)
+static $g_drivers_sim_arena_static [81920]u8
+
+fn drivers_sim_arena_default() *raw u8 {
+    unsafe { << ($&g_drivers_sim_arena_static[0]) as *raw u8 }
+}
+
+fn drivers_sim_arena_default_bytes() usize {
+    << usize(81920)
+}

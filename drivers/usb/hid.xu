@@ -1,0 +1,515 @@
+@xuos/drivers/usb
+$freestanding
+
+// Cross-Architecture USB HID Report Descriptor Parser, Evdev Translator & Boot Keyboard FIFO.
+// Shared across x86_64, ARM64, and RISC-V 64 (`@xuos/drivers/usb`).
+
+#core/arch
+#xuos/hal
+
+pub const HID_DEV_NONE       = 0
+pub const HID_DEV_KBD        = 1
+pub const HID_DEV_MOUSE_REL  = 2
+pub const HID_DEV_TABLET_ABS = 3
+pub const HID_DEV_RDESC_PTR  = 4
+
+const USB_KBD_RAW_RING = 16
+
+pub struct UsbHidLayout {
+    pub valid int
+    pub is_kbd int
+    pub has_rep_id int
+    pub rep_id u8
+    pub btn_off int
+    pub btn_cnt int
+    pub x_off int
+    pub x_sz int
+    pub x_abs int
+    pub x_min int
+    pub x_max int
+    pub y_off int
+    pub y_sz int
+    pub y_abs int
+    pub y_min int
+    pub y_max int
+    pub w_off int
+    pub w_sz int
+    pub w_min int
+    pub w_max int
+}
+
+// USB HID Usage ID (Page 0x07 Keyboard, 0x00..0x67) -> Linux evdev keycode
+static g_usb_hid_to_evdev [104]u16 = [
+    u16(0), u16(0), u16(0), u16(0),
+    // 0x04..0x1D: A..Z -> KEY_A(30)..KEY_Z
+    u16(30), u16(48), u16(46), u16(32), u16(18), u16(33), u16(34), u16(35),
+    u16(23), u16(36), u16(37), u16(38), u16(50), u16(49), u16(24), u16(25),
+    u16(16), u16(19), u16(31), u16(20), u16(22), u16(47), u16(17), u16(45),
+    u16(21), u16(44),
+    // 0x1E..0x27: 1..9, 0
+    u16(2), u16(3), u16(4), u16(5), u16(6), u16(7), u16(8), u16(9), u16(10), u16(11),
+    // 0x28..0x2F: Enter, Esc, Backspace, Tab, Space, '-', '=', '['
+    u16(28), u16(1), u16(14), u16(15), u16(57), u16(12), u16(13), u16(26),
+    // 0x30..0x38: ']', '\\', non-us #, ';', '\'', '`', ',', '.', '/'
+    u16(27), u16(43), u16(43), u16(39), u16(40), u16(41), u16(51), u16(52), u16(53),
+    // 0x39..0x45: CapsLock, F1..F12
+    u16(58), u16(59), u16(60), u16(61), u16(62), u16(63), u16(64), u16(65), u16(66), u16(67), u16(68), u16(87), u16(88),
+    // 0x46..0x52: PrtSc, ScrLk, Pause, Ins, Home, PgUp, Del, End, PgDn, Right, Left, Down, Up
+    u16(99), u16(70), u16(119), u16(110), u16(102), u16(104), u16(111), u16(107), u16(109), u16(106), u16(105), u16(108), u16(103),
+    // 0x53..0x67: NumLock + Keypad
+    u16(69), u16(98), u16(55), u16(74), u16(78), u16(96), u16(79), u16(80), u16(81), u16(75), u16(76), u16(77), u16(71), u16(72), u16(73), u16(82), u16(83),
+    u16(86), u16(127), u16(116), u16(117)
+]
+
+static $g_usb_evdev_cb fn(int, int, int)
+static $g_usb_evdev_set u8 = u8(0)
+
+static $g_usb_kbd_raw [16][8]u8
+static $g_usb_kbd_head int = 0
+static $g_usb_kbd_tail int = 0
+static $g_usb_kbd_rx_cnt u64 = u64(0)
+
+pub fn usb_register_evdev_hook(cb fn(int, int, int)) {
+    unsafe {
+        g_usb_evdev_cb = cb
+        g_usb_evdev_set = u8(1)
+    }
+}
+
+pub fn usb_emit_evdev(etype int, code int, val int) {
+    unsafe {
+        if g_usb_evdev_set != u8(0) {
+            f := g_usb_evdev_cb
+            f(etype, code, val)
+        }
+    }
+}
+
+fn usb_push_raw_kbd8(rep &[8]u8) {
+    unsafe {
+        g_usb_kbd_rx_cnt += u64(1)
+        head := g_usb_kbd_head
+        nxt := (head + 1) & (USB_KBD_RAW_RING - 1)
+        if nxt != g_usb_kbd_tail {
+            for i in 0:8 {
+                g_usb_kbd_raw[head][i] = rep[i]
+            }
+            g_usb_kbd_head = nxt
+        }
+    }
+}
+
+pub fn usb_kbd_rx_count() u64 {
+    unsafe { << g_usb_kbd_rx_cnt }
+}
+
+pub fn usb_pop_raw_kbd8(out_rep8 *raw u8) bool {
+    if (out_rep8 as usize) == usize(0) { << false }
+    unsafe {
+        if g_usb_kbd_tail == g_usb_kbd_head {
+            << false
+        }
+        tail := g_usb_kbd_tail
+        for i in 0:8 {
+            *(((out_rep8 as usize) + usize(i)) as *raw u8) = g_usb_kbd_raw[tail][i]
+        }
+        g_usb_kbd_tail = (tail + 1) & (USB_KBD_RAW_RING - 1)
+        << true
+    }
+}
+
+pub fn usb_empty_hid_layout() UsbHidLayout {
+    << UsbHidLayout{
+        valid: 0, is_kbd: 0, has_rep_id: 0, rep_id: u8(0),
+        btn_off: 0, btn_cnt: 0,
+        x_off: 0, x_sz: 0, x_abs: 0, x_min: 0, x_max: 0,
+        y_off: 0, y_sz: 0, y_abs: 0, y_min: 0, y_max: 0,
+        w_off: 0, w_sz: 0, w_min: 0, w_max: 0
+    }
+}
+
+pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
+    $lay := usb_empty_hid_layout()
+    if dlen <= 0 || dlen > 512 { << lay }
+    $usage_page := 0
+    $log_min := 0
+    $log_max := 0
+    $rep_size := 0
+    $rep_count := 0
+    $cur_rep_id := 0
+    $has_any_id := 0
+    $rep_ids := [8]u8{}
+    $rep_offs := [8]int{}
+    $rep_id_cnt := 1
+    rep_ids[0] = u8(0)
+    rep_offs[0] = 0
+
+    $st_sp := 0
+    $st_up := [4]int{}
+    $st_lmin := [4]int{}
+    $st_lmax := [4]int{}
+    $st_rsz := [4]int{}
+    $st_rcnt := [4]int{}
+    $st_rid := [4]int{}
+
+    $usages := [16]int{}
+    $u_cnt := 0
+    $u_min := 0
+    $u_max := -1
+
+    $ptr_rep_id := -1
+    $kbd_rep_id := -1
+    $pos := 0
+    $steps := 0
+    unsafe {
+        while pos < dlen && steps < 512 {
+            steps += 1
+            b := int(volatile_read(usize(desc_kva + u64(pos)) as *raw u8))
+            if b == 0xFE {
+                if pos + 2 >= dlen { <- }
+                lsz := int(volatile_read(usize(desc_kva + u64(pos + 1)) as *raw u8))
+                pos += 3 + lsz
+                ->
+            }
+            sz_code := b & 3
+            $isz := sz_code
+            if sz_code == 3 { isz = 4 }
+            if pos + 1 + isz > dlen { <- }
+            itype := (b >> 2) & 3
+            itag := (b >> 4) & 0x0F
+
+            $uval := 0
+            $sval := 0
+            if isz == 1 {
+                v1 := int(volatile_read(usize(desc_kva + u64(pos + 1)) as *raw u8))
+                uval = v1
+                if v1 >= 128 { sval = v1 - 256 } else { sval = v1 }
+            } else if isz == 2 {
+                v2 := int(volatile_read(usize(desc_kva + u64(pos + 1)) as *raw u8)) |
+                      (int(volatile_read(usize(desc_kva + u64(pos + 2)) as *raw u8)) << 8)
+                uval = v2
+                if v2 >= 32768 { sval = v2 - 65536 } else { sval = v2 }
+            } else if isz == 4 {
+                v4 := u32(volatile_read(usize(desc_kva + u64(pos + 1)) as *raw u8)) |
+                      (u32(volatile_read(usize(desc_kva + u64(pos + 2)) as *raw u8)) << u32(8)) |
+                      (u32(volatile_read(usize(desc_kva + u64(pos + 3)) as *raw u8)) << u32(16)) |
+                      (u32(volatile_read(usize(desc_kva + u64(pos + 4)) as *raw u8)) << u32(24))
+                uval = int(v4 & u32(0x7FFFFFFF))
+                sval = int(i32(v4))
+            }
+            pos += 1 + isz
+
+            if itype == 1 {
+                if itag == 0 { usage_page = uval }
+                else if itag == 1 { log_min = sval }
+                else if itag == 2 { log_max = sval }
+                else if itag == 7 { rep_size = uval }
+                else if itag == 8 {
+                    cur_rep_id = uval & 0xFF
+                    has_any_id = 1
+                }
+                else if itag == 9 { rep_count = uval }
+                else if itag == 10 && st_sp < 4 {
+                    st_up[st_sp] = usage_page
+                    st_lmin[st_sp] = log_min
+                    st_lmax[st_sp] = log_max
+                    st_rsz[st_sp] = rep_size
+                    st_rcnt[st_sp] = rep_count
+                    st_rid[st_sp] = cur_rep_id
+                    st_sp += 1
+                } else if itag == 11 && st_sp > 0 {
+                    st_sp -= 1
+                    usage_page = st_up[st_sp]
+                    log_min = st_lmin[st_sp]
+                    log_max = st_lmax[st_sp]
+                    rep_size = st_rsz[st_sp]
+                    rep_count = st_rcnt[st_sp]
+                    cur_rep_id = st_rid[st_sp]
+                }
+            } else if itype == 2 {
+                if itag == 0 {
+                    if u_cnt < 16 {
+                        usages[u_cnt] = uval & 0xFFFF
+                        u_cnt += 1
+                    }
+                } else if itag == 1 { u_min = uval & 0xFFFF }
+                else if itag == 2 { u_max = uval & 0xFFFF }
+            } else if itype == 0 {
+                if itag == 10 {
+                    if usage_page == 1 && u_cnt > 0 && usages[0] == 6 {
+                        lay.is_kbd = 1
+                    }
+                } else if itag == 8 {
+                    $rslot := 0
+                    if has_any_id != 0 {
+                        $found_r := -1
+                        for ri in 0:rep_id_cnt {
+                            if int(rep_ids[ri]) == cur_rep_id { found_r = ri }
+                        }
+                        if found_r < 0 {
+                            if rep_id_cnt < 8 {
+                                found_r = rep_id_cnt
+                                rep_ids[found_r] = u8(cur_rep_id)
+                                rep_offs[found_r] = 8
+                                rep_id_cnt += 1
+                            } else {
+                                found_r = 0
+                            }
+                        }
+                        rslot = found_r
+                    }
+                    cur_bit := rep_offs[rslot]
+                    is_const := (uval & 1) != 0
+                    is_var := (uval & 2) != 0
+                    is_rel := (uval & 4) != 0
+                    if !is_const && rep_size > 0 && rep_count > 0 {
+                        if usage_page == 9 {
+                            if ptr_rep_id < 0 || ptr_rep_id == cur_rep_id {
+                                if lay.btn_cnt == 0 {
+                                    lay.btn_off = cur_bit
+                                    $bc := rep_count
+                                    if bc > 8 { bc = 8 }
+                                    lay.btn_cnt = bc
+                                    ptr_rep_id = cur_rep_id
+                                }
+                            }
+                        } else if usage_page == 1 && is_var {
+                            if ptr_rep_id < 0 || ptr_rep_id == cur_rep_id {
+                                for k in 0:rep_count {
+                                    $u := 0
+                                    if k < u_cnt { u = usages[k] }
+                                    else if u_cnt > 0 { u = usages[u_cnt - 1] }
+                                    else if u_max >= u_min { u = u_min + k }
+                                    foff := cur_bit + k * rep_size
+                                    if u == 0x30 && lay.x_sz == 0 {
+                                        lay.x_off = foff
+                                        lay.x_sz = rep_size
+                                        if !is_rel { lay.x_abs = 1 } else { lay.x_abs = 0 }
+                                        lay.x_min = log_min
+                                        lay.x_max = log_max
+                                        ptr_rep_id = cur_rep_id
+                                    } else if u == 0x31 && lay.y_sz == 0 {
+                                        lay.y_off = foff
+                                        lay.y_sz = rep_size
+                                        if !is_rel { lay.y_abs = 1 } else { lay.y_abs = 0 }
+                                        lay.y_min = log_min
+                                        lay.y_max = log_max
+                                        ptr_rep_id = cur_rep_id
+                                    } else if u == 0x38 && lay.w_sz == 0 {
+                                        lay.w_off = foff
+                                        lay.w_sz = rep_size
+                                        lay.w_min = log_min
+                                        lay.w_max = log_max
+                                    }
+                                }
+                            }
+                        } else if usage_page == 7 {
+                            if lay.is_kbd != 0 && cur_rep_id > 0 && kbd_rep_id < 0 {
+                                kbd_rep_id = cur_rep_id
+                            }
+                        }
+                    }
+                    rep_offs[rslot] = cur_bit + rep_count * rep_size
+                }
+                u_cnt = 0
+                u_min = 0
+                u_max = -1
+            }
+        }
+    }
+    if lay.is_kbd != 0 {
+        if has_any_id != 0 && kbd_rep_id > 0 {
+            lay.has_rep_id = 1
+            lay.rep_id = u8(kbd_rep_id)
+        }
+    } else if has_any_id != 0 && ptr_rep_id > 0 {
+        lay.has_rep_id = 1
+        lay.rep_id = u8(ptr_rep_id)
+    }
+    if lay.x_sz > 0 && lay.y_sz > 0 {
+        lay.valid = 1
+    }
+    << lay
+}
+
+pub fn usb_extract_bits_u(buf_kva u64, bit_off int, bit_sz int) u32 {
+    if bit_sz <= 0 || bit_sz > 32 || bit_off < 0 || bit_off + bit_sz > 512 {
+        << u32(0)
+    }
+    $val := u32(0)
+    unsafe {
+        for i in 0:bit_sz {
+            bidx := (bit_off + i) / 8
+            bbit := (bit_off + i) % 8
+            byte_v := volatile_read(usize(buf_kva + u64(bidx)) as *raw u8)
+            if ((int(byte_v) >> bbit) & 1) != 0 {
+                val = val | (u32(1) << u32(i))
+            }
+        }
+    }
+    << val
+}
+
+pub fn usb_extract_bits_s(buf_kva u64, bit_off int, bit_sz int) int {
+    if bit_sz <= 0 || bit_sz > 32 { << 0 }
+    uv := usb_extract_bits_u(buf_kva, bit_off, bit_sz)
+    if bit_sz == 32 { << int(i32(uv)) }
+    sign_bit := u32(1) << u32(bit_sz - 1)
+    if (uv & sign_bit) != u32(0) {
+        mask := (u32(1) << u32(bit_sz)) - u32(1)
+        ext := uv | (mask ^ u32(0xFFFFFFFF))
+        << int(i32(ext))
+    }
+    << int(uv)
+}
+
+fn usb_emit_mod_diff(old_m u8, new_m u8, bit u8, ev_key int) {
+    o := (old_m & bit) != u8(0)
+    n := (new_m & bit) != u8(0)
+    if o != n {
+        $v := 0
+        if n { v = 1 }
+        usb_emit_evdev(1, ev_key, v)
+    }
+}
+
+pub fn usb_dispatch_kbd_report(buf_kva u64, lay &UsbHidLayout, prev_keys *raw u8) {
+    hal.hal_dma_sync_for_cpu(buf_kva, usize(64), hal.HAL_DMA_FROM_DEVICE)
+    unsafe {
+        $off := u64(0)
+        if lay.has_rep_id != 0 {
+            rid := volatile_read(usize(buf_kva) as *raw u8)
+            if rid != lay.rep_id { << }
+            off = u64(1)
+        }
+        new_m := volatile_read(usize(buf_kva + off) as *raw u8)
+        $cur := [8]u8{}
+        cur[0] = new_m
+        cur[1] = u8(0)
+        for i in 2:8 {
+            cur[i] = volatile_read(usize(buf_kva + off + u64(i)) as *raw u8)
+        }
+        if cur[2] == u8(1) && cur[3] == u8(1) {
+            <<
+        }
+        usb_push_raw_kbd8(&cur)
+
+        old_m := *(prev_keys)
+        if new_m != old_m {
+            usb_emit_mod_diff(old_m, new_m, u8(0x01), 29)  // LCtrl
+            usb_emit_mod_diff(old_m, new_m, u8(0x02), 42)  // LShift
+            usb_emit_mod_diff(old_m, new_m, u8(0x04), 56)  // LAlt
+            usb_emit_mod_diff(old_m, new_m, u8(0x08), 125) // LGui
+            usb_emit_mod_diff(old_m, new_m, u8(0x10), 97)  // RCtrl
+            usb_emit_mod_diff(old_m, new_m, u8(0x20), 54)  // RShift
+            usb_emit_mod_diff(old_m, new_m, u8(0x40), 100) // RAlt
+            usb_emit_mod_diff(old_m, new_m, u8(0x80), 126) // RGui
+        }
+        for oi in 2:8 {
+            ok := *(((prev_keys as usize) + usize(oi)) as *raw u8)
+            if ok != u8(0) && int(ok) < 104 {
+                $still := false
+                for ni in 2:8 {
+                    if cur[ni] == ok { still = true }
+                }
+                if !still {
+                    ec := int(g_usb_hid_to_evdev[int(ok)])
+                    if ec != 0 { usb_emit_evdev(1, ec, 0) }
+                }
+            }
+        }
+        for ni in 2:8 {
+            nk := cur[ni]
+            if nk != u8(0) && int(nk) < 104 {
+                $had := false
+                for oi in 2:8 {
+                    if *(((prev_keys as usize) + usize(oi)) as *raw u8) == nk { had = true }
+                }
+                if !had {
+                    ec := int(g_usb_hid_to_evdev[int(nk)])
+                    if ec != 0 { usb_emit_evdev(1, ec, 1) }
+                }
+            }
+        }
+        for i in 0:8 {
+            *(((prev_keys as usize) + usize(i)) as *raw u8) = cur[i]
+        }
+    }
+}
+
+fn usb_emit_btns_diff(old_b int, new_b int) {
+    if (old_b & 1) != (new_b & 1) { usb_emit_evdev(1, 0x110, new_b & 1) }
+    if (old_b & 2) != (new_b & 2) { usb_emit_evdev(1, 0x111, (new_b >> 1) & 1) }
+    if (old_b & 4) != (new_b & 4) { usb_emit_evdev(1, 0x112, (new_b >> 2) & 1) }
+}
+
+pub fn usb_dispatch_ptr_report(buf_kva u64, kind int, lay &UsbHidLayout, prev_btns *raw int) {
+    hal.hal_dma_sync_for_cpu(buf_kva, usize(64), hal.HAL_DMA_FROM_DEVICE)
+    unsafe {
+        $btns := 0
+        if kind == HID_DEV_RDESC_PTR {
+            if lay.has_rep_id != 0 {
+                rid := volatile_read(usize(buf_kva) as *raw u8)
+                if rid != lay.rep_id { << }
+            }
+            if lay.btn_cnt > 0 {
+                btns = int(usb_extract_bits_u(buf_kva, lay.btn_off, lay.btn_cnt)) & 7
+            }
+            if lay.x_abs != 0 && lay.y_abs != 0 {
+                $rx := usb_extract_bits_s(buf_kva, lay.x_off, lay.x_sz)
+                $ry := usb_extract_bits_s(buf_kva, lay.y_off, lay.y_sz)
+                if lay.x_min >= 0 { rx = int(usb_extract_bits_u(buf_kva, lay.x_off, lay.x_sz)) }
+                if lay.y_min >= 0 { ry = int(usb_extract_bits_u(buf_kva, lay.y_off, lay.y_sz)) }
+                $xr := lay.x_max - lay.x_min
+                $yr := lay.y_max - lay.y_min
+                if xr <= 0 { xr = 32767 }
+                if yr <= 0 { yr = 32767 }
+                $sx := ((rx - lay.x_min) * 32767) / xr
+                $sy := ((ry - lay.y_min) * 32767) / yr
+                if sx < 0 { sx = 0 }
+                if sx > 32767 { sx = 32767 }
+                if sy < 0 { sy = 0 }
+                if sy > 32767 { sy = 32767 }
+                usb_emit_evdev(3, 0, sx)
+                usb_emit_evdev(3, 1, sy)
+                if lay.w_sz > 0 {
+                    dz := usb_extract_bits_s(buf_kva, lay.w_off, lay.w_sz)
+                    if dz != 0 { usb_emit_evdev(2, 8, dz) }
+                }
+                usb_emit_evdev(0, 0, 0)
+            } else {
+                dx := usb_extract_bits_s(buf_kva, lay.x_off, lay.x_sz)
+                dy := usb_extract_bits_s(buf_kva, lay.y_off, lay.y_sz)
+                $dz := 0
+                if lay.w_sz > 0 { dz = usb_extract_bits_s(buf_kva, lay.w_off, lay.w_sz) }
+                if dx != 0 { usb_emit_evdev(2, 0, dx) }
+                if dy != 0 { usb_emit_evdev(2, 1, dy) }
+                if dz != 0 { usb_emit_evdev(2, 8, dz) }
+                if dx != 0 || dy != 0 || dz != 0 { usb_emit_evdev(0, 0, 0) }
+            }
+        } else if kind == HID_DEV_TABLET_ABS {
+            btns = int(volatile_read(usize(buf_kva) as *raw u8) & u8(7))
+            ax := int(u16(volatile_read(usize(buf_kva + u64(1)) as *raw u8)) | (u16(volatile_read(usize(buf_kva + u64(2)) as *raw u8)) << u16(8)))
+            ay := int(u16(volatile_read(usize(buf_kva + u64(3)) as *raw u8)) | (u16(volatile_read(usize(buf_kva + u64(4)) as *raw u8)) << u16(8)))
+            dz := int(i8(volatile_read(usize(buf_kva + u64(5)) as *raw u8)))
+            usb_emit_evdev(3, 0, ax)
+            usb_emit_evdev(3, 1, ay)
+            if dz != 0 { usb_emit_evdev(2, 8, dz) }
+            usb_emit_evdev(0, 0, 0)
+        } else {
+            btns = int(volatile_read(usize(buf_kva) as *raw u8) & u8(7))
+            dx := int(i8(volatile_read(usize(buf_kva + u64(1)) as *raw u8)))
+            dy := int(i8(volatile_read(usize(buf_kva + u64(2)) as *raw u8)))
+            dz := int(i8(volatile_read(usize(buf_kva + u64(3)) as *raw u8)))
+            if dx != 0 { usb_emit_evdev(2, 0, dx) }
+            if dy != 0 { usb_emit_evdev(2, 1, dy) }
+            if dz != 0 { usb_emit_evdev(2, 8, dz) }
+            if dx != 0 || dy != 0 || dz != 0 { usb_emit_evdev(0, 0, 0) }
+        }
+        old_b := *prev_btns
+        if btns != old_b {
+            *prev_btns = btns
+            usb_emit_btns_diff(old_b, btns)
+        }
+    }
+}

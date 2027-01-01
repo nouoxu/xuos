@@ -6,6 +6,7 @@ $!cfg(release)
 // Compiled ONLY when KERNEL_DIAG = true (excluded from ESP32-P4 release).
 
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/embedded
 #xuos/surfaces
 #xuos/surfaces/embedded_ui
@@ -37,24 +38,24 @@ pub fn p4_run_boot_sim_and_selftests(
     _ := drivers.global_register_match_rule(drivers.BUS_MATCH_DT_COMPAT, drivers.BUS_MIPI_DSI_CSI, drivers.DRV_CLASS_DISPLAY, u16(0), u16(0), c_p4_dsi, u8(60), u16(401))
     _ := drivers.global_register_match_rule(drivers.BUS_MATCH_DT_COMPAT, drivers.BUS_SDIO_SPI_I2C, drivers.DRV_CLASS_INPUT, u16(0), u16(0), c_p4_tch, u8(50), u16(402))
     _ := drivers.global_register_match_rule(drivers.BUS_MATCH_DT_COMPAT, drivers.BUS_SDIO_SPI_I2C, drivers.DRV_CLASS_NET, u16(0), u16(0), c_p4_c5, u8(70), u16(403))
-    tl_p4_dsi := drivers.global_create_dma_timeline(id_p4_dsi)
-    _ := drivers.global_create_dma_timeline(id_p4_c5)
-    tl_p4_sd := drivers.global_create_dma_timeline(id_p4_sd)
+    tl_p4_dsi := drvsim.global_create_dma_timeline(id_p4_dsi)
+    _ := drvsim.global_create_dma_timeline(id_p4_c5)
+    tl_p4_sd := drvsim.global_create_dma_timeline(id_p4_sd)
     $p4_fseq := u32(0)
-    p4_fid := drivers.global_issue_dma_fence(tl_p4_sd, id_p4_dsi, u32(0xD510), u32(65536), $&p4_fseq)
-    _ := drivers.global_signal_dma_timeline(tl_p4_sd, p4_fseq)
+    p4_fid := drvsim.global_issue_dma_fence(tl_p4_sd, id_p4_dsi, u32(0xD510), u32(65536), $&p4_fseq)
+    _ := drvsim.global_signal_dma_timeline(tl_p4_sd, p4_fseq)
     dom_p4_dsi := drivers.global_create_iommu_domain(id_p4_dsi, drivers.IOMMU_BACKEND_RISCV_IOPMP, u64(0x40000000), u64(0x200000))
     dom_p4_sd := drivers.global_create_iommu_domain(id_p4_sd, drivers.IOMMU_BACKEND_RISCV_IOPMP, u64(0x80000000), u64(0x200000))
     _ := drivers.global_map_iommu_vmo(dom_p4_dsi, u32(0xD501), u64(0x40000000), u64(0x48000000), u64(0x20000), drivers.IOMMU_PERM_READ)
     _ := drivers.global_map_iommu_vmo(dom_p4_sd, u32(0x5D01), u64(0x80000000), u64(0x48100000), u64(0x20000), drivers.IOMMU_PERM_RW)
-    p4_sn := drivers.global_capture_suspend_snapshot(id_p4_dsi, drivers.PWR_D2_SLEEP, u32(0xD5100001), u32(0x03200500), u32(0), u32(0))
-    p4_db := drivers.global_attach_dirty_bitmap(id_p4_sd, dom_p4_sd, u32(0x5D01), u64(0x80000000), u64(0x20000))
-    p4_qos := drivers.global_attach_qos_policy(id_p4_dsi, drivers.QOS_CLASS_REALTIME, u32(65536), u16(6))
-    p4_clk := drivers.global_register_clk_gate(id_p4_dsi, -1, u32(600000), u16(2), u16(4))
-    p4_fw := drivers.global_bind_fw_ab_slots(id_p4_c5, u32(3900), u32(0xC5390001))
-    p4_opp := drivers.global_register_opp_domain(id_p4_dsi, drivers.OPP_GOV_SCHEDUTIL, u32(90000), u16(800), u16(9), u32(180000), u16(860), u16(12), u32(360000), u16(940), u16(17), u32(400000), u16(1000), u16(21), u32(4000))
+    p4_sn := drvsim.global_capture_suspend_snapshot(id_p4_dsi, drivers.PWR_D2_SLEEP, u32(0xD5100001), u32(0x03200500), u32(0), u32(0))
+    p4_db := drvsim.global_attach_dirty_bitmap(id_p4_sd, dom_p4_sd, u32(0x5D01), u64(0x80000000), u64(0x20000))
+    p4_qos := drvsim.global_attach_qos_policy(id_p4_dsi, drvsim.QOS_CLASS_REALTIME, u32(65536), u16(6))
+    p4_clk := drvsim.global_register_clk_gate(id_p4_dsi, -1, u32(600000), u16(2), u16(4))
+    p4_fw := drvsim.global_bind_fw_ab_slots(id_p4_c5, u32(3900), u32(0xC5390001))
+    p4_opp := drvsim.global_register_opp_domain(id_p4_dsi, drvsim.OPP_GOV_SCHEDUTIL, u32(90000), u16(800), u16(9), u32(180000), u16(860), u16(12), u32(360000), u16(940), u16(17), u32(400000), u16(1000), u16(21), u32(4000))
     p4_surf := surfaces.negotiate_surface(surfaces.PROFILE_EMBEDDED, drivers.global_class_mask(), surfaces.INPUT_CAPACITIVE_TOUCH | surfaces.INPUT_GPIO_ENCODER, u32(32768), u16(800), u16(1280))
-    if p4_surf.profile != surfaces.PROFILE_EMBEDDED || p4_surf.scanout_mode != surfaces.SCANOUT_STRIP_DMA || drivers.global_devmgr_device_count() < 7 || drivers.global_devmgr_active_count() < 5 || drivers.global_drvhost_count() != 3 || drivers.global_active_dma_rings() != 3 || drivers.global_active_irq_routes() != 4 || drivers.global_active_power_domains() != 3 || drivers.global_match_rule_count() != 3 || drivers.global_aperture_count() != 5 || tl_p4_dsi == u8(0) || p4_fid == u16(0) || drivers.global_dma_timeline_count() != 3 || drivers.global_signaled_dma_fences() != u32(1) || dom_p4_dsi == u8(0) || dom_p4_sd == u8(0) || drivers.global_iommu_domain_count() != 2 || drivers.global_iommu_mapping_count() != 2 || p4_sn < 0 || p4_db < 0 || p4_qos < 0 || p4_clk < 0 || p4_fw < 0 || p4_opp < 0 || drivers.global_suspend_snapshot_count() != 1 || drivers.global_dirty_bitmap_count() != 1 || drivers.global_qos_policy_count() != 1 || drivers.global_clk_gate_count() != 1 || drivers.global_fw_ab_pair_count() != 1 || drivers.global_opp_domain_count() != 1 || !drivers.self_test() || !surfaces.self_test() || !embedded_ui.self_test() || !p4xunp.xunp_self_test_v30() || !p4xunp.xunp_self_test_v31() || !p4xunp.xunp_self_test_v32() || !p4xunp.xunp_self_test_v33() || !p4xunp.xunp_self_test_v34() || !p4xunp.xunp_self_test_v35() || !p4xunp.xunp_self_test_v36() || !p4xunp.xunp_self_test_v37() || !p4xunp.xunp_self_test_v38() || !p4xunp.xunp_self_test_v39() || !p4xunp.xunp_self_test_v40() {
+    if p4_surf.profile != surfaces.PROFILE_EMBEDDED || p4_surf.scanout_mode != surfaces.SCANOUT_STRIP_DMA || drivers.global_devmgr_device_count() < 7 || drivers.global_devmgr_active_count() < 5 || drivers.global_drvhost_count() != 3 || drivers.global_active_dma_rings() != 3 || drivers.global_active_irq_routes() != 4 || drivers.global_active_power_domains() != 3 || drivers.global_match_rule_count() != 3 || drivers.global_aperture_count() != 5 || tl_p4_dsi == u8(0) || p4_fid == u16(0) || drvsim.global_dma_timeline_count() != 3 || drvsim.global_signaled_dma_fences() != u32(1) || dom_p4_dsi == u8(0) || dom_p4_sd == u8(0) || drivers.global_iommu_domain_count() != 2 || drivers.global_iommu_mapping_count() != 2 || p4_sn < 0 || p4_db < 0 || p4_qos < 0 || p4_clk < 0 || p4_fw < 0 || p4_opp < 0 || drvsim.global_suspend_snapshot_count() != 1 || drvsim.global_dirty_bitmap_count() != 1 || drvsim.global_qos_policy_count() != 1 || drvsim.global_clk_gate_count() != 1 || drvsim.global_fw_ab_pair_count() != 1 || drvsim.global_opp_domain_count() != 1 || !drvsim.self_test() || !surfaces.self_test() || !embedded_ui.self_test() || !p4xunp.xunp_self_test_v30() || !p4xunp.xunp_self_test_v31() || !p4xunp.xunp_self_test_v32() || !p4xunp.xunp_self_test_v33() || !p4xunp.xunp_self_test_v34() || !p4xunp.xunp_self_test_v35() || !p4xunp.xunp_self_test_v36() || !p4xunp.xunp_self_test_v37() || !p4xunp.xunp_self_test_v38() || !p4xunp.xunp_self_test_v39() || !p4xunp.xunp_self_test_v40() {
         << 42
     }
     << 0

@@ -9,6 +9,7 @@ $freestanding
 #core/arch
 #core/mem
 #core/sync
+#xuos/hal
 #xuos/hal/pmm
 
 pub const PL011_UART0        = 0x09000000u64
@@ -2116,4 +2117,88 @@ pub fn mmu_init_and_enable() bool {
         ttbr0 := arch.arm64_read_ttbr0_el1()
         << ((sctlr & u64(1)) == u64(1)) && (ttbr0 == hw_l0)
     }
+}
+
+@naked
+pub fn arm64_read_ctr_el0() u64 {
+    unsafe {
+        // mrs x0, ctr_el0 ; ret
+        asm!(".u32 0xD53B0020; .u32 0xD65F03C0")
+    }
+    << u64(0)
+}
+
+fn arm64_no_msix_msg(vec u16, out_addr *raw u64, out_data *raw u32) bool {
+    _ := vec
+    _ := out_addr
+    _ := out_data
+    << false
+}
+
+pub fn arm64_init_pci_dma_hal() {
+    ctr := arm64_read_ctr_el0()
+    $dline := u32(4) << u32((ctr >> u64(16)) & u64(0xF))
+    if dline < u32(16) || dline > u32(256) {
+        dline = u32(64)
+    }
+    hal.hal_register_dma_ops(hal.HalDmaOps{
+        coherent: arm64_is_qemu_virt(),
+        cache_line_bytes: dline,
+        op_clean_range: arch.dcache_clean_range,
+        op_inval_range: arch.dcache_invalidate_range,
+        op_clean_inval_range: arch.dcache_clean_invalidate_range
+    })
+
+    $ecam_pa := u64(0)
+    $ecam_va := u64(0)
+    $bus_end := u8(31)
+    $alloc_base := u64(0)
+    $alloc_lim := u64(0)
+    unsafe {
+        if g_ecam_va != u64(0) {
+            ecam_pa = g_ecam_pa
+            ecam_va = g_ecam_va
+            if g_ecam_bus_end > u32(0) && g_ecam_bus_end <= u32(255) {
+                bus_end = u8(g_ecam_bus_end)
+            }
+        } else if arm64_is_qemu_virt() {
+            v_hi := volatile_read(usize(0x4010000000u64) as *raw u16)
+            if v_hi != u16(0xFFFF) && v_hi != u16(0) {
+                ecam_pa = 0x4010000000u64
+                ecam_va = arm64_map_mmio_region(0x4010000000u64, u64(0x02000000), false)
+                if ecam_va == u64(0) {
+                    ecam_va = 0x4010000000u64
+                }
+            } else {
+                v_lo := volatile_read(usize(0x3F000000u64) as *raw u16)
+                if v_lo != u16(0xFFFF) && v_lo != u16(0) {
+                    ecam_pa = 0x3F000000u64
+                    ecam_va = arm64_map_mmio_region(0x3F000000u64, u64(0x01000000), false)
+                    if ecam_va == u64(0) {
+                        ecam_va = 0x3F000000u64
+                    }
+                    bus_end = u8(15)
+                }
+            }
+        }
+        if arm64_is_qemu_virt() {
+            alloc_base = 0x20000000u64
+            alloc_lim = 0x3EF00000u64
+        }
+    }
+    hal.hal_register_pci_host(hal.HalPciHostConfig{
+        ecam_pa: ecam_pa,
+        ecam_va: ecam_va,
+        bus_start: u8(0),
+        bus_end: bus_end,
+        has_legacy_io: false,
+        pad0: u8(0),
+        mmio32_alloc_base: alloc_base,
+        mmio32_alloc_limit: alloc_lim,
+        msix_vec_base: u16(0),
+        msix_vec_limit: u16(0),
+        msix_doorbell_pa: u64(0),
+        op_map_mmio: arm64_map_mmio_region,
+        op_program_msix_msg: arm64_no_msix_msg
+    })
 }

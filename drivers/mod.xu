@@ -87,8 +87,7 @@ pub const IRQ_FLAG_EDGE_RISING = u8(2)
 pub const IRQ_FLAG_WAKE_SOURCE = u8(4)
 pub const IRQ_FLAG_SHARED = u8(8)
 
-pub const MAX_REGISTERED_DRIVERS = 24
-pub const DRV_EVENT_RING_CAP = 16
+// MAX_REGISTERED_DRIVERS & DRV_EVENT_RING_CAP live in z_limits_64.xu / z_limits_32.xu.
 
 pub struct DriverDescriptor {
     pub id u16
@@ -149,14 +148,56 @@ pub struct DriverRegistry {
     pub event_count int
     pub active_dma_rings int
     pub active_irq_routes int
-    pub entries [24]DriverDescriptor
-    pub dma_rings [24]DriverDmaRing
-    pub irq_routes [24]DriverIrqRoute
-    pub events [16]DriverEvent
+    pub entries [MAX_REGISTERED_DRIVERS]DriverDescriptor
+    pub dma_rings [MAX_REGISTERED_DRIVERS]DriverDmaRing
+    pub irq_routes [MAX_REGISTERED_DRIVERS]DriverIrqRoute
+    pub events [DRV_EVENT_RING_CAP]DriverEvent
 }
 
 static $g_drv_reg DriverRegistry
 static $g_drv_inited bool = false
+static $g_sim_reset_hook usize = usize(0)
+static $g_sim_abort_fences_hook usize = usize(0)
+
+pub fn register_sim_hooks(reset_fn *raw u8, abort_fences_fn *raw u8) {
+    unsafe {
+        g_sim_reset_hook = reset_fn as usize
+        g_sim_abort_fences_hook = abort_fences_fn as usize
+    }
+}
+
+fn drivers_sim_reset_dispatch() {
+    unsafe {
+        if g_sim_reset_hook != usize(0) {
+            f := (g_sim_reset_hook as *raw u8) as fn()
+            f()
+        }
+    }
+}
+
+fn drivers_sim_abort_dma_fences_dispatch(drv_id int) int {
+    unsafe {
+        if g_sim_abort_fences_hook != usize(0) {
+            f := (g_sim_abort_fences_hook as *raw u8) as fn(int) int
+            << f(drv_id)
+        }
+    }
+    << 0
+}
+
+pub fn global_is_inited() bool {
+    unsafe { << g_drv_inited }
+}
+
+pub fn global_reg_ptr() *raw DriverRegistry {
+    unsafe {
+        if !g_drv_inited {
+            g_drv_reg = registry_new()
+            g_drv_inited = true
+        }
+        << ($&g_drv_reg) as *raw DriverRegistry
+    }
+}
 fn empty_descriptor() DriverDescriptor {
     << DriverDescriptor{
         id: u16(0),
@@ -225,10 +266,10 @@ pub fn registry_new() DriverRegistry {
         event_count: 0,
         active_dma_rings: 0,
         active_irq_routes: 0,
-        entries: [24]DriverDescriptor{},
-        dma_rings: [24]DriverDmaRing{},
-        irq_routes: [24]DriverIrqRoute{},
-        events: [16]DriverEvent{}
+        entries: [MAX_REGISTERED_DRIVERS]DriverDescriptor{},
+        dma_rings: [MAX_REGISTERED_DRIVERS]DriverDmaRing{},
+        irq_routes: [MAX_REGISTERED_DRIVERS]DriverIrqRoute{},
+        events: [DRV_EVENT_RING_CAP]DriverEvent{}
     }
     for i in 0:MAX_REGISTERED_DRIVERS {
         reg.entries[i] = empty_descriptor()
@@ -737,7 +778,7 @@ pub fn global_reset() {
     global_class_ops_reset()
     global_devmgr_reset()
     global_drvhost_reset()
-    drivers_sim_reset()
+    drivers_sim_reset_dispatch()
 }
 
 pub fn global_register(name &string, bus u8, dev_class u8, caps u32, mmio_base u64, irq_vec u16) int {
@@ -768,7 +809,7 @@ pub fn global_hotplug_detach(drv_id int) bool {
         ok := reg_hotplug_detach($&g_drv_reg, drv_id)
         if ok {
             _ := global_release_driver_apertures(drv_id)
-            _ := drivers_sim_abort_dma_fences(drv_id)
+            _ := drivers_sim_abort_dma_fences_dispatch(drv_id)
         }
         << ok
     }

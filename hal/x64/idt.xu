@@ -8,10 +8,14 @@ $x64
 #core/sync
 #core/task
 #xuos/drivers
+#xuos/hal
 #xuos/xkernel
 #xuos/hal/pmm
 
 const NUM_ISR_STUBS = 48
+pub const MSIX_DYN_VEC_BASE = 84
+pub const MSIX_DYN_VEC_COUNT = 28
+pub const MSIX_DYN_VEC_LIMIT = 112
 pub const PIT_HZ = 1000
 
 extern "C" {
@@ -31,6 +35,7 @@ extern "C" {
     static os_boot_fb_red_pos u64
     static os_boot_fb_blue_pos u64
     static isr_stub_table u64
+    static msix_dyn_stub_table u64
     static _kernel_end u8
     static _extable_start u8
     static _extable_end u8
@@ -69,6 +74,8 @@ static $idt_table [256]arch.IdtEntry
 static $idtr arch.IdtPointer
 static $g_trap_stats TrapStats
 static $g_msix50_count sync.AtomicU64
+static $g_dyn_msix_counts [MSIX_DYN_VEC_COUNT]u64
+static $g_dyn_msix_hooks [MSIX_DYN_VEC_COUNT]*raw u8
 static $g_extable_recoveries u64 = u64(0)
 @repr("C")
 struct HighmemSeg {
@@ -854,6 +861,20 @@ pub fn trap_handler(tf *raw task.TrapFrame) u64 {
             << tf as u64
         }
 
+        if vec >= u64(MSIX_DYN_VEC_BASE) && vec < u64(MSIX_DYN_VEC_LIMIT) {
+            (*ts).total_irqs += u64(1)
+            d_idx := int(vec) - MSIX_DYN_VEC_BASE
+            _ := arch.atomic_fetch_add_u64(($&g_dyn_msix_counts[d_idx]) as *raw u64, u64(1))
+            _ := drivers.global_devmgr_dispatch_hw_irq(drivers.IRQ_DOMAIN_PCIE_MSIX, u16(vec))
+            _ := xkernel.waitset_notify_irq(u32(vec))
+            if g_dyn_msix_hooks[d_idx] != 0 as *raw u8 {
+                hk := g_dyn_msix_hooks[d_idx] as fn(u16)
+                hk(u16(vec))
+            }
+            _ := apic_eoi_if_active()
+            << tf as u64
+        }
+
         if vec == u64(0x83) {
             (*ts).total_irqs += u64(1)
             << smp_on_lapic_timer_irq(tf)
@@ -896,6 +917,24 @@ pub fn idt_init() {
 
             idt_table[i] = gate
             i += 1
+        }
+
+        msix_table := ((&msix_dyn_stub_table) as *raw u64) as u64
+        $mi := 0
+        while mi < MSIX_DYN_VEC_COUNT {
+            mstub := *((msix_table + u64(mi * 8)) as *raw u64)
+            $mgate := arch.IdtEntry{
+                offset_low: u16(0),
+                selector: u16(0),
+                ist: u8(0),
+                type_attr: u8(0),
+                offset_mid: u16(0),
+                offset_high: u32(0),
+                zero: u32(0)
+            }
+            mgate.set_gate(mstub, u16(0x08), u8(arch.IDT_ATTR_INT32))
+            idt_table[MSIX_DYN_VEC_BASE + mi] = mgate
+            mi += 1
         }
 
         // Load IDTR
@@ -987,4 +1026,103 @@ pub fn idt_msix50_count() u64 {
     unsafe {
         << g_msix50_count.load()
     }
+}
+
+pub fn idt_register_dyn_msix_hook(vec u16, hook fn(u16)) {
+    idx := int(vec) - MSIX_DYN_VEC_BASE
+    if idx < 0 || idx >= MSIX_DYN_VEC_COUNT {
+        <<
+    }
+    unsafe {
+        g_dyn_msix_hooks[idx] = (hook) as *raw u8
+    }
+}
+
+pub fn idt_dyn_msix_count(vec u16) u64 {
+    idx := int(vec) - MSIX_DYN_VEC_BASE
+    if idx < 0 || idx >= MSIX_DYN_VEC_COUNT {
+        << u64(0)
+    }
+    unsafe {
+        << arch.atomic_load_u64(($&g_dyn_msix_counts[idx]) as *raw u64)
+    }
+}
+
+fn x64_program_msix_msg(vec u16, out_addr *raw u64, out_data *raw u32) bool {
+    if int(vec) < 0x50 || int(vec) >= 0xFE {
+        << false
+    }
+    unsafe {
+        if (out_addr as usize) != usize(0) {
+            *out_addr = 0xFEE00000u64 | (u64(apic_bsp_id()) << u64(12))
+        }
+        if (out_data as usize) != usize(0) {
+            *out_data = u32(vec)
+        }
+    }
+    << true
+}
+
+pub fn x64_init_pci_dma_hal() {
+    hal.hal_register_dma_ops(hal.HalDmaOps{
+        coherent: true,
+        cache_line_bytes: u32(64),
+        op_clean_range: arch.dcache_clean_range,
+        op_inval_range: arch.dcache_invalidate_range,
+        op_clean_inval_range: arch.dcache_clean_invalidate_range
+    })
+
+    $ecam_pa := u64(0)
+    $ecam_va := u64(0)
+    $bus_start := u8(0)
+    $bus_end := u8(255)
+    rsdp := x64_find_rsdp()
+    if rsdp != u64(0) {
+        mcfg_pa := acpi.find_mcfg(rsdp)
+        if mcfg_pa != u64(0) {
+            $mcfg_va := mcfg_pa
+            if mcfg_pa >= 0x40000000u64 {
+                mapped := vmm_map_mmio_region(mcfg_pa, u64(4096), false)
+                if mapped != u64(0) {
+                    mcfg_va = mapped
+                }
+            }
+            $mcfg := acpi.McfgInfo{ count: 0, entries: [8]acpi.McfgEntry{} }
+            unsafe {
+                if acpi.parse_mcfg(mcfg_va, ($&mcfg) as *raw acpi.McfgInfo) && mcfg.count > 0 {
+                    e0 := mcfg.entries[0]
+                    if e0.base_addr != u64(0) && e0.end_bus >= e0.start_bus {
+                        nbus := u64(e0.end_bus - e0.start_bus) + u64(1)
+                        $span := nbus * u64(0x100000)
+                        if span > u64(0x10000000) {
+                            span = u64(0x10000000)
+                        }
+                        va := vmm_map_mmio_region(e0.base_addr, span, false)
+                        if va != u64(0) {
+                            ecam_pa = e0.base_addr
+                            ecam_va = va
+                            bus_start = e0.start_bus
+                            bus_end = e0.end_bus
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    hal.hal_register_pci_host(hal.HalPciHostConfig{
+        ecam_pa: ecam_pa,
+        ecam_va: ecam_va,
+        bus_start: bus_start,
+        bus_end: bus_end,
+        has_legacy_io: true,
+        pad0: u8(0),
+        mmio32_alloc_base: u64(0),
+        mmio32_alloc_limit: u64(0),
+        msix_vec_base: u16(MSIX_DYN_VEC_BASE),
+        msix_vec_limit: u16(MSIX_DYN_VEC_LIMIT),
+        msix_doorbell_pa: 0xFEE00000u64,
+        op_map_mmio: vmm_map_mmio_region,
+        op_program_msix_msg: x64_program_msix_msg
+    })
 }

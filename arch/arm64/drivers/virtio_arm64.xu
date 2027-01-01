@@ -19,6 +19,7 @@ $freestanding
 #xuos/hal
 #xuos/hal/pmm
 vnet #xuos/drivers/net
+audhw #xuos/drivers/audio_hw
 a64hal #xuos/arch/arm64/hal
 
 // Display geometry constants (FB_WIDTH..FB_PAGES) live in hal/arch.xu.
@@ -2613,6 +2614,16 @@ pub fn rng_reclaim_kernel() bool {
     }
 }
 
+fn a64_rng_unbind_user(dev_id u16) bool {
+    _ := dev_id
+    << rng_quiesce_for_user_host()
+}
+
+fn a64_rng_rebind_kernel(dev_id u16) bool {
+    _ := dev_id
+    << rng_reclaim_kernel()
+}
+
 pub fn rng_fill_bytes(dst *raw u8, len int) int {
     if (dst as usize) == usize(0) || len <= 0 {
         << 0
@@ -2689,14 +2700,27 @@ pub fn rng_fill_bytes(dst *raw u8, len int) int {
 
 static $g_a64_aud_vol int = 90
 static $g_a64_aud_paused int = 0
+static $g_a64_aud_cls_reg bool = false
+
+pub fn audio_backend() u32 {
+    if audhw.audio_hw_is_ready() {
+        << audhw.audio_hw_backend()
+    }
+    << xkernel.AUDIO_BACKEND_VIRTIO_SND
+}
 
 pub fn audio_write_pcm16(src_pa u64, len int) int {
-    _ := src_pa
     if len <= 0 { << 0 }
-    << len
+    if audhw.audio_hw_is_ready() {
+        << audhw.audio_hw_write_pcm16(src_pa, len)
+    }
+    << len & -4
 }
 
 pub fn audio_ctl(cmd int, arg int) int {
+    if audhw.audio_hw_is_ready() {
+        << audhw.audio_hw_ctl(cmd, arg)
+    }
     unsafe {
         if cmd == 0 {
             << g_a64_aud_vol
@@ -2721,6 +2745,36 @@ pub fn audio_ctl(cmd int, arg int) int {
         }
     }
     << -22
+}
+
+fn a64_cls_audio_write(priv u32, buf_ptr u64, byte_len int) int {
+    _ := priv
+    << audio_write_pcm16(buf_ptr, byte_len)
+}
+
+pub fn a64_register_pci_audio_class() {
+    unsafe {
+        if g_a64_aud_cls_reg { << }
+        g_a64_aud_cls_reg = true
+        n_aud := "pcm0"
+        _ := drivers.global_class_register_audio(u16(1), &n_aud, u32(48000), u8(2), u8(16), u32(0), (a64_cls_audio_write) as *raw u8)
+    }
+}
+
+fn a64_probe_vsnd(dev *raw drivers.DeviceNode) int {
+    $ok := false
+    unsafe { ok = audhw.audio_hw_probe_mmio((*dev).res_base) }
+    if !ok {
+        << -1
+    }
+    unsafe {
+        if !g_a64_aud_cls_reg {
+            g_a64_aud_cls_reg = true
+            n_aud := "pcm0"
+            _ := drivers.global_class_register_audio((*dev).id, &n_aud, u32(48000), u8(2), u8(16), u32(0), (a64_cls_audio_write) as *raw u8)
+        }
+    }
+    << 0
 }
 
 // ===== 5. Unified ARM64 `virt` Platform & VirtIO-MMIO Discovery (XuDF) =====
@@ -2880,6 +2934,7 @@ fn a64_probe_vrng(dev *raw drivers.DeviceNode) int {
     n := "hwrng0"
     unsafe {
         _ := drivers.global_class_register_rng((*dev).id, &n, u32(0), (a64_cls_rng_read) as *raw u8)
+        _ := drivers.global_devmgr_register_handover_hooks((*dev).id, (a64_rng_unbind_user) as *raw u8, (a64_rng_rebind_kernel) as *raw u8)
     }
     << 0
 }
@@ -3050,6 +3105,13 @@ pub fn arm64_init_hardware_drivers() {
                         rng_n := "virtio-mmio-rng"
                         drivers.devmgr_set_node_name($&nd, &rng_n)
                         add_ok = true
+                    } else if dev_id == u32(25) {
+                        nd.dev_class = drivers.DRV_CLASS_AUDIO
+                        nd.power_dom = pd_mmio
+                        nd.caps = drivers.DRV_CAP_DMA | drivers.DRV_CAP_LOW_POWER
+                        snd_n := "virtio-mmio-snd"
+                        drivers.devmgr_set_node_name($&nd, &snd_n)
+                        add_ok = true
                     }
                     if add_ok {
                         _ := drivers.global_devmgr_add_device(vmmio_bus_id, &nd)
@@ -3073,6 +3135,8 @@ pub fn arm64_init_hardware_drivers() {
         a64_reg_vmmio_drv(&d_net, drivers.DRV_CLASS_NET, u16(virtio.VIRTIO_DEV_NET), drivers.DRV_CAP_DMA | drivers.DRV_CAP_SQPOLL_ASYNC, drivers.DRV_MOD_FLAG_USER_HOST, u8(70), u16(304), (a64_probe_vnet) as *raw u8)
         d_rng := "virtio-mmio-rng"
         a64_reg_vmmio_drv(&d_rng, drivers.DRV_CLASS_CRYPTO_RNG, u16(virtio.VIRTIO_DEV_RNG), drivers.DRV_CAP_DMA, u8(0), u8(60), u16(305), (a64_probe_vrng) as *raw u8)
+        d_snd := "virtio-mmio-snd"
+        a64_reg_vmmio_drv(&d_snd, drivers.DRV_CLASS_AUDIO, u16(25), drivers.DRV_CAP_DMA | drivers.DRV_CAP_LOW_POWER, drivers.DRV_MOD_FLAG_LOW_POWER, u8(60), u16(306), (a64_probe_vsnd) as *raw u8)
     }
 
     _ := drivers.global_devmgr_probe_all()

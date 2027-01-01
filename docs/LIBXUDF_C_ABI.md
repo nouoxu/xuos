@@ -157,3 +157,13 @@ void    xudf_exit(uint64_t code);
 3. **Reference Multi-Class DriverHost Binaries**:
    - **x86_64 (`libxudf/examples/virtio_multi_drvhost.c` -> `/bin/virtio_drvhost.elf`)**: Exercises `virtio-net-pci` (SLIRP ARP `10.0.2.15 -> 10.0.2.2`), `virtio-blk-pci` (`MDRV_TAG_ARMED`/`MDRV_TAG_GO` XuFS sync handshake + sector-0 `"XUFS"` verify), `nvme-pcie` (Admin Identify `"xuos0"` + I/O read MBR `0xAA55`), `virtio-gpu-pci` (2D resource + scanout flush), and `virtio-tablet-pci` (`EV_ABS` config probe) at CPL=3.
    - **AArch64 (`libxudf/examples/virtio_arm64_drvhost.c` -> `/bin/virtio_drvhost_arm64.elf`)**: Exercises `virtio-mmio-net`, `virtio-mmio-blk1`, `virtio-mmio-gpu2d`, `virtio-mmio-touch`, and `virtio-mmio-rng` (plus deliberate EL0 crash containment) at EL0 with SMMUv3 bounce checks (`OOB` / `RO` fault trapping + capability attenuation).
+
+## RISC-V 64 Support & ClassOps Proxy Wire Protocol (XuDF v2)
+
+- **3-Architecture Freestanding C ABI Parity**:
+  - `libxudf/src/xudf_x64.c` (`build/libxudf.a`)
+  - `libxudf/src/xudf_arm64.c` (`build/arm64/libxudf_arm64.a`)
+  - `libxudf/src/xudf_riscv64.c` (`build/riscv64/libxudf_riscv64.a`, RV64GC `lp64d` `ecall` ABI with `a7` syscall number and `a0..a5` arguments, `fence iorw,iorw` / `fence ir,ir` / `fence ow,ow` barriers).
+- **Single-Spine `ClassOps` Proxy Structures (`xudf.h`)**:
+  - `xudf_proxy_req_t` (`128` bytes, magic `0x58554450` `"XUDP"`, `96`-byte `inline_data`) and `xudf_proxy_resp_t` (`120` bytes, magic `0x58555052` `"XUPR"`, `96`-byte `inline_data`) match kernel `XuClassProxyReq` / `XuClassProxyResp` byte-for-byte.
+  - Supports `XUDF_PROXY_OP_{READ,WRITE,FLUSH,IOCTL,NET_TX,NET_RX,RNG_READ,AUDIO_WRITE,PING,SHUTDOWN}` and `XUDF_PROXY_FLAG_ZEROCOPY` (`vmo_create_phys_alias` transferred handle).

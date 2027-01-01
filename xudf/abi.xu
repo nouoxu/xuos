@@ -1,0 +1,199 @@
+@xuos/xudf
+
+// Pure-Xu User-Space Driver Framework (`@xuos/xudf`) — Cross-Arch ABI & Protocol Types.
+// Shared identically across `xuos-x64`, `xuos-arm64`, and `riscv64` user-space `.xex`
+// DriverHost binaries, matching `xkernel/syscall.xu`, `drivers/drvhost.xu`, and `libxudf`.
+
+pub const XU_SYS_EXIT           = 0x03000000u64
+pub const XU_SYS_DEBUG_WRITE    = 0x03000003u64
+pub const XU_SYS_SLEEP_NS       = 0x03000004u64
+pub const XU_SYS_HANDLE_DUP     = 0x03000010u64
+pub const XU_SYS_HANDLE_CLOSE   = 0x03000011u64
+pub const XU_SYS_VMAR_FREE      = 0x03000024u64
+pub const XU_SYS_VMAR_MAP_RANGE = 0x03000025u64
+pub const XU_SYS_CHAN_CREATE    = 0x03000030u64
+pub const XU_SYS_CHAN_SEND      = 0x03000031u64
+pub const XU_SYS_CHAN_RECV      = 0x03000032u64
+pub const XU_SYS_WAITSET_CREATE = 0x03000040u64
+pub const XU_SYS_WAITSET_BIND   = 0x03000041u64
+pub const XU_SYS_WAITSET_POLL   = 0x03000042u64
+pub const XU_SYS_WAITSET_WAIT   = 0x03000043u64
+
+pub const XU_SYS_DRV_MAP_MMIO   = 0x030000A0u64
+pub const XU_SYS_DRV_ALLOC_DMA  = 0x030000A1u64
+pub const XU_SYS_DRV_PCI_CFG    = 0x030000A2u64
+pub const XU_SYS_DRV_IRQ_ACK    = 0x030000A3u64
+pub const XU_SYS_DRV_HEARTBEAT  = 0x030000A4u64
+pub const XU_SYS_DRV_INFO       = 0x030000A5u64
+pub const XU_SYS_DRV_FREE_DMA   = 0x030000A6u64
+pub const XU_SYS_DRV_DMA_SYNC   = 0x030000A7u64
+pub const XU_SYS_DRV_UNMAP_MMIO = 0x030000A8u64
+pub const XU_SYS_DRV_PROXY_REG  = 0x030000A9u64
+pub const XU_SYS_DRV_IRQ_BIND   = 0x030000AAu64
+
+pub const SIG_READABLE    = u32(1)
+pub const SIG_WRITABLE    = u32(2)
+pub const SIG_PEER_CLOSED = u32(4)
+pub const SIG_IRQ         = u32(8)
+
+pub const CLASS_BUS          = u8(1)
+pub const CLASS_STORAGE      = u8(2)
+pub const CLASS_DISPLAY      = u8(3)
+pub const CLASS_INPUT        = u8(4)
+pub const CLASS_NET          = u8(5)
+pub const CLASS_AUDIO        = u8(6)
+pub const CLASS_CRYPTO_RNG   = u8(7)
+pub const CLASS_SERIAL       = u8(8)
+pub const CLASS_POWER_SENSOR = u8(9)
+
+pub const PROXY_LIVE_FLAG  = u8(0x80)
+pub const PROXY_CLASS_MASK = u8(0x7F)
+
+pub const RIGHT_READ     = u32(1)
+pub const RIGHT_WRITE    = u32(2)
+pub const RIGHT_TRANSFER = u32(4)
+pub const RIGHT_WAIT     = u32(8)
+pub const RIGHT_MAP      = u32(16)
+pub const RIGHT_DUP      = u32(32)
+pub const RIGHT_ALL      = u32(63)
+
+pub const DMA_RW               = u32(0)
+pub const DMA_RO               = u32(1)
+pub const DMA_WO               = u32(2)
+pub const DMA_BUS_DIRECT       = u32(0x10)
+pub const DMA_SYNC_TO_DEVICE   = u32(1)
+pub const DMA_SYNC_FROM_DEVICE = u32(2)
+
+pub const ERR_OK            = 0
+pub const ERR_NO_MEM        = -1
+pub const ERR_INVALID_ARG   = -2
+pub const ERR_BAD_HANDLE    = -3
+pub const ERR_ACCESS_DENIED = -4
+pub const ERR_NOT_FOUND     = -5
+pub const ERR_WOULD_BLOCK   = -7
+pub const ERR_PEER_CLOSED   = -8
+pub const ERR_BAD_ADDRESS   = -9
+pub const ERR_NOT_SUPPORTED = -11
+pub const ERR_NO_SPACE      = -12
+
+pub const PROXY_REQ_MAGIC      = u32(0x58555032) // "XUP2"
+pub const PROXY_TAG_REQ        = u32(0x58505251) // "XPRQ"
+pub const PROXY_TAG_RESP       = u32(0x58505253) // "XPRS"
+pub const PROXY_OP_BLK_READ    = u32(1)
+pub const PROXY_OP_BLK_WRITE   = u32(2)
+pub const PROXY_OP_BLK_FLUSH   = u32(3)
+pub const PROXY_OP_NET_TX      = u32(4)
+pub const PROXY_OP_NET_RX      = u32(5)
+pub const PROXY_OP_RNG_READ    = u32(6)
+pub const PROXY_OP_AUDIO_WRITE = u32(7)
+pub const PROXY_OP_PING        = u32(8)
+pub const PROXY_OP_SHUTDOWN    = u32(9)
+
+pub const PROXY_FLAG_INLINE = u32(1)
+pub const PROXY_FLAG_VMO_ZC = u32(2)
+pub const PROXY_INLINE_CAP  = 96
+
+pub const XEX_STARTINFO_VA = 0x000000800EE01000u64
+pub const XEX_START_MAGIC  = 0x5452415453584558u64
+
+@repr("C")
+pub struct DrvHostInfo {
+    pub mmio_base u64
+    pub mmio_size u64
+    pub rights u32
+    pub pci_bdf u32
+    pub host_id u16
+    pub dev_id u16
+    pub irq_vec u16
+    pub state u8
+    pub isolation u8
+}
+
+@repr("C")
+pub struct WaitEvent {
+    pub key u64
+    pub signals u32
+    pub pending u32
+}
+
+@repr("C")
+pub struct ProxyReq {
+    pub magic u32
+    pub op u32
+    pub seq u64
+    pub arg0 u64
+    pub byte_len u32
+    pub flags u32
+    pub inline_data [96]u8
+}
+
+@repr("C")
+pub struct ProxyResp {
+    pub magic u32
+    pub status i32
+    pub seq u64
+    pub result_len u32
+    pub flags u32
+    pub inline_data [96]u8
+}
+
+pub fn empty_drv_host_info() DrvHostInfo {
+    << DrvHostInfo{
+        mmio_base: u64(0), mmio_size: u64(0), rights: u32(0), pci_bdf: u32(0),
+        host_id: u16(0), dev_id: u16(0), irq_vec: u16(0), state: u8(0), isolation: u8(0)
+    }
+}
+
+pub fn empty_proxy_req() ProxyReq {
+    << ProxyReq{
+        magic: u32(0), op: u32(0), seq: u64(0), arg0: u64(0),
+        byte_len: u32(0), flags: u32(0), inline_data: [96]u8{}
+    }
+}
+
+pub fn empty_proxy_resp(seq u64) ProxyResp {
+    << ProxyResp{
+        magic: PROXY_REQ_MAGIC, status: i32(0), seq: seq,
+        result_len: u32(0), flags: u32(0), inline_data: [96]u8{}
+    }
+}
+
+pub fn is_sys_err(raw u64) bool {
+    << raw >= 0xFFFFFFFFFFFFF000u64
+}
+
+pub fn sys_rc_to_int(raw u64) int {
+    if raw >= 0xFFFFFFFFFFFFF000u64 {
+        << -int(u64(0) - raw)
+    }
+    << int(raw)
+}
+
+pub fn start_bootstrap_chan_handle() int {
+    unsafe {
+        magic := volatile_read(usize(XEX_STARTINFO_VA) as *raw u64)
+        if magic != XEX_START_MAGIC {
+            << 0
+        }
+        bh := volatile_read(usize(XEX_STARTINFO_VA + u64(32)) as *raw u64)
+        << int(i64(bh))
+    }
+}
+
+pub fn start_cap_handle(idx int) int {
+    if idx < 0 || idx >= 16 {
+        << 0
+    }
+    unsafe {
+        magic := volatile_read(usize(XEX_STARTINFO_VA) as *raw u64)
+        if magic != XEX_START_MAGIC {
+            << 0
+        }
+        cnt := volatile_read(usize(XEX_STARTINFO_VA + u64(40)) as *raw u32)
+        if u32(idx) >= cnt {
+            << 0
+        }
+        hv := volatile_read(usize(XEX_STARTINFO_VA + u64(48) + u64(idx * 8)) as *raw u64)
+        << int(i64(hv))
+    }
+}

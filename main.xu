@@ -4,6 +4,7 @@ $freestanding
 #core/arch
 #core/mem
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/kmeta
 #xuos/xkernel
 #xuos/hal
@@ -28,6 +29,14 @@ vnet #xuos/drivers/net
 
 fn xkernel_hal_log_buf(buf *raw u8, len int) {
     kproc.user_hal_log_buf(buf, len)
+}
+
+fn main_drvproxy_yield() {
+    if kproc.sched_current_xtid() != u32(0) {
+        kproc.sched_sleep(1)
+    } else {
+        arch.pause()
+    }
 }
 
 fn xkernel_hal_log_u64(v u64) {
@@ -113,16 +122,7 @@ fn x64_fb_sync_cursor() {
 }
 
 fn x64_input_poll_hw() {
-    if !bus.xhci_hid_is_ready() { << }
-    $rep := [8]u8{}
-    $n := 0
-    while n < 8 {
-        $got := false
-        unsafe { got = bus.xhci_hid_poll_report(($&rep[0]) as *raw u8) }
-        if !got { <- }
-        unsafe { drv_in.input_inject_usb_kbd_report(($&rep[0]) as *raw u8) }
-        n += 1
-    }
+    bus.xhci_poll_all()
 }
 
 fn x64_rng_fill_bytes(dst *raw u8, len int) int {
@@ -464,6 +464,7 @@ fn main() int {
         x64.serial_put_dec(int(x64.apic_irq0_gsi()))
         x64.serial_puts("; 8259 PIC masked).\n")
     }
+    x64.x64_init_pci_dma_hal()
 
     if !x64.heap_init(256) {
         x64.serial_puts("[BOOT] FATAL: Heap initialization failed.\n")
@@ -494,11 +495,11 @@ fn main() int {
         x64.serial_puts("[BOOT] FATAL: failed to allocate XuCore PMM pool arena.\n")
         x64.kernel_halt_forever()
     }
-    drv_sim_bytes := drivers.drivers_sim_arena_bytes()
+    drv_sim_bytes := drvsim.drivers_sim_arena_bytes()
     if drv_sim_bytes > usize(0) {
         drv_sim_pages := int((drv_sim_bytes + usize(4095)) / usize(4096))
         drv_sim_pa := pmm.pmm_alloc_contiguous(drv_sim_pages)
-        if drv_sim_pa == u64(0) || !drivers.drivers_bind_sim_arena(usize(drv_sim_pa) as *raw u8, usize(drv_sim_pages) * usize(4096)) {
+        if drv_sim_pa == u64(0) || !drvsim.drivers_bind_sim_arena(usize(drv_sim_pa) as *raw u8, usize(drv_sim_pages) * usize(4096)) {
             x64.serial_puts("[BOOT] FATAL: failed to allocate Drivers sim PMM arena.\n")
             x64.kernel_halt_forever()
         }
@@ -532,6 +533,9 @@ fn main() int {
     xkernel.svc_set_active_profile(kconfig.OS_PROFILE_ID)
     xkernel.cap_register_drvhost_ops(drivers.global_drvhost_retain, drivers.global_drvhost_release)
     drivers.devmgr_set_irq_notify_hook((xkernel.waitset_notify_irq) as *raw u8)
+    unsafe {
+        xucore.xucore_init_drvproxy_bridge((main_drvproxy_yield) as *raw u8)
+    }
     x64.serial_puts("[BOOT] XuCore native kernel foundation (RAII/VMO/Caps/Channel/WaitSet) ready.\n")
     macos.commpage_init()
     x64.serial_puts("[BOOT] XNU 64-bit CommPage & Darwin hybrid layer ready.\n")
@@ -552,6 +556,7 @@ fn main() int {
     }
     x64.idt_register_kbd_fallback(drv_in.input_on_kbd_irq)
     x64.idt_register_mouse_fallback(main_mouse_irq_fallback)
+    bus.xhci_register_evdev_hook(drv_in.input_inject_usb_evdev)
     drv_in.input_register_hw_poll_hook(x64_input_poll_hw)
     if bus.xhci_hid_init() && bus.xhci_hid_is_ready() {
         x64.serial_puts("[BOOT] xHCI USB HID Boot Keyboard active.\n")
@@ -679,7 +684,7 @@ fn main() int {
         x64.serial_puts("[BOOT] NIC device not attached.\n")
     }
     if bids.aud_ok {
-        xkernel.audio_master_configure(xkernel.AUDIO_BACKEND_AC97_PCI, u32(48000), u8(2), u8(16))
+        xkernel.audio_master_configure(audio.audio_backend(), u32(48000), u8(2), u8(16))
         x64.serial_puts("[BOOT] Intel AC97 PCI audio driver ready (48000Hz stereo PCM16).\n")
     } else {
         xkernel.audio_master_configure(xkernel.AUDIO_BACKEND_NONE, u32(48000), u8(2), u8(16))

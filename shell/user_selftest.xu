@@ -10,6 +10,7 @@ $!cfg(release)
 #core/sync
 #xuos/kconfig
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/surfaces
 #xuos/surfaces/desktop_ui
 #xuos/surfaces/embedded_ui
@@ -44,6 +45,10 @@ const HWDRV_IPC_TAG_RESP = u32(0x524E4753)
 const HWDRV_OP_GET_ENTROPY = u32(1)
 const HWDRV_OP_CRASH_TEST = u32(2)
 const HWDRV_OP_SHUTDOWN = u32(3)
+const XUDRV_READY_MAGIC = u32(0x58555244)
+const XUDRV_READY_TAG = u32(0x58555254)
+const XUDRV_CTRL_TAG = u32(0x58554354)
+const XUDRV_CTRL_CRASH = u32(0xDEAD)
 const MDRV_TAG_ARMED = u32(0x4D445241)
 const MDRV_TAG_GO = u32(0x4D44474F)
 const MDRV_TAG_RESP = u32(0x4D445250)
@@ -5197,7 +5202,7 @@ pub fn xuv28_self_test() bool {
 }
 
 pub fn xuv29_arch_layers_self_test() bool {
-    if !drivers.self_test() || drivers.global_count() < 5 {
+    if !drvsim.self_test() || drivers.global_count() < 5 {
         << false
     }
     if !surfaces.self_test() || !xkernel.xapp_surface_self_test() {
@@ -5322,7 +5327,7 @@ pub fn xuv30_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_EXEC_SM != u32(1024) ||
-       !drivers.self_test() ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !xkernel.xapp_surface_self_test() {
         x64.serial_puts("[XUV30] FAIL pillar4 driver/surface/xapp contract\n")
@@ -5428,7 +5433,7 @@ pub fn xuv31_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_SHELL_ZUC != u32(2048) ||
-       !drivers.self_test() ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -5538,7 +5543,7 @@ pub fn xuv32_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_SHELL_ZUC != u32(2048) ||
-       !drivers.self_test() ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -5649,7 +5654,7 @@ pub fn xuv33_self_test() bool {
 
     if xkernel.XEX_CO_FLAG_SYSFS_SECP != u32(8192) ||
        drivers.global_active_power_domains() < 3 ||
-       !drivers.self_test() ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -5765,7 +5770,7 @@ pub fn xuv34_self_test() bool {
     if xkernel.XEX_CO_FLAG_BUS_P256 != u32(16384) ||
        drivers.global_match_rule_count() < 5 ||
        drivers.global_aperture_count() < 3 ||
-       !drivers.self_test() ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -5879,8 +5884,8 @@ pub fn xuv35_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_FENCE_P384 != u32(32768) ||
-       drivers.global_dma_timeline_count() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_dma_timeline_count() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -5995,7 +6000,7 @@ pub fn xuv36_self_test() bool {
 
     if xkernel.XEX_CO_FLAG_IOMMU_P521 != u32(65536) ||
        drivers.global_iommu_domain_count() < 2 ||
-       !drivers.self_test() ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6109,9 +6114,9 @@ pub fn xuv37_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_SUSPEND_X448 != u32(131072) ||
-       drivers.global_suspend_snapshot_count() < 2 ||
-       drivers.global_dirty_bitmap_count() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_suspend_snapshot_count() < 2 ||
+       drvsim.global_dirty_bitmap_count() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6225,9 +6230,9 @@ pub fn xuv38_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_QOS_ED448 != u32(262144) ||
-       drivers.global_qos_policy_count() < 2 ||
-       drivers.global_isolated_fault_count() != 0 ||
-       !drivers.self_test() ||
+       drvsim.global_qos_policy_count() < 2 ||
+       drvsim.global_isolated_fault_count() != 0 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6341,10 +6346,10 @@ pub fn xuv39_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_RAS_RISTRETTO != u32(524288) ||
-       drivers.global_clk_gate_count() < 2 ||
-       drivers.global_fw_ab_pair_count() < 1 ||
-       drivers.global_ras_ue_isolated_count() != 0 ||
-       !drivers.self_test() ||
+       drvsim.global_clk_gate_count() < 2 ||
+       drvsim.global_fw_ab_pair_count() < 1 ||
+       drvsim.global_ras_ue_isolated_count() != 0 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6458,9 +6463,9 @@ pub fn xuv40_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_PMU_BLAKE2B != u32(1048576) ||
-       drivers.global_opp_domain_count() < 2 ||
-       drivers.global_pmu_overflow_count() != u32(0) ||
-       !drivers.self_test() ||
+       drvsim.global_opp_domain_count() < 2 ||
+       drvsim.global_pmu_overflow_count() != u32(0) ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6574,10 +6579,10 @@ pub fn xuv41_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_PCIE_XCHACHA != u32(2097152) ||
-       drivers.global_sriov_pf_count() < 2 ||
-       drivers.global_sriov_active_vf_count() < 2 ||
-       drivers.global_sriov_flr_count() != u32(0) ||
-       !drivers.self_test() ||
+       drvsim.global_sriov_pf_count() < 2 ||
+       drvsim.global_sriov_active_vf_count() < 2 ||
+       drvsim.global_sriov_flr_count() != u32(0) ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6691,11 +6696,11 @@ pub fn xuv42_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_CXL_HKDF != u32(4194304) ||
-       drivers.global_cxl_dev_count() < 2 ||
-       drivers.global_cxl_active_decoder_count() < 2 ||
-       drivers.global_cxl_poison_count() != 0 ||
-       drivers.global_cxl_active_extent_count() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_cxl_dev_count() < 2 ||
+       drvsim.global_cxl_active_decoder_count() < 2 ||
+       drvsim.global_cxl_poison_count() != 0 ||
+       drvsim.global_cxl_active_extent_count() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6805,8 +6810,8 @@ pub fn xuv43_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_UFSHCI_KMAC != u32(8388608) ||
-       drivers.global_ufshci_active_ctrls() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_ufshci_active_ctrls() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -6916,8 +6921,8 @@ pub fn xuv44_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_NVME_ZNS_CMAC_SIV != u32(16777216) ||
-       drivers.global_zns_active_namespaces() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_zns_active_namespaces() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7027,8 +7032,8 @@ pub fn xuv45_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_VIRTIO_FS_GCMSIV_KW != u32(33554432) ||
-       drivers.global_virtio_fs_active_mounts() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_virtio_fs_active_mounts() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7138,8 +7143,8 @@ pub fn xuv46_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_VIRTIO_VSOCK_BLAKE2S_OCB3 != u32(67108864) ||
-       drivers.global_virtio_vsock_active_transports() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_virtio_vsock_active_transports() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7250,8 +7255,8 @@ pub fn xuv47_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_VIRTIO_IOMMU_SIPHASH_EAX != u32(134217728) ||
-       drivers.global_virtio_iommu_active_instances() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_virtio_iommu_active_instances() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7362,8 +7367,8 @@ pub fn xuv48_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_VIRTIO_CRYPTO_ASCON != u32(268435456) ||
-       drivers.global_virtio_crypto_active_instances() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_virtio_crypto_active_instances() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7474,8 +7479,8 @@ pub fn xuv49_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_VIRTIO_MEM_XTS_RMD160 != u32(536870912) ||
-       drivers.global_virtio_mem_active_instances() < 2 ||
-       !drivers.self_test() ||
+       drvsim.global_virtio_mem_active_instances() < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7585,9 +7590,9 @@ pub fn xuv50_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_VIRTIO_PMEM_XSALSA_SHA512T != u32(1073741824) ||
-       drivers.global_virtio_pmem_active_instances() < 2 ||
-       drivers.global_virtio_pmem_total_flushes() < u32(2) ||
-       !drivers.self_test() ||
+       drvsim.global_virtio_pmem_active_instances() < 2 ||
+       drvsim.global_virtio_pmem_total_flushes() < u32(2) ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7697,9 +7702,9 @@ pub fn xuv51_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG_VIRTIO_SND_KT128_DRBG != u32(2147483648) ||
-       drivers.global_virtio_snd_active_instances() < 2 ||
-       drivers.global_virtio_snd_total_frames() < u64(1024) ||
-       !drivers.self_test() ||
+       drvsim.global_virtio_snd_active_instances() < 2 ||
+       drvsim.global_virtio_snd_total_frames() < u64(1024) ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7809,8 +7814,8 @@ pub fn xuv52_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG2_VIRTIO_GPIO_TUPLE_FF1 != u32(1) ||
-       int(drivers.global_virtio_gpio_active_instances()) < 2 ||
-       !drivers.self_test() ||
+       int(drvsim.global_virtio_gpio_active_instances()) < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -7921,8 +7926,8 @@ pub fn xuv53_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG2_VIRTIO_I2C_KMAC_FF3_1 != u32(2) ||
-       int(drivers.global_virtio_i2c_active_instances()) < 2 ||
-       !drivers.self_test() ||
+       int(drvsim.global_virtio_i2c_active_instances()) < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -8033,8 +8038,8 @@ pub fn xuv54_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG2_VIRTIO_CAN_AEGIS_CTRDRBG != u32(4) ||
-       int(drivers.global_virtio_can_active_instances()) < 2 ||
-       !drivers.self_test() ||
+       int(drvsim.global_virtio_can_active_instances()) < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -8145,8 +8150,8 @@ pub fn xuv55_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG2_VIRTIO_SPI_HASHDRBG_KBKDF != u32(8) ||
-       int(drivers.global_virtio_spi_active_instances()) < 2 ||
-       !drivers.self_test() ||
+       int(drvsim.global_virtio_spi_active_instances()) < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -8253,8 +8258,8 @@ pub fn xuv56_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG2_VIRTIO_RTC_ASCONCXOF_KDM56C != u32(16) ||
-       int(drivers.global_virtio_rtc_active_instances()) < 2 ||
-       !drivers.self_test() ||
+       int(drvsim.global_virtio_rtc_active_instances()) < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -8360,8 +8365,8 @@ pub fn xuv57_self_test() bool {
     }
 
     if xkernel.XEX_CO_FLAG2_VIRTIO_SCMI_H2C9380_HPKEKDF != u32(32) ||
-       int(drivers.global_virtio_scmi_active_instances()) < 2 ||
-       !drivers.self_test() ||
+       int(drvsim.global_virtio_scmi_active_instances()) < 2 ||
+       !drvsim.self_test() ||
        !surfaces.self_test() ||
        !embedded_ui.self_test() ||
        !mobile_ui.self_test() ||
@@ -10428,6 +10433,244 @@ pub fn hwdrv_self_test() bool {
         x64.serial_puts("[HWDRV] rc=0 PASS\n")
     } else {
         x64.serial_puts("[HWDRV] rc=1 FAIL\n")
+    }
+    << all_ok
+}
+
+@repr("C")
+struct XuDrvLiveReady {
+    magic u32
+    proxy_idx i32
+    host_id u16
+    dev_id u16
+    irq_vec u16
+    q_size u16
+}
+
+pub fn xudf_live_self_test() bool {
+    _ := kproc.sched_gc_dead_users()
+    free_before := pmm.pmm_free_frames()
+    p0 := xkernel.proc_active_count()
+    ht0 := xkernel.handle_table_active_count()
+    ch0 := xkernel.chan_active_pairs()
+    ws0 := xkernel.waitset_active_count()
+
+    $reqs0 := u64(0)
+    $zc0 := u64(0)
+    $fb0 := u64(0)
+    drivers.global_drvhost_proxy_stats($&reqs0, $&zc0, $&fb0)
+
+    $dn := drivers.empty_device_node()
+    $rng_name := "virtio-rng-pci"
+    did := drivers.global_devmgr_find_by_name(&rng_name)
+    have_dev := did != u16(0) &&
+                drivers.global_devmgr_get_device_by_id(did, $&dn) &&
+                dn.state == drivers.DEV_STATE_ACTIVE &&
+                !dn.is_io_port &&
+                dn.res_base != u64(0) &&
+                dn.res_size >= u64(4096) &&
+                dn.irq_line == u16(0x52) &&
+                x64.apic_ioapic_is_active()
+
+    $inline_ok := false
+    $zc_ok := false
+    $fallback_ok := false
+    $distinct_zc := 0
+    $reqs_delta := u64(0)
+    $zc_delta := u64(0)
+    $fb_delta := u64(0)
+
+    if have_dev {
+        pb := u8((dn.bus_addr >> u32(16)) & u32(0xFF))
+        pd := u8((dn.bus_addr >> u32(8)) & u32(0x1F))
+        pf := u8(dn.bus_addr & u32(7))
+
+        msix_armed := bus.pci_enable_msix_entry(pb, pd, pf, u16(0), u8(0x52), x64.apic_bsp_id(), 0 as *raw u64, 0 as *raw u8)
+
+        exe_s := "/bin/xudrv_rng.xex"
+        aid_s := "org.xulang.drv_rng_xu"
+        $exe_b := [32]u8{}
+        $aid_b := [32]u8{}
+        for i in 0:exe_s.len { exe_b[i] = u8(exe_s[i] & 255) }
+        for j in 0:aid_s.len { aid_b[j] = u8(aid_s[j] & 255) }
+
+        rights := drivers.DRV_CAP_RIGHT_MMIO_RW | drivers.DRV_CAP_RIGHT_IRQ_WAIT |
+                  drivers.DRV_CAP_RIGHT_DMA_MAP | drivers.DRV_CAP_RIGHT_DMA_BUS_DIRECT |
+                  drivers.DRV_CAP_RIGHT_IPC_SERVE | drivers.DRV_CAP_RIGHT_PCI_CFG
+
+        h_name := "host-xudf-xex"
+        hid := drivers.global_drvhost_register(
+            dn.id, &h_name, drivers.DRV_ISOLATION_USER_HOST,
+            u32(95), u32(0x805), rights,
+            dn.res_base, dn.res_size,
+            drivers.IRQ_DOMAIN_PCIE_MSIX, u16(0x52), u16(0)
+        )
+        $ep_srv := u32(0)
+        $ep_cli := u32(0)
+        $ch_ok := false
+        unsafe {
+            ch_ok = xkernel.chan_create_pair_raw(($&ep_srv) as *raw u32, ($&ep_cli) as *raw u32) == xkernel.KERR_OK
+        }
+        if msix_armed && hid != u16(0) && ch_ok {
+            $pid := u32(0)
+            $tid := -1
+            unsafe {
+                tid = kproc.user_spawn_drvhost_async(
+                    ($&exe_b[0]) as *raw u8, exe_s.len,
+                    hid, xkernel.RIGHT_ALL,
+                    ep_srv, xkernel.RIGHT_READ | xkernel.RIGHT_WRITE | xkernel.RIGHT_WAIT,
+                    u64(0), ($&aid_b[0]) as *raw u8, aid_s.len,
+                    ($&pid) as *raw u32
+                )
+            }
+            xkernel.chan_release_ep(ep_srv)
+            if tid > 0 && pid != u32(0) {
+                $rdy := XuDrvLiveReady{
+                    magic: u32(0), proxy_idx: i32(-1),
+                    host_id: u16(0), dev_id: u16(0), irq_vec: u16(0), q_size: u16(0)
+                }
+                $rdy_len := 0
+                unsafe {
+                    rdy_len = hwdrv_chan_recv_wait(ep_cli, XUDRV_READY_TAG, ($&rdy) as *raw u8, sizeof(XuDrvLiveReady), u64(2500))
+                }
+                if rdy_len == sizeof(XuDrvLiveReady) && rdy.magic == XUDRV_READY_MAGIC &&
+                   rdy.proxy_idx >= i32(0) && rdy.host_id == hid && rdy.dev_id == dn.id {
+                    // 1. Live single-spine ClassOps inline read (32 B <= 96 B)
+                    $ibuf := [32]u8{}
+                    $ir_ok := false
+                    unsafe {
+                        ir_ok = drivers.global_class_rng_read(0, ($&ibuf[0]) as *raw u8, 32)
+                    }
+                    $inz := false
+                    for ii in 0:32 {
+                        if ibuf[ii] != u8(0) { inz = true }
+                    }
+                    inline_ok = ir_ok && inz
+
+                    // 2. Live single-spine ClassOps zero-copy physical-alias VMO read (256 B > 96 B on page-aligned PMM frame)
+                    zc_pa := pmm.pmm_alloc_frame()
+                    if zc_pa != u64(0) {
+                        $zr_ok := false
+                        $seen := [32]u8{}
+                        unsafe {
+                            zc_ptr := x64.vmm_phys_to_hhdm(zc_pa) as *raw u8
+                            for zi in 0:256 {
+                                *(((zc_ptr as usize) + usize(zi)) as *raw u8) = u8(0)
+                            }
+                            zr_ok = drivers.global_class_rng_read(0, zc_ptr, 256)
+                            if zr_ok {
+                                for zj in 0:256 {
+                                    bv := *(((zc_ptr as usize) + usize(zj)) as *raw u8)
+                                    idx_b := int(bv) >> 3
+                                    mask_b := u8(1) << u8(int(bv) & 7)
+                                    if (seen[idx_b] & mask_b) == u8(0) {
+                                        seen[idx_b] = seen[idx_b] | mask_b
+                                        distinct_zc += 1
+                                    }
+                                }
+                            }
+                        }
+                        pmm.pmm_free_frame(zc_pa)
+                        zc_ok = zr_ok && distinct_zc >= 24
+                    }
+                }
+
+                // 3. Abrupt Ring-3 driver crash -> automatic single-spine report_crash + global_devmgr_rebind_kernel fallback
+                $crash_cmd := XUDRV_CTRL_CRASH
+                unsafe {
+                    _ := xkernel.chan_send_raw(ep_cli, XUDRV_CTRL_TAG, ($&crash_cmd) as *raw u8, 4, u32(0))
+                }
+                $ec := u64(0)
+                $sysc := u64(0)
+                $fv := u64(0)
+                $reaped := false
+                unsafe {
+                    reaped = kproc.user_wait_pid_reap(pid, u64(1500), ($&ec) as *raw u64, ($&sysc) as *raw u64, ($&fv) as *raw u64)
+                }
+                _ := bus.pci_disable_msix(pb, pd, pf)
+                $fbuf := [32]u8{}
+                $fr_ok := false
+                unsafe {
+                    fr_ok = drivers.global_class_rng_read(0, ($&fbuf[0]) as *raw u8, 32)
+                }
+                $fnz := false
+                for fi in 0:32 {
+                    if fbuf[fi] != u8(0) { fnz = true }
+                }
+                $dn_after := drivers.empty_device_node()
+                dev_active := drivers.global_devmgr_get_device_by_id(dn.id, $&dn_after) &&
+                              dn_after.state == drivers.DEV_STATE_ACTIVE
+                fallback_ok = reaped && fr_ok && fnz && dev_active
+            } else {
+                _ := bus.pci_disable_msix(pb, pd, pf)
+                _ := entropy.rng_reclaim_kernel()
+            }
+            xkernel.chan_release_ep(ep_cli)
+            _ := drivers.global_drvhost_unregister(hid)
+        } else {
+            if ch_ok {
+                xkernel.chan_release_ep(ep_srv)
+                xkernel.chan_release_ep(ep_cli)
+            }
+            if hid != u16(0) {
+                _ := drivers.global_drvhost_unregister(hid)
+            }
+            _ := bus.pci_disable_msix(pb, pd, pf)
+            _ := entropy.rng_reclaim_kernel()
+        }
+
+        // Confirm kernel ClassOps remains live after host unregister
+        $kpost := [16]u8{}
+        $kp_ok := false
+        unsafe {
+            kp_ok = drivers.global_class_rng_read(0, ($&kpost[0]) as *raw u8, 16)
+        }
+        if !kp_ok {
+            fallback_ok = false
+        }
+    }
+
+    $reqs1 := u64(0)
+    $zc1 := u64(0)
+    $fb1 := u64(0)
+    drivers.global_drvhost_proxy_stats($&reqs1, $&zc1, $&fb1)
+    reqs_delta = reqs1 - reqs0
+    zc_delta = zc1 - zc0
+    fb_delta = fb1 - fb0
+
+    _ := kproc.sched_gc_dead_users()
+    p1 := xkernel.proc_active_count()
+    ht1 := xkernel.handle_table_active_count()
+    ch1 := xkernel.chan_active_pairs()
+    ws1 := xkernel.waitset_active_count()
+    leak := int(free_before) - int(pmm.pmm_free_frames())
+    reclaim_all_ok := leak == 0 && p1 == p0 && ht1 == ht0 && ch1 == ch0 && ws1 == ws0
+
+    all_ok := inline_ok && zc_ok && fallback_ok &&
+              reqs_delta >= u64(3) && zc_delta >= u64(1) && fb_delta >= u64(1) &&
+              reclaim_all_ok
+
+    x64.serial_puts("[XUDF-LIVE] sdk=xudf fmt=xex inline=")
+    if inline_ok { x64.serial_puts("OK") } else { x64.serial_puts("FAIL") }
+    x64.serial_puts(" zc_vmo=")
+    if zc_ok { x64.serial_puts("OK") } else { x64.serial_puts("FAIL") }
+    x64.serial_puts(" auto_rebind=")
+    if fallback_ok { x64.serial_puts("OK") } else { x64.serial_puts("FAIL") }
+    x64.serial_puts(" reqs=")
+    x64.serial_put_dec(int(reqs_delta))
+    x64.serial_puts(" zc_reqs=")
+    x64.serial_put_dec(int(zc_delta))
+    x64.serial_puts(" fallbacks=")
+    x64.serial_put_dec(int(fb_delta))
+    x64.serial_puts(" distinct=")
+    x64.serial_put_dec(distinct_zc)
+    x64.serial_puts(" leak=")
+    x64.serial_put_dec(leak)
+    x64.serial_puts("\n")
+    if all_ok {
+        x64.serial_puts("[XUDF-LIVE] rc=0 PASS\n")
+    } else {
+        x64.serial_puts("[XUDF-LIVE] rc=1 FAIL\n")
     }
     << all_ok
 }

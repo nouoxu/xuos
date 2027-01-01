@@ -2,6 +2,7 @@
 $freestanding
 
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/embedded
 #xuos/kconfig
 #xuos/xkernel
@@ -23,7 +24,7 @@ fn main() int {
     $code := embedded.boot_self_test(log, ticks)
     if code == 0 {
         if kconfig.OS_PROFILE_ID != xkernel.SURFACE_PROFILE_EMBEDDED { code = 35 }
-        else if !drivers.self_test() { code = 32 }
+        else if !drvsim.self_test() { code = 32 }
         else if !surfaces.self_test() { code = 33 }
         else if !embedded_ui.self_test() { code = 34 }
     }

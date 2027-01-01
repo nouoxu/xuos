@@ -16,6 +16,8 @@ $freestanding
 #core/mmu
 #core/sync
 #core/task
+#xuos/drivers
+#xuos/hal
 #xuos/hal/pmm
 #xuos/xkernel
 
@@ -83,6 +85,8 @@ static $g_ram_end u64 = DEFAULT_RAM_END
 static $g_cpu_count int = 1
 static $g_fdt_ok bool = false
 static $g_sbi_ok bool = false
+static $g_rv64_ecam_pa u64 = u64(0)
+static $g_rv64_ecam_size u64 = u64(0)
 static $g_bootargs [256]u8
 static $g_bootargs_len int = 0
 
@@ -402,6 +406,16 @@ pub fn rv64_capture_boot_info() {
                     g_ram_end = end
                 }
             }
+            pcie_compat := "pci-host-ecam-generic"
+            pcie_off := fdt.fdt_find_compatible(g_dtb_pa, &pcie_compat, u64(0))
+            if pcie_off != u64(0) {
+                $epa := u64(0)
+                $esz := u64(0)
+                if fdt.fdt_read_reg(g_dtb_pa, pcie_off, 0, ($&epa) as *raw u64, ($&esz) as *raw u64) && epa != u64(0) {
+                    g_rv64_ecam_pa = epa
+                    g_rv64_ecam_size = esz
+                }
+            }
             $blen := u32(0)
             bptr := fdt.fdt_chosen_bootargs(g_dtb_pa, ($&blen) as *raw u32)
             if bptr != u64(0) && blen > u32(0) {
@@ -574,9 +588,11 @@ pub fn rv64_mmu_init() bool {
         mem.memset(usize(root_pa) as *raw u8, u8(0), 4096)
         mem.memset(usize(l1_ram) as *raw u8, u8(0), 4096)
 
-        // VPN[2] = 0: 1 GiB gigapage covering CLINT / PLIC / UART / VirtIO-MMIO / PCIe MMIO (RW, NX, U=0)
+        // VPN[2] = 0..1: 2 x 1 GiB gigapages covering CLINT / PLIC / UART / VirtIO-MMIO / PCIe ECAM (0x3000_0000)
+        // and PCIe 32-bit MMIO BAR aperture (0x4000_0000..0x7FFF_FFFF) (RW, NX, U=0, shared across user roots)
         mmio_flags := mmu.RV64_PTE_V | mmu.RV64_PTE_R | mmu.RV64_PTE_W | mmu.RV64_PTE_A | mmu.RV64_PTE_D | mmu.RV64_PTE_G
         *sv39_pte_ptr(root_pa, usize(0)) = mmu.rv64_sv39_pte_make(u64(0), mmio_flags)
+        *sv39_pte_ptr(root_pa, usize(1)) = mmu.rv64_sv39_pte_make(0x40000000u64, mmio_flags)
 
         // VPN[2] = 2: 2 MiB megapages for [0x8020_0000, min(g_ram_end, 0xC000_0000))
         //   Leave [0x8000_0000, 0x8020_0000) unmapped so S-mode never touches M-mode OpenSBI PMP RAM.
@@ -1087,6 +1103,8 @@ fn rv64_trap_dispatch(tf *raw task.Rv64TrapFrame) {
                         volatile_write((mbase + u64(0x064)) as *raw u32, ist & u32(3))
                     }
                 }
+                _ := drivers.global_devmgr_dispatch_hw_irq(drivers.IRQ_DOMAIN_RISCV_PLIC, u16(irq))
+                _ := xkernel.waitset_notify_irq(irq)
                 arch.plic_complete(PLIC_BASE_PA, s_ctx, irq)
                 iter += 1
             }
@@ -1229,4 +1247,100 @@ pub fn rv64_umode_call(user_root u64, entry u64, user_sp u64, arg0 u64) u64 {
         arch.rv64_sfence_vma()
         << rc
     }
+}
+
+pub fn rv64_map_mmio_kva(phys_base u64, span u64) u64 {
+    if phys_base == u64(0) || span == u64(0) {
+        << u64(0)
+    }
+    if phys_base < 0x80000000u64 && span <= 0x80000000u64 - phys_base {
+        << phys_base
+    }
+    << u64(0)
+}
+
+fn rv64_map_mmio_span(phys_base u64, span u64) bool {
+    << rv64_map_mmio_kva(phys_base, span) != u64(0)
+}
+
+fn rv64_map_mmio_opts(phys_base u64, span u64, wc bool) u64 {
+    _ := wc
+    << rv64_map_mmio_kva(phys_base, span)
+}
+
+fn rv64_no_msix_msg(vec u16, out_addr *raw u64, out_data *raw u32) bool {
+    _ := vec
+    _ := out_addr
+    _ := out_data
+    << false
+}
+
+fn rv64_entropy_time() u64 {
+    unsafe { << arch.rv64_read_time() }
+}
+
+pub fn rv64_init_early_hal() {
+    hal.arch_register_platform(hal.ArchPlatformOps{
+        arch_id: hal.ARCH_ID_RISCV64,
+        page_size: 4096,
+        op_current_cpu_idx: rv64_current_cpu_idx,
+        op_ticks: trap_ticks,
+        op_entropy_cycle: rv64_entropy_time,
+        op_power_off: rv64_power_off,
+        op_reboot: rv64_reboot,
+        op_serial_putc: serial_putc,
+        op_serial_put_buf: serial_put_buf,
+        op_map_mmio_span: rv64_map_mmio_span
+    })
+    hal.arch_register_hhdm_ops(rv64_pa_to_kva, rv64_kva_to_pa)
+    hal.arch_register_mmio_kva_mapper(rv64_map_mmio_kva)
+    hal.hal_register_dma_ops(hal.HalDmaOps{
+        coherent: true,
+        cache_line_bytes: u32(64),
+        op_clean_range: arch.dcache_clean_range,
+        op_inval_range: arch.dcache_invalidate_range,
+        op_clean_inval_range: arch.dcache_clean_invalidate_range
+    })
+
+    $ecam_pa := u64(0)
+    $ecam_va := u64(0)
+    $bus_end := u8(31)
+    unsafe {
+        $cand_pa := g_rv64_ecam_pa
+        $cand_sz := g_rv64_ecam_size
+        if cand_pa == u64(0) {
+            cand_pa = 0x30000000u64
+            cand_sz = 0x10000000u64
+        }
+        if cand_pa >= 0x20000000u64 && cand_pa < 0x40000000u64 {
+            vid := volatile_read(usize(cand_pa) as *raw u16)
+            if vid != u16(0xFFFF) && vid != u16(0) {
+                ecam_pa = cand_pa
+                ecam_va = cand_pa
+                if cand_sz >= u64(0x100000) {
+                    nb := cand_sz / u64(0x100000)
+                    if nb > u64(256) {
+                        bus_end = u8(255)
+                    } else if nb > u64(0) {
+                        bus_end = u8(nb - u64(1))
+                    }
+                }
+            }
+        }
+    }
+    hal.hal_register_pci_host(hal.HalPciHostConfig{
+        ecam_pa: ecam_pa,
+        ecam_va: ecam_va,
+        bus_start: u8(0),
+        bus_end: bus_end,
+        has_legacy_io: false,
+        pad0: u8(0),
+        mmio32_alloc_base: 0x40000000u64,
+        mmio32_alloc_limit: 0x7EFF0000u64,
+        msix_vec_base: u16(0),
+        msix_vec_limit: u16(0),
+        msix_doorbell_pa: u64(0),
+        op_map_mmio: rv64_map_mmio_opts,
+        op_program_msix_msg: rv64_no_msix_msg
+    })
 }

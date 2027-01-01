@@ -115,9 +115,76 @@ static $kbd_ring [KBD_RING_SIZE]u8
 static $ev_ring [EV_RING_SIZE]InputEventRec
 static $g_input_hw_poll_hook *raw u8
 static $g_usb_prev_keys [6]u8
+static $g_usb_rel_dx int = 0
+static $g_usb_rel_dy int = 0
+static $g_usb_abs_x int = 0
+static $g_usb_abs_y int = 0
+static $g_usb_has_abs int = 0
+static $g_usb_wheel int = 0
+static $g_usb_btns int = 0
 
 pub fn input_register_hw_poll_hook(f fn()) {
     unsafe { g_input_hw_poll_hook = (f) as *raw u8 }
+}
+
+/// Receives pointer/tablet/wheel evdev events from cross-arch `@xuos/drivers/usb` (xHCI).
+/// Keyboard reports continue to flow through `input_inject_usb_kbd_report` via `xhci_hid_poll_report`.
+pub fn input_inject_usb_evdev(etype int, code int, val int) {
+    unsafe {
+        if etype == 2 {
+            sval := int(i32(u32(val)))
+            if code == 0 { g_usb_rel_dx += sval }
+            else if code == 1 { g_usb_rel_dy += sval }
+            else if code == 8 { g_usb_wheel += sval }
+            <<
+        }
+        if etype == 3 {
+            fw := int(hal.arch_fb_width())
+            fh := int(hal.arch_fb_height())
+            if code == 0 {
+                g_usb_abs_x = (val * fw) / 32768
+                g_usb_has_abs = 1
+            } else if code == 1 {
+                g_usb_abs_y = (val * fh) / 32768
+                g_usb_has_abs = 1
+            }
+            <<
+        }
+        if etype == 1 {
+            if code < 0x110 || code > 0x112 { << }
+            down := val != 0
+            if code == 0x110 {
+                if down { g_usb_btns = g_usb_btns | 1 } else { g_usb_btns = g_usb_btns & (0xFFFF ^ 1) }
+            } else if code == 0x111 {
+                if down { g_usb_btns = g_usb_btns | 2 } else { g_usb_btns = g_usb_btns & (0xFFFF ^ 2) }
+            } else if code == 0x112 {
+                if down { g_usb_btns = g_usb_btns | 4 } else { g_usb_btns = g_usb_btns & (0xFFFF ^ 4) }
+            }
+            st := input_state()
+            _g := (*st).lock.acquire()
+            mouse_commit_state(st, (*st).mouse_x, (*st).mouse_y, g_usb_btns, 0)
+            <<
+        }
+        if etype == 0 {
+            if g_usb_rel_dx == 0 && g_usb_rel_dy == 0 && g_usb_has_abs == 0 && g_usb_wheel == 0 {
+                <<
+            }
+            st := input_state()
+            _g := (*st).lock.acquire()
+            $nx := (*st).mouse_x + g_usb_rel_dx
+            $ny := (*st).mouse_y + g_usb_rel_dy
+            if g_usb_has_abs != 0 {
+                nx = g_usb_abs_x
+                ny = g_usb_abs_y
+            }
+            wz := g_usb_wheel
+            g_usb_rel_dx = 0
+            g_usb_rel_dy = 0
+            g_usb_has_abs = 0
+            g_usb_wheel = 0
+            mouse_commit_state(st, nx, ny, g_usb_btns, wz)
+        }
+    }
 }
 
 fn input_poll_hw_if_registered() {

@@ -5,14 +5,10 @@ $freestanding
 // Decouples Block, Net, Display, Input, Audio, RNG, and Char/Serial device
 // interfaces from bus/hardware specifics, with per-device quarantine guards
 // for fault isolation and deterministic teardown on hotplug/driver recovery.
+//
+// MAX_CLASS_* capacities live in z_limits_64.xu / z_limits_32.xu.
 
-pub const MAX_CLASS_BLK = 8
-pub const MAX_CLASS_NET = 4
-pub const MAX_CLASS_DISP = 4
-pub const MAX_CLASS_INPUT = 8
-pub const MAX_CLASS_AUDIO = 4
-pub const MAX_CLASS_RNG = 4
-pub const MAX_CLASS_CHAR = 4
+#xuos/hal
 
 pub const BLK_FLAG_RO = u16(1)
 pub const BLK_FLAG_REMOVABLE = u16(2)
@@ -26,6 +22,16 @@ pub const INPUT_KIND_MOUSE = u8(2)
 pub const INPUT_KIND_TOUCH = u8(3)
 pub const INPUT_KIND_TABLET = u8(4)
 pub const INPUT_KIND_COMBO = u8(5)
+
+pub struct ClassBlkSgReq {
+    pub sector u64
+    pub pa_list *raw u64
+    pub count int
+    pub npages int
+    pub priv_id u32
+    pub is_write bool
+    pub pad0 [3]u8
+}
 
 pub struct BlockDevEntry {
     pub total_sectors u64
@@ -141,13 +147,13 @@ pub struct CharDevEntry {
 }
 
 pub struct ClassOpsTable {
-    pub blk [8]BlockDevEntry
-    pub net [4]NetDevEntry
-    pub disp [4]DisplayDevEntry
-    pub input [8]InputDevEntry
-    pub audio [4]AudioDevEntry
-    pub rng [4]RngDevEntry
-    pub chr [4]CharDevEntry
+    pub blk [MAX_CLASS_BLK]BlockDevEntry
+    pub net [MAX_CLASS_NET]NetDevEntry
+    pub disp [MAX_CLASS_DISP]DisplayDevEntry
+    pub input [MAX_CLASS_INPUT]InputDevEntry
+    pub audio [MAX_CLASS_AUDIO]AudioDevEntry
+    pub rng [MAX_CLASS_RNG]RngDevEntry
+    pub chr [MAX_CLASS_CHAR]CharDevEntry
     pub blk_count int
     pub net_count int
     pub disp_count int
@@ -665,14 +671,240 @@ pub fn class_unregister_by_dev(tbl $&ClassOpsTable, dev_id u16) int {
     << n
 }
 
+pub fn class_bind_blk_sg(tbl $&ClassOpsTable, idx int, sg_rw_fn *raw u8) bool {
+    if idx < 0 || idx >= MAX_CLASS_BLK || !tbl.blk[idx].active {
+        << false
+    }
+    tbl.blk[idx].pad_ptr = sg_rw_fn as usize
+    << true
+}
+
+pub fn class_blk_rw_sg_pa(tbl $&ClassOpsTable, idx int, is_write bool, sector u64, count int, pa_list *raw u64, npages int) int {
+    if idx < 0 || idx >= MAX_CLASS_BLK || count <= 0 || npages <= 0 || (pa_list as usize) == usize(0) {
+        << -1
+    }
+    if !tbl.blk[idx].active || tbl.blk[idx].quarantined {
+        << -1
+    }
+    if is_write && (tbl.blk[idx].flags & BLK_FLAG_RO) != u16(0) {
+        << -1
+    }
+    if sector >= tbl.blk[idx].total_sectors || u64(count) > (tbl.blk[idx].total_sectors - sector) {
+        << -1
+    }
+    sec_bytes := int(tbl.blk[idx].sector_bytes)
+    if sec_bytes <= 0 || (4096 % sec_bytes) != 0 {
+        << -1
+    }
+    byte_len := count * sec_bytes
+    if byte_len > npages * 4096 {
+        << -1
+    }
+    $pa0 := u64(0)
+    $contig := true
+    unsafe {
+        pa0 = *pa_list
+        if pa0 == u64(0) {
+            << -1
+        }
+        for pi in 1:npages {
+            pak := *(((pa_list as usize) + usize(pi * 8)) as *raw u64)
+            if pak == u64(0) {
+                << -1
+            }
+            if pak != pa0 + u64(pi * 4096) {
+                contig = false
+            }
+        }
+    }
+    $op := XUDF_PROXY_OP_BLK_READ
+    if is_write {
+        op = XUDF_PROXY_OP_BLK_WRITE
+    }
+    if contig {
+        kva0 := hal.hal_dma_pa_to_kva(pa0)
+        if kva0 != u64(0) {
+            $handled := false
+            prc := global_drvhost_proxy_dispatch(tbl.blk[idx].dev_id, DRV_CLASS_STORAGE, op, sector, usize(kva0) as *raw u8, byte_len, is_write, $&handled)
+            if handled {
+                if prc >= 0 {
+                    if is_write {
+                        tbl.blk[idx].write_ops += u64(1)
+                    } else {
+                        tbl.blk[idx].read_ops += u64(1)
+                    }
+                }
+                << prc
+            }
+        }
+    } else {
+        secs_per_page := 4096 / sec_bytes
+        $rem_secs := count
+        $cur_sec := sector
+        $proxy_active := false
+        for pi in 0:npages {
+            if rem_secs <= 0 {
+                <-
+            }
+            $step_secs := rem_secs
+            if step_secs > secs_per_page {
+                step_secs = secs_per_page
+            }
+            step_bytes := step_secs * sec_bytes
+            $pai := u64(0)
+            unsafe {
+                pai = *(((pa_list as usize) + usize(pi * 8)) as *raw u64)
+            }
+            kvai := hal.hal_dma_pa_to_kva(pai)
+            if kvai == u64(0) {
+                if proxy_active {
+                    << -1
+                }
+                <-
+            }
+            $handled_i := false
+            prci := global_drvhost_proxy_dispatch(tbl.blk[idx].dev_id, DRV_CLASS_STORAGE, op, cur_sec, usize(kvai) as *raw u8, step_bytes, is_write, $&handled_i)
+            if !handled_i {
+                if proxy_active {
+                    << -1
+                }
+                <-
+            }
+            proxy_active = true
+            if prci < step_bytes {
+                << -1
+            }
+            cur_sec += u64(step_secs)
+            rem_secs -= step_secs
+        }
+        if proxy_active && rem_secs == 0 {
+            if is_write {
+                tbl.blk[idx].write_ops += u64(1)
+            } else {
+                tbl.blk[idx].read_ops += u64(1)
+            }
+            << byte_len
+        }
+    }
+    if tbl.blk[idx].pad_ptr != usize(0) {
+        $sg_req := ClassBlkSgReq{
+            sector: sector, pa_list: pa_list, count: count, npages: npages,
+            priv_id: tbl.blk[idx].priv_id, is_write: is_write, pad0: [3]u8{}
+        }
+        $sg_ok := false
+        unsafe {
+            sgf := (tbl.blk[idx].pad_ptr as *raw u8) as fn(*raw ClassBlkSgReq) bool
+            sg_ok = sgf(($&sg_req) as *raw ClassBlkSgReq)
+        }
+        if !sg_ok {
+            << -1
+        }
+        if is_write {
+            tbl.blk[idx].write_ops += u64(1)
+        } else {
+            tbl.blk[idx].read_ops += u64(1)
+        }
+        << byte_len
+    }
+    $rw_ptr := tbl.blk[idx].read_fn
+    if is_write {
+        rw_ptr = tbl.blk[idx].write_fn
+    }
+    if (rw_ptr as usize) == usize(0) {
+        << -1
+    }
+    secs_per_page2 := 4096 / sec_bytes
+    $rem2 := count
+    $sec2 := sector
+    for pi in 0:npages {
+        if rem2 <= 0 {
+            <-
+        }
+        $step2 := rem2
+        if step2 > secs_per_page2 {
+            step2 = secs_per_page2
+        }
+        $pai2 := u64(0)
+        unsafe {
+            pai2 = *(((pa_list as usize) + usize(pi * 8)) as *raw u64)
+        }
+        kvai2 := hal.hal_dma_pa_to_kva(pai2)
+        if kvai2 == u64(0) {
+            << -1
+        }
+        $rci := -1
+        unsafe {
+            f2 := rw_ptr as fn(u32, u64, int, *raw u8) int
+            rci = f2(tbl.blk[idx].priv_id, sec2, step2, usize(kvai2) as *raw u8)
+        }
+        if rci < 0 {
+            << -1
+        }
+        sec2 += u64(step2)
+        rem2 -= step2
+    }
+    if is_write {
+        tbl.blk[idx].write_ops += u64(1)
+    } else {
+        tbl.blk[idx].read_ops += u64(1)
+    }
+    << byte_len
+}
+
 pub fn class_blk_read(tbl $&ClassOpsTable, idx int, sector u64, count int, buf *raw u8) int {
     if idx < 0 || idx >= MAX_CLASS_BLK || count <= 0 || (buf as usize) == usize(0) {
         << -1
     }
-    if !tbl.blk[idx].active || tbl.blk[idx].quarantined || (tbl.blk[idx].read_fn as usize) == usize(0) {
+    if !tbl.blk[idx].active || tbl.blk[idx].quarantined {
         << -1
     }
     if sector >= tbl.blk[idx].total_sectors || u64(count) > (tbl.blk[idx].total_sectors - sector) {
+        << -1
+    }
+    sec_bytes := int(tbl.blk[idx].sector_bytes)
+    if sec_bytes <= 0 {
+        << -1
+    }
+    byte_len := count * sec_bytes
+    $handled := false
+    prc := global_drvhost_proxy_dispatch(tbl.blk[idx].dev_id, DRV_CLASS_STORAGE, XUDF_PROXY_OP_BLK_READ, sector, buf, byte_len, false, $&handled)
+    if handled {
+        if prc >= 0 {
+            tbl.blk[idx].read_ops += u64(1)
+        }
+        << prc
+    }
+    if tbl.blk[idx].pad_ptr != usize(0) && ((buf as usize) & usize(0xFFF)) == usize(0) && byte_len <= 65536 {
+        npages := (byte_len + 4095) / 4096
+        if npages > 0 && npages <= 16 {
+            $pa_arr := [16]u64{}
+            $pa_ok := true
+            for pi in 0:npages {
+                pa := hal.hal_dma_kva_to_pa(u64(buf as usize) + u64(pi * 4096))
+                if pa == u64(0) {
+                    pa_ok = false
+                    <-
+                }
+                pa_arr[pi] = pa
+            }
+            if pa_ok {
+                $sg_ok := false
+                unsafe {
+                    $sg_req := ClassBlkSgReq{
+                        sector: sector, pa_list: ($&pa_arr[0]) as *raw u64, count: count, npages: npages,
+                        priv_id: tbl.blk[idx].priv_id, is_write: false, pad0: [3]u8{}
+                    }
+                    sgf := (tbl.blk[idx].pad_ptr as *raw u8) as fn(*raw ClassBlkSgReq) bool
+                    sg_ok = sgf(($&sg_req) as *raw ClassBlkSgReq)
+                }
+                if sg_ok {
+                    tbl.blk[idx].read_ops += u64(1)
+                    << byte_len
+                }
+            }
+        }
+    }
+    if (tbl.blk[idx].read_fn as usize) == usize(0) {
         << -1
     }
     $rc := -1
@@ -693,10 +925,53 @@ pub fn class_blk_write(tbl $&ClassOpsTable, idx int, sector u64, count int, buf 
     if !tbl.blk[idx].active || tbl.blk[idx].quarantined || (tbl.blk[idx].flags & BLK_FLAG_RO) != u16(0) {
         << -1
     }
-    if (tbl.blk[idx].write_fn as usize) == usize(0) {
+    if sector >= tbl.blk[idx].total_sectors || u64(count) > (tbl.blk[idx].total_sectors - sector) {
         << -1
     }
-    if sector >= tbl.blk[idx].total_sectors || u64(count) > (tbl.blk[idx].total_sectors - sector) {
+    sec_bytes := int(tbl.blk[idx].sector_bytes)
+    if sec_bytes <= 0 {
+        << -1
+    }
+    byte_len := count * sec_bytes
+    $handled := false
+    prc := global_drvhost_proxy_dispatch(tbl.blk[idx].dev_id, DRV_CLASS_STORAGE, XUDF_PROXY_OP_BLK_WRITE, sector, buf, byte_len, true, $&handled)
+    if handled {
+        if prc >= 0 {
+            tbl.blk[idx].write_ops += u64(1)
+        }
+        << prc
+    }
+    if tbl.blk[idx].pad_ptr != usize(0) && ((buf as usize) & usize(0xFFF)) == usize(0) && byte_len <= 65536 {
+        npages := (byte_len + 4095) / 4096
+        if npages > 0 && npages <= 16 {
+            $pa_arr := [16]u64{}
+            $pa_ok := true
+            for pi in 0:npages {
+                pa := hal.hal_dma_kva_to_pa(u64(buf as usize) + u64(pi * 4096))
+                if pa == u64(0) {
+                    pa_ok = false
+                    <-
+                }
+                pa_arr[pi] = pa
+            }
+            if pa_ok {
+                $sg_ok := false
+                unsafe {
+                    $sg_req := ClassBlkSgReq{
+                        sector: sector, pa_list: ($&pa_arr[0]) as *raw u64, count: count, npages: npages,
+                        priv_id: tbl.blk[idx].priv_id, is_write: true, pad0: [3]u8{}
+                    }
+                    sgf := (tbl.blk[idx].pad_ptr as *raw u8) as fn(*raw ClassBlkSgReq) bool
+                    sg_ok = sgf(($&sg_req) as *raw ClassBlkSgReq)
+                }
+                if sg_ok {
+                    tbl.blk[idx].write_ops += u64(1)
+                    << byte_len
+                }
+            }
+        }
+    }
+    if (tbl.blk[idx].write_fn as usize) == usize(0) {
         << -1
     }
     $rc := -1
@@ -714,6 +989,11 @@ pub fn class_blk_flush(tbl &ClassOpsTable, idx int) bool {
     if idx < 0 || idx >= MAX_CLASS_BLK || !tbl.blk[idx].active || tbl.blk[idx].quarantined {
         << false
     }
+    $handled := false
+    prc := global_drvhost_proxy_dispatch(tbl.blk[idx].dev_id, DRV_CLASS_STORAGE, XUDF_PROXY_OP_BLK_FLUSH, u64(0), 0 as *raw u8, 0, false, $&handled)
+    if handled {
+        << prc >= 0
+    }
     if (tbl.blk[idx].flush_fn as usize) == usize(0) {
         << true
     }
@@ -727,7 +1007,18 @@ pub fn class_net_tx(tbl $&ClassOpsTable, idx int, pkt *raw u8, len int) int {
     if idx < 0 || idx >= MAX_CLASS_NET || len <= 0 || (pkt as usize) == usize(0) {
         << -1
     }
-    if !tbl.net[idx].active || tbl.net[idx].quarantined || !tbl.net[idx].link_up || (tbl.net[idx].tx_fn as usize) == usize(0) {
+    if !tbl.net[idx].active || tbl.net[idx].quarantined {
+        << -1
+    }
+    $handled := false
+    prc := global_drvhost_proxy_dispatch(tbl.net[idx].dev_id, DRV_CLASS_NET, XUDF_PROXY_OP_NET_TX, u64(0), pkt, len, true, $&handled)
+    if handled {
+        if prc >= 0 {
+            tbl.net[idx].tx_pkts += u64(1)
+        }
+        << prc
+    }
+    if !tbl.net[idx].link_up || (tbl.net[idx].tx_fn as usize) == usize(0) {
         << -1
     }
     $rc := -1
@@ -745,7 +1036,18 @@ pub fn class_net_rx(tbl $&ClassOpsTable, idx int, buf *raw u8, cap int) int {
     if idx < 0 || idx >= MAX_CLASS_NET || cap <= 0 || (buf as usize) == usize(0) {
         << -1
     }
-    if !tbl.net[idx].active || tbl.net[idx].quarantined || (tbl.net[idx].rx_fn as usize) == usize(0) {
+    if !tbl.net[idx].active || tbl.net[idx].quarantined {
+        << -1
+    }
+    $handled := false
+    prc := global_drvhost_proxy_dispatch(tbl.net[idx].dev_id, DRV_CLASS_NET, XUDF_PROXY_OP_NET_RX, u64(0), buf, cap, false, $&handled)
+    if handled {
+        if prc > 0 {
+            tbl.net[idx].rx_pkts += u64(1)
+        }
+        << prc
+    }
+    if (tbl.net[idx].rx_fn as usize) == usize(0) {
         << -1
     }
     $rc := -1
@@ -791,7 +1093,15 @@ pub fn class_audio_write(tbl &ClassOpsTable, idx int, buf_ptr u64, byte_len int)
     if idx < 0 || idx >= MAX_CLASS_AUDIO || byte_len <= 0 || buf_ptr == u64(0) {
         << -1
     }
-    if !tbl.audio[idx].active || tbl.audio[idx].quarantined || (tbl.audio[idx].write_pcm_fn as usize) == usize(0) {
+    if !tbl.audio[idx].active || tbl.audio[idx].quarantined {
+        << -1
+    }
+    $handled := false
+    prc := global_drvhost_proxy_dispatch(tbl.audio[idx].dev_id, DRV_CLASS_AUDIO, XUDF_PROXY_OP_AUDIO_WRITE, u64(0), usize(buf_ptr) as *raw u8, byte_len, true, $&handled)
+    if handled {
+        << prc
+    }
+    if (tbl.audio[idx].write_pcm_fn as usize) == usize(0) {
         << -1
     }
     unsafe {
@@ -804,7 +1114,19 @@ pub fn class_rng_read(tbl $&ClassOpsTable, idx int, out *raw u8, len int) bool {
     if idx < 0 || idx >= MAX_CLASS_RNG || len <= 0 || (out as usize) == usize(0) {
         << false
     }
-    if !tbl.rng[idx].active || tbl.rng[idx].quarantined || (tbl.rng[idx].read_rng_fn as usize) == usize(0) {
+    if !tbl.rng[idx].active || tbl.rng[idx].quarantined {
+        << false
+    }
+    $handled := false
+    prc := global_drvhost_proxy_dispatch(tbl.rng[idx].dev_id, DRV_CLASS_CRYPTO_RNG, XUDF_PROXY_OP_RNG_READ, u64(0), out, len, false, $&handled)
+    if handled {
+        if prc == len {
+            tbl.rng[idx].bytes_served += u64(len)
+            << true
+        }
+        << false
+    }
+    if (tbl.rng[idx].read_rng_fn as usize) == usize(0) {
         << false
     }
     $ok := false
@@ -901,6 +1223,16 @@ pub fn global_class_set_quarantine_by_dev(dev_id u16, q bool) int {
 pub fn global_class_unregister_by_dev(dev_id u16) int {
     ensure_global_class_ops()
     unsafe { << class_unregister_by_dev($&g_class_ops, dev_id) }
+}
+
+pub fn global_class_bind_blk_sg(idx int, sg_rw_fn *raw u8) bool {
+    ensure_global_class_ops()
+    unsafe { << class_bind_blk_sg($&g_class_ops, idx, sg_rw_fn) }
+}
+
+pub fn global_class_blk_rw_sg_pa(idx int, is_write bool, sector u64, count int, pa_list *raw u64, npages int) int {
+    ensure_global_class_ops()
+    unsafe { << class_blk_rw_sg_pa($&g_class_ops, idx, is_write, sector, count, pa_list, npages) }
 }
 
 pub fn global_class_blk_read(idx int, sector u64, count int, buf *raw u8) int {

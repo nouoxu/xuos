@@ -318,6 +318,31 @@ void xudf_log(uint32_t level, const char *msg, size_t len) {
     );
 }
 
+void *xudf_vmo_map(int32_t vmo_h, uint32_t start_page, uint32_t page_count, uint32_t rights) {
+    uint64_t rc = xu_syscall5(
+        XU_SYS_VMAR_MAP_RANGE,
+        (uint64_t)(int64_t)vmo_h,
+        (uint64_t)start_page,
+        (uint64_t)page_count,
+        (uint64_t)rights,
+        0
+    );
+    if (xu_is_err_u64(rc)) {
+        return (void *)0;
+    }
+    return (void *)(uintptr_t)rc;
+}
+
+int32_t xudf_vmo_unmap(void *va, size_t len) {
+    uint64_t rc = xu_syscall5(
+        XU_SYS_VMAR_FREE,
+        (uint64_t)(uintptr_t)va,
+        (uint64_t)len,
+        0, 0, 0
+    );
+    return (int32_t)(int64_t)rc;
+}
+
 __attribute__((noreturn)) void xudf_exit(uint64_t code) {
     (void)xu_syscall5(XU_SYS_EXIT, code, 0, 0, 0, 0);
     for (;;) {

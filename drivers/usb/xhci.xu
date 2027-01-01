@@ -1,0 +1,1505 @@
+@xuos/drivers/usb
+$freestanding
+
+// Unified Cross-Architecture PCIe xHCI USB 3.0 Host, Hub & Composite HID Driver (`@xuos/drivers/usb`).
+// Promoted from ARM64 + x86_64 xHCI superset over `@xuos/hal`:
+// - Dynamic PMM DMA allocations (zero hardcoded physical addresses!) + DMA cache coherency
+// - BIOS-to-OS `USBLEGSUP` handoff & Scratchpad Buffer Array (`max_sb`)
+// - USB 2.0/3.0 Hub + Transaction Translator (`tt_slot`/`tt_port`, `route_str`)
+// - Composite HID + Report Descriptor parser (Keyboard, Relative Mouse, Absolute Tablet, Wheel)
+// - Endpoint stall recovery (`RESET_EP` + `SET_TR_DEQ`) & hot-port / hub rescan
+
+#core/arch
+#core/mem
+#core/pci
+#core/sync
+#xuos/hal
+pmm #xuos/hal/pmm
+
+pub const XHCI_PCI_CLASS    = u8(0x0C)
+pub const XHCI_PCI_SUBCLASS = u8(0x03)
+pub const XHCI_PCI_PROG_IF  = u8(0x30)
+
+const XHCI_CAP_CAPLENGTH   = u64(0x00)
+const XHCI_CAP_HCSPARAMS1  = u64(0x04)
+const XHCI_CAP_HCSPARAMS2  = u64(0x08)
+const XHCI_CAP_HCCPARAMS1  = u64(0x10)
+const XHCI_CAP_DBOFF       = u64(0x14)
+const XHCI_CAP_RTSOFF      = u64(0x18)
+
+const XHCI_OP_USBCMD       = u64(0x00)
+const XHCI_OP_USBSTS       = u64(0x04)
+const XHCI_OP_CRCR         = u64(0x18)
+const XHCI_OP_DCBAAP       = u64(0x30)
+const XHCI_OP_CONFIG       = u64(0x38)
+const XHCI_OP_PORTSC_BASE  = u64(0x400)
+const XHCI_PORT_STRIDE     = u64(0x10)
+
+const XHCI_CMD_RS          = u32(0x01)
+const XHCI_CMD_HCRST       = u32(0x02)
+const XHCI_STS_HCH         = u32(0x01)
+const XHCI_STS_CNR         = u32(0x800)
+
+const XHCI_IR0_OFF         = u64(0x20)
+const XHCI_IR_IMAN         = u64(0x00)
+const XHCI_IR_ERSTSZ       = u64(0x08)
+const XHCI_IR_ERSTBA       = u64(0x10)
+const XHCI_IR_ERDP         = u64(0x18)
+
+const XHCI_TRB_CYCLE       = u32(0x01)
+const XHCI_TRB_TC          = u32(0x02)
+const XHCI_TRB_IOC         = u32(0x20)
+const XHCI_TRB_IDT         = u32(0x40)
+const XHCI_TRB_DIR_IN      = u32(0x10000)
+const XHCI_TRB_TRT_IN      = u32(0x30000)
+
+const XHCI_TRB_TYPE_NORMAL      = u32(1)
+const XHCI_TRB_TYPE_SETUP       = u32(2)
+const XHCI_TRB_TYPE_DATA        = u32(3)
+const XHCI_TRB_TYPE_STATUS      = u32(4)
+const XHCI_TRB_TYPE_LINK        = u32(6)
+const XHCI_TRB_TYPE_ENABLE_SLOT = u32(9)
+const XHCI_TRB_TYPE_ADDR_DEV    = u32(11)
+const XHCI_TRB_TYPE_CONFIG_EP   = u32(12)
+const XHCI_TRB_TYPE_EVAL_CTX    = u32(13)
+const XHCI_TRB_TYPE_RESET_EP    = u32(14)
+const XHCI_TRB_TYPE_SET_TR_DEQ  = u32(16)
+const XHCI_TRB_TYPE_NOOP        = u32(23)
+const XHCI_TRB_TYPE_XFER_EVT    = u32(32)
+const XHCI_TRB_TYPE_CMD_COMP    = u32(33)
+const XHCI_TRB_TYPE_PORT_CHG    = u32(34)
+
+const XHCI_CC_SUCCESS   = u32(1)
+const XHCI_CC_SHORT_PKT = u32(13)
+
+const XHCI_RING_TRBS    = 64
+const XHCI_TRB_BYTES    = 16
+const XHCI_POLL_SPINS   = 10000000
+pub const MAX_XHCI_CTRLS    = 2
+pub const MAX_XHCI_HID_DEVS = 12
+pub const MAX_XHCI_HUBS     = 4
+
+pub struct UsbXhciHidInfo {
+    pub active int
+    pub kind int
+    pub slot_id u32
+    pub root_port u32
+    pub speed u32
+    pub vid u16
+    pub pid u16
+    pub if_class u8
+    pub if_sub u8
+    pub if_proto u8
+    pub cfg_val u8
+    pub dci u32
+    pub max_pkt u32
+}
+
+struct UsbXhciHidDev {
+    active int
+    kind int
+    slot_id u32
+    root_port u32
+    speed u32
+    vid u16
+    pid u16
+    if_class u8
+    if_sub u8
+    if_proto u8
+    cfg_val u8
+    dci u32
+    max_pkt u32
+    int_ring_kva u64
+    int_buf_kva u64
+    int_idx u32
+    int_pcs u32
+    last_trb_pa u64
+    prev_btns int
+    prev_keys [8]u8
+    layout UsbHidLayout
+}
+
+struct UsbXhciHub {
+    active int
+    slot_id u32
+    ep0_kva u64
+    ep0_idx u32
+    ep0_pcs u32
+    data_kva u64
+    root_port u32
+    route_str u32
+    speed u32
+    tt_slot u32
+    tt_port u32
+    nbr_ports int
+    depth int
+    port_bound [16]u8
+}
+
+struct UsbIfHidCand {
+    if_num u8
+    if_sub u8
+    if_proto u8
+    ep_addr u8
+    ep_mps u32
+    ep_iv u32
+    hid_rdesc_len u32
+}
+
+struct UsbXhciCtrl {
+    ready int
+    verbose bool
+    bus u8
+    dev u8
+    func u8
+    hci_version u16
+    bar0_va u64
+    op_base u64
+    db_base u64
+    ir0 u64
+    csz u64
+    max_slots u32
+    max_ports u32
+    first_slot_id u32
+    dcbaa_kva u64
+    cmd_ring_kva u64
+    evt_ring_kva u64
+    cmd_idx u32
+    cmd_pcs u32
+    evt_idx u32
+    evt_ccs u32
+    port_bound [64]u8
+    hid_cnt int
+    hids [MAX_XHCI_HID_DEVS]UsbXhciHidDev
+    hub_cnt int
+    hubs [MAX_XHCI_HUBS]UsbXhciHub
+    last_rescan_ticks u64
+    lock sync.IrqSpinlock
+}
+
+static $g_xhcis [MAX_XHCI_CTRLS]UsbXhciCtrl
+static $g_xhci_cnt int = 0
+
+fn xhci_r32(base u64, off u64) u32 {
+    unsafe { << volatile_read(usize(base + off) as *raw u32) }
+}
+
+fn xhci_w32(base u64, off u64, val u32) {
+    unsafe { volatile_write(usize(base + off) as *raw u32, val) }
+}
+
+fn xhci_w64(base u64, off u64, val u64) {
+    xhci_w32(base, off, u32(val & u64(0xFFFFFFFF)))
+    xhci_w32(base, off + u64(4), u32(val >> u64(32)))
+}
+
+fn xhci_sleep_ms(ms int) {
+    if ms <= 0 { << }
+    t0 := hal.arch_ticks()
+    $max_spins := ms * 200000
+    if max_spins > 15000000 { max_spins = 15000000 }
+    if max_spins < 50000 { max_spins = 50000 }
+    $spins := 0
+    while spins < max_spins {
+        now := hal.arch_ticks()
+        if now > t0 && (now - t0) >= u64(ms) {
+            <<
+        }
+        arch.pause()
+        spins += 1
+    }
+}
+
+fn xhci_wait_bits(base u64, off u64, mask u32, want u32) bool {
+    $spins := 0
+    while spins < XHCI_POLL_SPINS {
+        if (xhci_r32(base, off) & mask) == want {
+            << true
+        }
+        arch.pause()
+        spins += 1
+    }
+    << (xhci_r32(base, off) & mask) == want
+}
+
+fn xhci_bios_handoff(bar0_va u64, hcc1 u32) {
+    xecp := u64((hcc1 >> u32(16)) & u32(0xFFFF)) * u64(4)
+    if xecp == u64(0) { << }
+    $off := xecp
+    $hops := 0
+    while hops < 32 {
+        cap := xhci_r32(bar0_va, off)
+        cid := cap & u32(0xFF)
+        nxt := u64((cap >> u32(8)) & u32(0xFF)) * u64(4)
+        if cid == u32(1) {
+            if (cap & (u32(1) << u32(16))) != u32(0) {
+                xhci_w32(bar0_va, off, cap | (u32(1) << u32(24)))
+                $t := 0
+                while t < 100 && (xhci_r32(bar0_va, off) & (u32(1) << u32(16))) != u32(0) {
+                    xhci_sleep_ms(1)
+                    t += 1
+                }
+            }
+            <<
+        }
+        if nxt == u64(0) { <- }
+        off += nxt
+        hops += 1
+    }
+}
+
+fn xhci_reset_hc(op_base u64) bool {
+    if !xhci_wait_bits(op_base, XHCI_OP_USBSTS, XHCI_STS_CNR, u32(0)) {
+        << false
+    }
+    cmd := xhci_r32(op_base, XHCI_OP_USBCMD)
+    if (cmd & XHCI_CMD_RS) != u32(0) {
+        xhci_w32(op_base, XHCI_OP_USBCMD, cmd ^ XHCI_CMD_RS)
+    }
+    if !xhci_wait_bits(op_base, XHCI_OP_USBSTS, XHCI_STS_HCH, XHCI_STS_HCH) {
+        << false
+    }
+    cmd2 := xhci_r32(op_base, XHCI_OP_USBCMD)
+    xhci_w32(op_base, XHCI_OP_USBCMD, cmd2 | XHCI_CMD_HCRST)
+    if !xhci_wait_bits(op_base, XHCI_OP_USBCMD, XHCI_CMD_HCRST, u32(0)) {
+        << false
+    }
+    if !xhci_wait_bits(op_base, XHCI_OP_USBSTS, XHCI_STS_CNR, u32(0)) {
+        << false
+    }
+    << true
+}
+
+fn xhci_ring_enq(ring_kva u64, idx *raw u32, pcs *raw u32, dw0 u32, dw1 u32, dw2 u32, dw3_noks u32) u64 {
+    unsafe {
+        if *idx >= u32(XHCI_RING_TRBS - 1) {
+            link_kva := ring_kva + u64(*idx) * u64(XHCI_TRB_BYTES)
+            ring_pa := hal.hal_dma_kva_to_pa(ring_kva)
+            volatile_write(usize(link_kva) as *raw u32, u32(ring_pa & u64(0xFFFFFFFF)))
+            volatile_write(usize(link_kva + u64(4)) as *raw u32, u32(ring_pa >> u64(32)))
+            volatile_write(usize(link_kva + u64(8)) as *raw u32, u32(0))
+            arch.wmb()
+            volatile_write(usize(link_kva + u64(12)) as *raw u32, (XHCI_TRB_TYPE_LINK << u32(10)) | XHCI_TRB_TC | *pcs)
+            hal.hal_dma_sync_for_device(link_kva, usize(XHCI_TRB_BYTES), hal.HAL_DMA_TO_DEVICE)
+            *idx = u32(0)
+            *pcs = *pcs ^ u32(1)
+        }
+        trb_kva := ring_kva + u64(*idx) * u64(XHCI_TRB_BYTES)
+        volatile_write(usize(trb_kva) as *raw u32, dw0)
+        volatile_write(usize(trb_kva + u64(4)) as *raw u32, dw1)
+        volatile_write(usize(trb_kva + u64(8)) as *raw u32, dw2)
+        arch.wmb()
+        volatile_write(usize(trb_kva + u64(12)) as *raw u32, dw3_noks | *pcs)
+        hal.hal_dma_sync_for_device(trb_kva, usize(XHCI_TRB_BYTES), hal.HAL_DMA_TO_DEVICE)
+        *idx += u32(1)
+        << hal.hal_dma_kva_to_pa(trb_kva)
+    }
+}
+
+fn xhci_advance_evt_locked(ci int) {
+    unsafe {
+        $ni := g_xhcis[ci].evt_idx + u32(1)
+        if ni >= u32(XHCI_RING_TRBS) {
+            ni = u32(0)
+            g_xhcis[ci].evt_ccs = g_xhcis[ci].evt_ccs ^ u32(1)
+        }
+        g_xhcis[ci].evt_idx = ni
+        next_pa := hal.hal_dma_kva_to_pa(g_xhcis[ci].evt_ring_kva + u64(ni) * u64(XHCI_TRB_BYTES))
+        xhci_w64(g_xhcis[ci].ir0, XHCI_IR_ERDP, next_pa | u64(8))
+        xhci_w32(g_xhcis[ci].ir0, XHCI_IR_IMAN, u32(1))
+    }
+}
+
+fn xhci_queue_int_in(ci int, dev_idx int) {
+    unsafe {
+        if ci < 0 || ci >= g_xhci_cnt { << }
+        if dev_idx < 0 || dev_idx >= g_xhcis[ci].hid_cnt { << }
+        if g_xhcis[ci].hids[dev_idx].active == 0 { << }
+        buf_kva := g_xhcis[ci].hids[dev_idx].int_buf_kva
+        mem.memset(usize(buf_kva) as *raw u8, u8(0), 64)
+        hal.hal_dma_sync_for_device(buf_kva, usize(64), hal.HAL_DMA_FROM_DEVICE)
+        buf_pa := hal.hal_dma_kva_to_pa(buf_kva)
+        $mp := g_xhcis[ci].hids[dev_idx].max_pkt
+        if mp == u32(0) || mp > u32(64) { mp = u32(8) }
+        $idx := g_xhcis[ci].hids[dev_idx].int_idx
+        $pcs := g_xhcis[ci].hids[dev_idx].int_pcs
+        trb_pa := xhci_ring_enq(
+            g_xhcis[ci].hids[dev_idx].int_ring_kva,
+            ($&idx) as *raw u32,
+            ($&pcs) as *raw u32,
+            u32(buf_pa & u64(0xFFFFFFFF)),
+            u32(buf_pa >> u64(32)),
+            mp,
+            (XHCI_TRB_TYPE_NORMAL << u32(10)) | XHCI_TRB_IOC
+        )
+        g_xhcis[ci].hids[dev_idx].int_idx = idx
+        g_xhcis[ci].hids[dev_idx].int_pcs = pcs
+        g_xhcis[ci].hids[dev_idx].last_trb_pa = trb_pa
+        arch.mb()
+        xhci_w32(g_xhcis[ci].db_base, u64(g_xhcis[ci].hids[dev_idx].slot_id) * u64(4), g_xhcis[ci].hids[dev_idx].dci)
+    }
+}
+
+fn xhci_dispatch_hid_evt(ci int, hi int) {
+    unsafe {
+        buf_kva := g_xhcis[ci].hids[hi].int_buf_kva
+        kind := g_xhcis[ci].hids[hi].kind
+        lay := g_xhcis[ci].hids[hi].layout
+        if kind == HID_DEV_KBD {
+            usb_dispatch_kbd_report(buf_kva, &lay, ($&g_xhcis[ci].hids[hi].prev_keys[0]) as *raw u8)
+        } else {
+            usb_dispatch_ptr_report(buf_kva, kind, &lay, ($&g_xhcis[ci].hids[hi].prev_btns) as *raw int)
+        }
+    }
+}
+
+fn xhci_handle_bg_xfer_evt(ci int, ew0 u32, ew1 u32, ew2 u32, ew3 u32) {
+    unsafe {
+        ep := u64(ew0) | (u64(ew1) << u64(32))
+        cc := (ew2 >> u32(24)) & u32(0xFF)
+        es := (ew3 >> u32(24)) & u32(0xFF)
+        for hi in 0:g_xhcis[ci].hid_cnt {
+            if g_xhcis[ci].hids[hi].active != 0 && g_xhcis[ci].hids[hi].slot_id == es && g_xhcis[ci].hids[hi].last_trb_pa == ep {
+                if cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT {
+                    xhci_dispatch_hid_evt(ci, hi)
+                }
+                xhci_queue_int_in(ci, hi)
+                <-
+            }
+        }
+    }
+}
+
+fn xhci_cmd_wait_ep(ci int, trb_type u32, param_pa u64, slot_id u32, dci u32, out_slot *raw u32) bool {
+    unsafe {
+        dw3 := ((slot_id & u32(0xFF)) << u32(24)) | ((dci & u32(0x1F)) << u32(16)) | ((trb_type & u32(0x3F)) << u32(10))
+        trb_pa := xhci_ring_enq(
+            g_xhcis[ci].cmd_ring_kva,
+            ($&g_xhcis[ci].cmd_idx) as *raw u32,
+            ($&g_xhcis[ci].cmd_pcs) as *raw u32,
+            u32(param_pa & u64(0xFFFFFFFF)),
+            u32(param_pa >> u64(32)),
+            u32(0),
+            dw3
+        )
+        arch.mb()
+        xhci_w32(g_xhcis[ci].db_base, u64(0), u32(0))
+
+        $spins := 0
+        while spins < XHCI_POLL_SPINS {
+            evt_kva := g_xhcis[ci].evt_ring_kva + u64(g_xhcis[ci].evt_idx) * u64(XHCI_TRB_BYTES)
+            hal.hal_dma_sync_for_cpu(evt_kva, usize(XHCI_TRB_BYTES), hal.HAL_DMA_FROM_DEVICE)
+            ew3 := volatile_read(usize(evt_kva + u64(12)) as *raw u32)
+            if (ew3 & XHCI_TRB_CYCLE) == g_xhcis[ci].evt_ccs {
+                arch.rmb()
+                ew0 := volatile_read(usize(evt_kva) as *raw u32)
+                ew1 := volatile_read(usize(evt_kva + u64(4)) as *raw u32)
+                ew2 := volatile_read(usize(evt_kva + u64(8)) as *raw u32)
+                xhci_advance_evt_locked(ci)
+                et := (ew3 >> u32(10)) & u32(0x3F)
+                if et == XHCI_TRB_TYPE_PORT_CHG {
+                    spins += 1
+                    ->
+                }
+                if et == XHCI_TRB_TYPE_XFER_EVT {
+                    xhci_handle_bg_xfer_evt(ci, ew0, ew1, ew2, ew3)
+                    spins += 1
+                    ->
+                }
+                if et == XHCI_TRB_TYPE_CMD_COMP {
+                    ep := u64(ew0) | (u64(ew1) << u64(32))
+                    cc := (ew2 >> u32(24)) & u32(0xFF)
+                    sid := (ew3 >> u32(24)) & u32(0xFF)
+                    if ep == trb_pa {
+                        if (out_slot as usize) != usize(0) {
+                            *out_slot = sid
+                        }
+                        << cc == XHCI_CC_SUCCESS
+                    }
+                }
+            }
+            arch.pause()
+            spins += 1
+        }
+    }
+    << false
+}
+
+fn xhci_cmd_wait(ci int, trb_type u32, param_pa u64, slot_id u32, out_slot *raw u32) bool {
+    << xhci_cmd_wait_ep(ci, trb_type, param_pa, slot_id, u32(0), out_slot)
+}
+
+fn xhci_reset_ep(ci int, slot_id u32, dci u32, ring_kva u64, ring_idx u32, ring_pcs u32) {
+    unsafe {
+        $rsid := u32(0)
+        _ := xhci_cmd_wait_ep(ci, XHCI_TRB_TYPE_RESET_EP, u64(0), slot_id, dci, ($&rsid) as *raw u32)
+        deq_pa := hal.hal_dma_kva_to_pa(ring_kva + u64(ring_idx) * u64(XHCI_TRB_BYTES)) | u64(ring_pcs & u32(1))
+        _ := xhci_cmd_wait_ep(ci, XHCI_TRB_TYPE_SET_TR_DEQ, deq_pa, slot_id, dci, ($&rsid) as *raw u32)
+    }
+}
+
+fn xhci_wait_xfer_len(ci int, slot_id u32, expect_pa u64, data_trb_pa u64, req_len u32, out_actual *raw int, out_cc *raw u32) bool {
+    unsafe {
+        if (out_cc as usize) != usize(0) { *out_cc = u32(0) }
+        $short_act := -1
+        $spins := 0
+        while spins < XHCI_POLL_SPINS {
+            evt_kva := g_xhcis[ci].evt_ring_kva + u64(g_xhcis[ci].evt_idx) * u64(XHCI_TRB_BYTES)
+            hal.hal_dma_sync_for_cpu(evt_kva, usize(XHCI_TRB_BYTES), hal.HAL_DMA_FROM_DEVICE)
+            ew3 := volatile_read(usize(evt_kva + u64(12)) as *raw u32)
+            if (ew3 & XHCI_TRB_CYCLE) == g_xhcis[ci].evt_ccs {
+                arch.rmb()
+                ew0 := volatile_read(usize(evt_kva) as *raw u32)
+                ew1 := volatile_read(usize(evt_kva + u64(4)) as *raw u32)
+                ew2 := volatile_read(usize(evt_kva + u64(8)) as *raw u32)
+                xhci_advance_evt_locked(ci)
+                et := (ew3 >> u32(10)) & u32(0x3F)
+                if et == XHCI_TRB_TYPE_XFER_EVT {
+                    ep := u64(ew0) | (u64(ew1) << u64(32))
+                    cc := (ew2 >> u32(24)) & u32(0xFF)
+                    rem := ew2 & u32(0xFFFFFF)
+                    ev_ep := (ew3 >> u32(16)) & u32(0x1F)
+                    es := (ew3 >> u32(24)) & u32(0xFF)
+                    if es == slot_id && ev_ep == u32(1) {
+                        if data_trb_pa != u64(0) && ep == data_trb_pa && (cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT) {
+                            $dact := int(req_len) - int(rem)
+                            if dact < 0 { dact = 0 }
+                            if dact > int(req_len) { dact = int(req_len) }
+                            short_act = dact
+                        } else if ep == expect_pa {
+                            if (out_cc as usize) != usize(0) { *out_cc = cc }
+                            if (out_actual as usize) != usize(0) {
+                                $act := int(req_len) - int(rem)
+                                if short_act >= 0 { act = short_act }
+                                if act < 0 { act = 0 }
+                                if act > int(req_len) { act = int(req_len) }
+                                *out_actual = act
+                            }
+                            << cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT
+                        } else if cc != XHCI_CC_SUCCESS && cc != XHCI_CC_SHORT_PKT {
+                            if (out_cc as usize) != usize(0) { *out_cc = cc }
+                            << false
+                        }
+                    } else {
+                        xhci_handle_bg_xfer_evt(ci, ew0, ew1, ew2, ew3)
+                    }
+                }
+            }
+            arch.pause()
+            spins += 1
+        }
+    }
+    << false
+}
+
+fn xhci_ep0_in_len(ci int, ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32, slot_id u32, s0 u32, s1 u32, data_kva u64, len u32, out_actual *raw int) bool {
+    hal.hal_dma_sync_for_device(data_kva, usize(len), hal.HAL_DMA_FROM_DEVICE)
+    data_pa := hal.hal_dma_kva_to_pa(data_kva)
+    _ := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, s0, s1, u32(8), (XHCI_TRB_TYPE_SETUP << u32(10)) | XHCI_TRB_TRT_IN | XHCI_TRB_IDT)
+    data_trb_pa := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, u32(data_pa & u64(0xFFFFFFFF)), u32(data_pa >> u64(32)), len, (XHCI_TRB_TYPE_DATA << u32(10)) | XHCI_TRB_DIR_IN)
+    st_pa := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, u32(0), u32(0), u32(0), (XHCI_TRB_TYPE_STATUS << u32(10)) | XHCI_TRB_IOC)
+    arch.mb()
+    $cc := u32(0)
+    unsafe {
+        xhci_w32(g_xhcis[ci].db_base, u64(slot_id) * u64(4), u32(1))
+        ok := xhci_wait_xfer_len(ci, slot_id, st_pa, data_trb_pa, len, out_actual, ($&cc) as *raw u32)
+        if ok {
+            hal.hal_dma_sync_for_cpu(data_kva, usize(len), hal.HAL_DMA_FROM_DEVICE)
+        } else if cc != u32(0) && cc != XHCI_CC_SUCCESS && cc != XHCI_CC_SHORT_PKT {
+            xhci_reset_ep(ci, slot_id, u32(1), ep0_kva, *ep0_idx, *ep0_pcs)
+        }
+        << ok
+    }
+}
+
+fn xhci_ep0_in(ci int, ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32, slot_id u32, s0 u32, s1 u32, data_kva u64, len u32) bool {
+    << xhci_ep0_in_len(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, s0, s1, data_kva, len, 0 as *raw int)
+}
+
+fn xhci_ep0_nodata(ci int, ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32, slot_id u32, s0 u32, s1 u32) bool {
+    _ := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, s0, s1, u32(8), (XHCI_TRB_TYPE_SETUP << u32(10)) | XHCI_TRB_IDT)
+    st_pa := xhci_ring_enq(ep0_kva, ep0_idx, ep0_pcs, u32(0), u32(0), u32(0), (XHCI_TRB_TYPE_STATUS << u32(10)) | XHCI_TRB_DIR_IN | XHCI_TRB_IOC)
+    arch.mb()
+    $cc := u32(0)
+    unsafe {
+        xhci_w32(g_xhcis[ci].db_base, u64(slot_id) * u64(4), u32(1))
+        ok := xhci_wait_xfer_len(ci, slot_id, st_pa, u64(0), u32(0), 0 as *raw int, ($&cc) as *raw u32)
+        if !ok && cc != u32(0) && cc != XHCI_CC_SUCCESS && cc != XHCI_CC_SHORT_PKT {
+            xhci_reset_ep(ci, slot_id, u32(1), ep0_kva, *ep0_idx, *ep0_pcs)
+        }
+        << ok
+    }
+}
+
+fn xhci_calc_interval(speed u32, ep_iv u32) u32 {
+    if speed <= u32(2) {
+        $v := ep_iv
+        if v < u32(1) { v = u32(1) }
+        $ms8 := v * u32(8)
+        $lg := u32(0)
+        while ms8 > u32(1) {
+            ms8 = ms8 >> u32(1)
+            lg += u32(1)
+        }
+        if lg < u32(3) { lg = u32(3) }
+        if lg > u32(10) { lg = u32(10) }
+        << lg
+    }
+    $iv := u32(0)
+    if ep_iv > u32(0) { iv = ep_iv - u32(1) }
+    if iv > u32(15) { iv = u32(15) }
+    << iv
+}
+
+fn xhci_set_slot_ctx(slot_ctx u64, ctx_entries u32, speed u32, route_str u32, root_port u32, tt_slot u32, tt_port u32, is_hub u32, hub_ports u32) {
+    unsafe {
+        $dw0 := (ctx_entries << u32(27)) | (speed << u32(20)) | (route_str & u32(0xFFFFF))
+        if is_hub != u32(0) {
+            dw0 = dw0 | (u32(1) << u32(26))
+        }
+        dw1 := ((root_port & u32(0xFF)) << u32(16)) | ((hub_ports & u32(0xFF)) << u32(24))
+        $dw2 := u32(0)
+        if tt_slot != u32(0) && (speed == u32(1) || speed == u32(2)) {
+            dw2 = (tt_slot & u32(0xFF)) | ((tt_port & u32(0xFF)) << u32(8))
+        }
+        volatile_write(usize(slot_ctx) as *raw u32, dw0)
+        volatile_write(usize(slot_ctx + u64(4)) as *raw u32, dw1)
+        volatile_write(usize(slot_ctx + u64(8)) as *raw u32, dw2)
+    }
+}
+
+fn xhci_probe_hub_port(ci int, slot_id u32, ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32, data_kva u64, root_port u32, route_str u32, hub_speed u32, tt_slot u32, tt_port u32, depth int, hp int) bool {
+    unsafe {
+        mem.memset(usize(data_kva) as *raw u8, u8(0), 8)
+        if !xhci_ep0_in(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, u32(0x000000A3), (u32(4) << u32(16)) | u32(hp), data_kva, u32(4)) {
+            << false
+        }
+        pst0 := volatile_read(usize(data_kva) as *raw u32)
+        if (pst0 & u32(1)) == u32(0) {
+            << false
+        }
+        _ := xhci_ep0_nodata(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, u32(0x00040323), u32(hp))
+        $rw := 0
+        while rw < 30 {
+            xhci_sleep_ms(5)
+            mem.memset(usize(data_kva) as *raw u8, u8(0), 8)
+            if xhci_ep0_in(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, u32(0x000000A3), (u32(4) << u32(16)) | u32(hp), data_kva, u32(4)) {
+                pst_r := volatile_read(usize(data_kva) as *raw u32)
+                if (pst_r & u32(0x10)) == u32(0) && ((pst_r & u32(2)) != u32(0) || ((pst_r >> u32(16)) & u32(0x10)) != u32(0)) {
+                    <-
+                }
+            }
+            rw += 1
+        }
+        _ := xhci_ep0_nodata(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, u32(0x00140123), u32(hp))
+        _ := xhci_ep0_nodata(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, u32(0x00100123), u32(hp))
+        mem.memset(usize(data_kva) as *raw u8, u8(0), 8)
+        if xhci_ep0_in(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, u32(0x000000A3), (u32(4) << u32(16)) | u32(hp), data_kva, u32(4)) {
+            pst1 := volatile_read(usize(data_kva) as *raw u32)
+            if g_xhcis[ci].verbose {
+                hal.arch_serial_puts("[XHCI] hub_port=")
+                hal.arch_serial_put_dec(hp)
+                hal.arch_serial_puts(" pst1=0x")
+                hal.arch_serial_put_hex_padded(u64(pst1), 8)
+                hal.arch_serial_puts("\n")
+            }
+            if (pst1 & u32(2)) != u32(0) {
+                $cspeed := u32(1)
+                if hub_speed >= u32(4) { cspeed = hub_speed }
+                else if (pst1 & u32(0x200)) != u32(0) { cspeed = u32(2) }
+                else if (pst1 & u32(0x400)) != u32(0) { cspeed = u32(3) }
+                croute := route_str | (u32(hp & 0x0F) << u32(depth * 4))
+                xhci_probe_device(ci, root_port, croute, cspeed, tt_slot, tt_port, depth + 1)
+                << true
+            }
+        }
+        << false
+    }
+}
+
+fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u32, tt_port u32, depth int) {
+    unsafe {
+        if ci < 0 || ci >= g_xhci_cnt { << }
+        if g_xhcis[ci].hid_cnt >= MAX_XHCI_HID_DEVS { << }
+        csz := g_xhcis[ci].csz
+        dcbaa_kva := g_xhcis[ci].dcbaa_kva
+
+        $max_pkt0 := u32(64)
+        if speed == u32(1) || speed == u32(2) { max_pkt0 = u32(8) }
+        else if speed >= u32(4) { max_pkt0 = u32(512) }
+
+        $slot_id := u32(0)
+        if !xhci_cmd_wait(ci, XHCI_TRB_TYPE_ENABLE_SLOT, u64(0), u32(0), ($&slot_id) as *raw u32) || slot_id == u32(0) {
+            <<
+        }
+        if g_xhcis[ci].first_slot_id == u32(0) {
+            g_xhcis[ci].first_slot_id = slot_id
+        }
+
+        raw_mem := pmm.pmm_alloc_contiguous(6)
+        if raw_mem == u64(0) { << }
+        mem_pa := hal.hal_dma_kva_to_pa(raw_mem)
+        mem_kva := hal.hal_dma_pa_to_kva(mem_pa)
+        mem.memset(usize(mem_kva) as *raw u8, u8(0), 6 * 4096)
+
+        in_ctx_kva := mem_kva
+        dev_ctx_kva := mem_kva + u64(4096)
+        ep0_kva := mem_kva + u64(2 * 4096)
+        data_kva := mem_kva + u64(3 * 4096)
+        int_ring_kva := mem_kva + u64(4 * 4096)
+        int_buf_kva := mem_kva + u64(5 * 4096)
+
+        volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, hal.hal_dma_kva_to_pa(dev_ctx_kva))
+        hal.hal_dma_sync_for_device(dcbaa_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+
+        volatile_write(usize(in_ctx_kva + u64(4)) as *raw u32, u32(0x3))
+        xhci_set_slot_ctx(in_ctx_kva + csz, u32(1), speed, route_str, root_port, tt_slot, tt_port, u32(0), u32(0))
+
+        ep0_pa := hal.hal_dma_kva_to_pa(ep0_kva)
+        ep0_ctx := in_ctx_kva + csz * u64(2)
+        volatile_write(usize(ep0_ctx + u64(4)) as *raw u32, (max_pkt0 << u32(16)) | (u32(4) << u32(3)) | (u32(3) << u32(1)))
+        volatile_write(usize(ep0_ctx + u64(8)) as *raw u32, u32(ep0_pa & u64(0xFFFFFFFF)) | u32(1))
+        volatile_write(usize(ep0_ctx + u64(12)) as *raw u32, u32(ep0_pa >> u64(32)))
+        volatile_write(usize(ep0_ctx + u64(16)) as *raw u32, u32(8))
+        hal.hal_dma_sync_for_device(mem_kva, usize(6 * 4096), hal.HAL_DMA_BIDIR)
+
+        $addr_sid := u32(0)
+        if !xhci_cmd_wait(ci, XHCI_TRB_TYPE_ADDR_DEV, hal.hal_dma_kva_to_pa(in_ctx_kva), slot_id, ($&addr_sid) as *raw u32) {
+            volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+            hal.hal_dma_sync_for_device(dcbaa_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+            pmm.pmm_free_contiguous(raw_mem, 6)
+            <<
+        }
+        xhci_sleep_ms(4)
+
+        $ep0_idx := u32(0)
+        $ep0_pcs := u32(1)
+        if xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x01000680), u32(8) << u32(16), data_kva, u32(8)) {
+            dev_mps0 := u32(volatile_read(usize(data_kva + u64(7)) as *raw u8))
+            if speed == u32(1) && dev_mps0 != max_pkt0 && (dev_mps0 == u32(8) || dev_mps0 == u32(16) || dev_mps0 == u32(32) || dev_mps0 == u32(64)) {
+                mem.memset(usize(in_ctx_kva) as *raw u8, u8(0), 4096)
+                volatile_write(usize(in_ctx_kva + u64(4)) as *raw u32, u32(0x2))
+                volatile_write(usize(ep0_ctx + u64(4)) as *raw u32, (dev_mps0 << u32(16)) | (u32(4) << u32(3)) | (u32(3) << u32(1)))
+                volatile_write(usize(ep0_ctx + u64(8)) as *raw u32, u32(ep0_pa & u64(0xFFFFFFFF)) | u32(1))
+                volatile_write(usize(ep0_ctx + u64(12)) as *raw u32, u32(ep0_pa >> u64(32)))
+                volatile_write(usize(ep0_ctx + u64(16)) as *raw u32, u32(8))
+                hal.hal_dma_sync_for_device(in_ctx_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+                $esid := u32(0)
+                if xhci_cmd_wait(ci, XHCI_TRB_TYPE_EVAL_CTX, hal.hal_dma_kva_to_pa(in_ctx_kva), slot_id, ($&esid) as *raw u32) {
+                    max_pkt0 = dev_mps0
+                }
+            }
+        }
+
+        $dev_cls := u8(0)
+        $dev_vid := u16(0)
+        $dev_pid := u16(0)
+        mem.memset(usize(data_kva) as *raw u8, u8(0), 64)
+        if xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x01000680), u32(18) << u32(16), data_kva, u32(18)) {
+            dev_cls = volatile_read(usize(data_kva + u64(4)) as *raw u8)
+            dev_vid = u16(volatile_read(usize(data_kva + u64(8)) as *raw u8)) |
+                      (u16(volatile_read(usize(data_kva + u64(9)) as *raw u8)) << u16(8))
+            dev_pid = u16(volatile_read(usize(data_kva + u64(10)) as *raw u8)) |
+                      (u16(volatile_read(usize(data_kva + u64(11)) as *raw u8)) << u16(8))
+        }
+
+        mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
+        if !xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x02000680), u32(9) << u32(16), data_kva, u32(9)) {
+            volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+            pmm.pmm_free_contiguous(raw_mem, 6)
+            <<
+        }
+        cfg_val := volatile_read(usize(data_kva + u64(5)) as *raw u8)
+        $tot_len := int(u16(volatile_read(usize(data_kva + u64(2)) as *raw u8)) | (u16(volatile_read(usize(data_kva + u64(3)) as *raw u8)) << u16(8)))
+        if tot_len < 9 { tot_len = 9 }
+        if tot_len > 1024 { tot_len = 1024 }
+        if tot_len > 9 {
+            mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
+            if !xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x02000680), u32(tot_len) << u32(16), data_kva, u32(tot_len)) {
+                volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+                pmm.pmm_free_contiguous(raw_mem, 6)
+                <<
+            }
+        }
+
+        $first_if_cls := u8(0)
+        $have_first_if := false
+        $hub_ep_addr := u8(0)
+        $hub_ep_mps := u32(1)
+        $hub_ep_iv := u32(12)
+        $cands := [4]UsbIfHidCand{}
+        $cand_cnt := 0
+        $cur_hid_idx := -1
+        $in_hub_if := false
+        $doff := 0
+        $guard := 0
+        while doff + 2 <= tot_len && guard < 128 {
+            dlen := int(volatile_read(usize(data_kva + u64(doff)) as *raw u8))
+            dtype := volatile_read(usize(data_kva + u64(doff + 1)) as *raw u8)
+            if dlen < 2 || doff + dlen > tot_len { <- }
+            if dtype == u8(4) && dlen >= 9 {
+                inum := volatile_read(usize(data_kva + u64(doff + 2)) as *raw u8)
+                cls := volatile_read(usize(data_kva + u64(doff + 5)) as *raw u8)
+                sub := volatile_read(usize(data_kva + u64(doff + 6)) as *raw u8)
+                pro := volatile_read(usize(data_kva + u64(doff + 7)) as *raw u8)
+                if !have_first_if {
+                    first_if_cls = cls
+                    have_first_if = true
+                }
+                cur_hid_idx = -1
+                in_hub_if = false
+                if cls == u8(3) && cand_cnt < 4 {
+                    $dup := false
+                    for ci_k in 0:cand_cnt {
+                        if cands[ci_k].if_num == inum { dup = true }
+                    }
+                    if !dup {
+                        cands[cand_cnt] = UsbIfHidCand{if_num: inum, if_sub: sub, if_proto: pro, ep_addr: u8(0), ep_mps: u32(8), ep_iv: u32(10), hid_rdesc_len: u32(0)}
+                        cur_hid_idx = cand_cnt
+                        cand_cnt += 1
+                    }
+                } else if cls == u8(9) {
+                    in_hub_if = true
+                }
+            } else if dtype == u8(0x21) && dlen >= 9 {
+                if cur_hid_idx >= 0 && cands[cur_hid_idx].hid_rdesc_len == u32(0) {
+                    rlen := u32(volatile_read(usize(data_kva + u64(doff + 7)) as *raw u8)) |
+                            (u32(volatile_read(usize(data_kva + u64(doff + 8)) as *raw u8)) << u32(8))
+                    if rlen > u32(0) && rlen <= u32(512) {
+                        cands[cur_hid_idx].hid_rdesc_len = rlen
+                    }
+                }
+            } else if dtype == u8(5) && dlen >= 7 {
+                ea := volatile_read(usize(data_kva + u64(doff + 2)) as *raw u8)
+                attr := volatile_read(usize(data_kva + u64(doff + 3)) as *raw u8) & u8(3)
+                if (ea & u8(0x80)) != u8(0) && attr == u8(3) {
+                    mps := u32(volatile_read(usize(data_kva + u64(doff + 4)) as *raw u8)) |
+                           (u32(volatile_read(usize(data_kva + u64(doff + 5)) as *raw u8) & u8(7)) << u32(8))
+                    iv := u32(volatile_read(usize(data_kva + u64(doff + 6)) as *raw u8))
+                    if cur_hid_idx >= 0 && cands[cur_hid_idx].ep_addr == u8(0) {
+                        cands[cur_hid_idx].ep_addr = ea
+                        if mps > u32(0) { cands[cur_hid_idx].ep_mps = mps }
+                        if iv > u32(0) { cands[cur_hid_idx].ep_iv = iv }
+                    } else if in_hub_if && hub_ep_addr == u8(0) {
+                        hub_ep_addr = ea
+                        if mps > u32(0) { hub_ep_mps = mps }
+                        if iv > u32(0) { hub_ep_iv = iv }
+                    }
+                }
+            }
+            doff += dlen
+            guard += 1
+        }
+
+        // Branch A: USB Hub
+        if (dev_cls == u8(9) || first_if_cls == u8(9)) && cfg_val != u8(0) && depth < 2 {
+            _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000900) | (u32(cfg_val) << u32(16)), u32(0))
+            if speed >= u32(4) {
+                _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000C20) | (u32(depth) << u32(16)), u32(0))
+            }
+            $hreq := u32(0x290006A0)
+            if speed >= u32(4) { hreq = u32(0x2A0006A0) }
+            mem.memset(usize(data_kva) as *raw u8, u8(0), 32)
+            $hub_desc_ok := xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, hreq, u32(16) << u32(16), data_kva, u32(16))
+            if !hub_desc_ok && speed >= u32(4) {
+                mem.memset(usize(data_kva) as *raw u8, u8(0), 32)
+                hub_desc_ok = xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x290006A0), u32(16) << u32(16), data_kva, u32(16))
+            }
+            if !hub_desc_ok {
+                volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+                pmm.pmm_free_contiguous(raw_mem, 6)
+                <<
+            }
+            $nbr_ports := int(volatile_read(usize(data_kva + u64(2)) as *raw u8))
+            if nbr_ports <= 0 {
+                volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+                pmm.pmm_free_contiguous(raw_mem, 6)
+                <<
+            }
+            if nbr_ports > 15 { nbr_ports = 15 }
+
+            mem.memset(usize(in_ctx_kva) as *raw u8, u8(0), 4096)
+            $hub_dci := u32(1)
+            $hub_add := u32(1)
+            if hub_ep_addr != u8(0) {
+                hd := u32(hub_ep_addr & u8(0x0F)) * u32(2) + u32(1)
+                if hd >= u32(3) && hd <= u32(31) {
+                    hub_dci = hd
+                    hub_add = u32(1) | (u32(1) << hd)
+                    int_ring_pa := hal.hal_dma_kva_to_pa(int_ring_kva)
+                    ep_ctx := in_ctx_kva + csz * u64(hd + u32(1))
+                    iv_enc := xhci_calc_interval(speed, hub_ep_iv)
+                    volatile_write(usize(ep_ctx) as *raw u32, (iv_enc & u32(0xFF)) << u32(16))
+                    volatile_write(usize(ep_ctx + u64(4)) as *raw u32, (hub_ep_mps << u32(16)) | (u32(7) << u32(3)) | (u32(3) << u32(1)))
+                    volatile_write(usize(ep_ctx + u64(8)) as *raw u32, u32(int_ring_pa & u64(0xFFFFFFFF)) | u32(1))
+                    volatile_write(usize(ep_ctx + u64(12)) as *raw u32, u32(int_ring_pa >> u64(32)))
+                    volatile_write(usize(ep_ctx + u64(16)) as *raw u32, (hub_ep_mps << u32(16)) | hub_ep_mps)
+                }
+            }
+            volatile_write(usize(in_ctx_kva + u64(4)) as *raw u32, hub_add)
+            xhci_set_slot_ctx(in_ctx_kva + csz, hub_dci, speed, route_str, root_port, tt_slot, tt_port, u32(1), u32(nbr_ports))
+            hal.hal_dma_sync_for_device(in_ctx_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+            $hsid := u32(0)
+            if !xhci_cmd_wait(ci, XHCI_TRB_TYPE_CONFIG_EP, hal.hal_dma_kva_to_pa(in_ctx_kva), slot_id, ($&hsid) as *raw u32) {
+                volatile_write(usize(in_ctx_kva + u64(4)) as *raw u32, u32(1))
+                xhci_set_slot_ctx(in_ctx_kva + csz, u32(1), speed, route_str, root_port, tt_slot, tt_port, u32(1), u32(nbr_ports))
+                hal.hal_dma_sync_for_device(in_ctx_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+                _ := xhci_cmd_wait(ci, XHCI_TRB_TYPE_EVAL_CTX, hal.hal_dma_kva_to_pa(in_ctx_kva), slot_id, ($&hsid) as *raw u32)
+            }
+
+            if g_xhcis[ci].verbose {
+                hal.arch_serial_puts("[XHCI] hub slot=")
+                hal.arch_serial_put_dec(int(slot_id))
+                hal.arch_serial_puts(" spd=")
+                hal.arch_serial_put_dec(int(speed))
+                hal.arch_serial_puts(" ports=")
+                hal.arch_serial_put_dec(nbr_ports)
+                hal.arch_serial_puts("\n")
+            }
+
+            $pwr_ms := int(volatile_read(usize(data_kva + u64(5)) as *raw u8)) * 2
+            if pwr_ms < 50 { pwr_ms = 50 }
+            if pwr_ms > 200 { pwr_ms = 200 }
+            $hp := 1
+            while hp <= nbr_ports {
+                _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00080323), u32(hp))
+                hp += 1
+            }
+            xhci_sleep_ms(pwr_ms)
+
+            $hub_idx := -1
+            if g_xhcis[ci].hub_cnt < MAX_XHCI_HUBS {
+                hub_idx = g_xhcis[ci].hub_cnt
+                g_xhcis[ci].hubs[hub_idx] = UsbXhciHub{
+                    active: 1, slot_id: slot_id, ep0_kva: ep0_kva, ep0_idx: ep0_idx, ep0_pcs: ep0_pcs,
+                    data_kva: data_kva, root_port: root_port, route_str: route_str, speed: speed,
+                    tt_slot: tt_slot, tt_port: tt_port, nbr_ports: nbr_ports, depth: depth, port_bound: [16]u8{}
+                }
+                g_xhcis[ci].hub_cnt = hub_idx + 1
+            }
+
+            hp = 1
+            while hp <= nbr_ports {
+                $child_tt_s := tt_slot
+                $child_tt_p := tt_port
+                if speed == u32(3) {
+                    child_tt_s = slot_id
+                    child_tt_p = u32(hp)
+                }
+                if xhci_probe_hub_port(ci, slot_id, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, data_kva, root_port, route_str, speed, child_tt_s, child_tt_p, depth, hp) {
+                    if hub_idx >= 0 {
+                        g_xhcis[ci].hubs[hub_idx].port_bound[hp] = u8(1)
+                    }
+                }
+                hp += 1
+            }
+            if hub_idx >= 0 {
+                g_xhcis[ci].hubs[hub_idx].ep0_idx = ep0_idx
+                g_xhcis[ci].hubs[hub_idx].ep0_pcs = ep0_pcs
+            }
+            <<
+        }
+
+        // Branch B: HID Interfaces
+        $valid_cands := 0
+        for ci_k in 0:cand_cnt {
+            if cands[ci_k].ep_addr != u8(0) {
+                if valid_cands != ci_k { cands[valid_cands] = cands[ci_k] }
+                valid_cands += 1
+            }
+        }
+        if valid_cands == 0 || cfg_val == u8(0) {
+            volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+            pmm.pmm_free_contiguous(raw_mem, 6)
+            <<
+        }
+
+        _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000900) | (u32(cfg_val) << u32(16)), u32(0))
+
+        $ep_raws := [4]u64{}
+        $ep_rings := [4]u64{}
+        $ep_bufs := [4]u64{}
+        $ep_dcis := [4]u32{}
+        ep_rings[0] = int_ring_kva
+        ep_bufs[0] = int_buf_kva
+
+        mem.memset(usize(in_ctx_kva) as *raw u8, u8(0), 4096)
+        $add_flags := u32(1)
+        $max_dci := u32(1)
+        $active_cands := 0
+        for k in 0:valid_cands {
+            if g_xhcis[ci].hid_cnt + active_cands >= MAX_XHCI_HID_DEVS { <- }
+            ep_num := u32(cands[k].ep_addr & u8(0x0F))
+            dci := ep_num * u32(2) + u32(1)
+            if dci < u32(3) || dci > u32(31) { -> }
+            if (add_flags & (u32(1) << dci)) != u32(0) { -> }
+            if k > 0 {
+                p2 := pmm.pmm_alloc_contiguous(2)
+                if p2 == u64(0) { -> }
+                p2_kva := hal.hal_dma_pa_to_kva(hal.hal_dma_kva_to_pa(p2))
+                mem.memset(usize(p2_kva) as *raw u8, u8(0), 2 * 4096)
+                hal.hal_dma_sync_for_device(p2_kva, usize(2 * 4096), hal.HAL_DMA_BIDIR)
+                ep_raws[k] = p2
+                ep_rings[k] = p2_kva
+                ep_bufs[k] = p2_kva + u64(4096)
+            }
+            ep_dcis[k] = dci
+            add_flags = add_flags | (u32(1) << dci)
+            if dci > max_dci { max_dci = dci }
+
+            ir_pa := hal.hal_dma_kva_to_pa(ep_rings[k])
+            ep_ctx := in_ctx_kva + csz * u64(dci + u32(1))
+            iv_enc := xhci_calc_interval(speed, cands[k].ep_iv)
+            mps := cands[k].ep_mps
+            volatile_write(usize(ep_ctx) as *raw u32, (iv_enc & u32(0xFF)) << u32(16))
+            volatile_write(usize(ep_ctx + u64(4)) as *raw u32, (mps << u32(16)) | (u32(7) << u32(3)) | (u32(3) << u32(1)))
+            volatile_write(usize(ep_ctx + u64(8)) as *raw u32, u32(ir_pa & u64(0xFFFFFFFF)) | u32(1))
+            volatile_write(usize(ep_ctx + u64(12)) as *raw u32, u32(ir_pa >> u64(32)))
+            volatile_write(usize(ep_ctx + u64(16)) as *raw u32, (mps << u32(16)) | mps)
+            active_cands += 1
+        }
+        if active_cands == 0 {
+            volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+            pmm.pmm_free_contiguous(raw_mem, 6)
+            <<
+        }
+        volatile_write(usize(in_ctx_kva + u64(4)) as *raw u32, add_flags)
+        xhci_set_slot_ctx(in_ctx_kva + csz, max_dci, speed, route_str, root_port, tt_slot, tt_port, u32(0), u32(0))
+        hal.hal_dma_sync_for_device(in_ctx_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+
+        $cfg_sid := u32(0)
+        if !xhci_cmd_wait(ci, XHCI_TRB_TYPE_CONFIG_EP, hal.hal_dma_kva_to_pa(in_ctx_kva), slot_id, ($&cfg_sid) as *raw u32) {
+            for fk in 1:valid_cands {
+                if ep_raws[fk] != u64(0) { pmm.pmm_free_contiguous(ep_raws[fk], 2) }
+            }
+            volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+            pmm.pmm_free_contiguous(raw_mem, 6)
+            <<
+        }
+
+        for k in 0:valid_cands {
+            if ep_dcis[k] == u32(0) { -> }
+            if g_xhcis[ci].hid_cnt >= MAX_XHCI_HID_DEVS { <- }
+            inum := cands[k].if_num
+            sub := cands[k].if_sub
+            pro := cands[k].if_proto
+            $req_rlen := cands[k].hid_rdesc_len
+            if req_rlen == u32(0) || req_rlen > u32(512) { req_rlen = u32(256) }
+
+            $kind := HID_DEV_NONE
+            $lay := usb_empty_hid_layout()
+            if sub == u8(1) && pro == u8(1) {
+                kind = HID_DEV_KBD
+                if !xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000B21), u32(inum)) {
+                    mem.memset(usize(data_kva) as *raw u8, u8(0), 512)
+                    $rd_act := 0
+                    if xhci_ep0_in_len(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x22000681), (req_rlen << u32(16)) | u32(inum), data_kva, req_rlen, ($&rd_act) as *raw int) && rd_act > 0 {
+                        lay = usb_parse_hid_report_desc(data_kva, rd_act)
+                    }
+                }
+            } else {
+                mem.memset(usize(data_kva) as *raw u8, u8(0), 512)
+                $rd_act := 0
+                if xhci_ep0_in_len(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x22000681), (req_rlen << u32(16)) | u32(inum), data_kva, req_rlen, ($&rd_act) as *raw int) && rd_act > 0 {
+                    lay = usb_parse_hid_report_desc(data_kva, rd_act)
+                }
+                if lay.is_kbd != 0 {
+                    kind = HID_DEV_KBD
+                    if sub == u8(1) {
+                        if xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000B21), u32(inum)) {
+                            lay = usb_empty_hid_layout()
+                        }
+                    }
+                } else if lay.valid != 0 {
+                    kind = HID_DEV_RDESC_PTR
+                } else if sub == u8(1) && pro == u8(2) {
+                    kind = HID_DEV_MOUSE_REL
+                    _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000B21), u32(inum))
+                } else {
+                    kind = HID_DEV_TABLET_ABS
+                }
+            }
+            _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000A21), u32(inum))
+
+            hidx := g_xhcis[ci].hid_cnt
+            g_xhcis[ci].hids[hidx] = UsbXhciHidDev{
+                active: 1, kind: kind, slot_id: slot_id, root_port: root_port, speed: speed,
+                vid: dev_vid, pid: dev_pid, if_class: u8(3), if_sub: sub, if_proto: pro, cfg_val: cfg_val,
+                dci: ep_dcis[k], max_pkt: cands[k].ep_mps, int_ring_kva: ep_rings[k], int_buf_kva: ep_bufs[k],
+                int_idx: u32(0), int_pcs: u32(1), last_trb_pa: u64(0), prev_btns: 0, prev_keys: [8]u8{}, layout: lay
+            }
+            g_xhcis[ci].hid_cnt = hidx + 1
+            xhci_queue_int_in(ci, hidx)
+
+            if g_xhcis[ci].verbose {
+                hal.arch_serial_puts("[XHCI] hid slot=")
+                hal.arch_serial_put_dec(int(slot_id))
+                hal.arch_serial_puts(" kind=")
+                hal.arch_serial_put_dec(kind)
+                hal.arch_serial_puts(" if=")
+                hal.arch_serial_put_dec(int(inum))
+                hal.arch_serial_puts(" sub=")
+                hal.arch_serial_put_dec(int(sub))
+                hal.arch_serial_puts(" pro=")
+                hal.arch_serial_put_dec(int(pro))
+                hal.arch_serial_puts(" mps=")
+                hal.arch_serial_put_dec(int(cands[k].ep_mps))
+                hal.arch_serial_puts("\n")
+            }
+        }
+    }
+}
+
+fn xhci_probe_root_port(ci int, port_num u32) {
+    unsafe {
+        if port_num == u32(0) || port_num >= u32(64) { << }
+        if g_xhcis[ci].port_bound[int(port_num)] != u8(0) { << }
+        op_base := g_xhcis[ci].op_base
+        port_off := XHCI_OP_PORTSC_BASE + u64(port_num - u32(1)) * XHCI_PORT_STRIDE
+        portsc_init := xhci_r32(op_base, port_off)
+        if (portsc_init & u32(1)) == u32(0) { << }
+        if (portsc_init & u32(2)) == u32(0) {
+            xhci_w32(op_base, port_off, (portsc_init & u32(0x0E00C3E0)) | u32(0x10))
+            if !xhci_wait_bits(op_base, port_off, u32(0x10), u32(0)) { << }
+            if !xhci_wait_bits(op_base, port_off, u32(2), u32(2)) { << }
+        }
+        portsc := xhci_r32(op_base, port_off)
+        if (portsc & u32(0x00FE0000)) != u32(0) {
+            xhci_w32(op_base, port_off, (portsc & u32(0x0E00C3E0)) | (portsc & u32(0x00FE0000)))
+        }
+        speed := (portsc >> u32(10)) & u32(0x0F)
+        if (portsc & u32(2)) == u32(0) || speed == u32(0) { << }
+        g_xhcis[ci].port_bound[int(port_num)] = u8(1)
+        xhci_probe_device(ci, port_num, u32(0), speed, u32(0), u32(0), 0)
+    }
+}
+
+pub fn xhci_init_bar0(bar0_va u64, bus u8, dev u8, func u8, verbose bool) int {
+    if bar0_va == u64(0) { << -1 }
+    $ci := 0
+    unsafe {
+        $ei := 0
+        while ei < g_xhci_cnt {
+            if g_xhcis[ei].ready != 0 && g_xhcis[ei].bar0_va == bar0_va {
+                << ei
+            }
+            ei += 1
+        }
+        if g_xhci_cnt >= MAX_XHCI_CTRLS { << -1 }
+        ci = g_xhci_cnt
+        g_xhcis[ci].lock = sync.irq_spinlock_new()
+    }
+
+    cap_ver := xhci_r32(bar0_va, XHCI_CAP_CAPLENGTH)
+    caplen := u64(cap_ver & u32(0xFF))
+    hci_ver := u16((cap_ver >> u32(16)) & u32(0xFFFF))
+    hcs1 := xhci_r32(bar0_va, XHCI_CAP_HCSPARAMS1)
+    hcs2 := xhci_r32(bar0_va, XHCI_CAP_HCSPARAMS2)
+    hcc1 := xhci_r32(bar0_va, XHCI_CAP_HCCPARAMS1)
+    max_slots := hcs1 & u32(0xFF)
+    max_ports := (hcs1 >> u32(24)) & u32(0xFF)
+    max_sb := (((hcs2 >> u32(21)) & u32(0x1F)) << u32(5)) | ((hcs2 >> u32(27)) & u32(0x1F))
+    dboff := u64(xhci_r32(bar0_va, XHCI_CAP_DBOFF) & u32(0xFFFFFFFC))
+    rtsoff := u64(xhci_r32(bar0_va, XHCI_CAP_RTSOFF) & u32(0xFFFFFFE0))
+    if caplen < u64(0x20) || max_slots == u32(0) || max_ports == u32(0) {
+        << -1
+    }
+
+    xhci_bios_handoff(bar0_va, hcc1)
+
+    op_base := bar0_va + caplen
+    db_base := bar0_va + dboff
+    ir0 := bar0_va + rtsoff + XHCI_IR0_OFF
+    if !xhci_reset_hc(op_base) {
+        << -1
+    }
+
+    ctrl_raw := pmm.pmm_alloc_contiguous(4)
+    if ctrl_raw == u64(0) { << -1 }
+    ctrl_pa := hal.hal_dma_kva_to_pa(ctrl_raw)
+    ctrl_kva := hal.hal_dma_pa_to_kva(ctrl_pa)
+    unsafe { mem.memset(usize(ctrl_kva) as *raw u8, u8(0), 4 * 4096) }
+
+    dcbaa_kva := ctrl_kva
+    cmd_kva := ctrl_kva + u64(4096)
+    evt_kva := ctrl_kva + u64(2 * 4096)
+    erst_kva := ctrl_kva + u64(3 * 4096)
+
+    if max_sb > u32(0) && max_sb <= u32(256) {
+        sb_raw := pmm.pmm_alloc_frame()
+        if sb_raw != u64(0) {
+            sb_pa := hal.hal_dma_kva_to_pa(sb_raw)
+            sb_kva := hal.hal_dma_pa_to_kva(sb_pa)
+            unsafe {
+                mem.memset(usize(sb_kva) as *raw u8, u8(0), 4096)
+                for si in 0:int(max_sb) {
+                    pg_raw := pmm.pmm_alloc_frame()
+                    if pg_raw == u64(0) { <- }
+                    pg_pa := hal.hal_dma_kva_to_pa(pg_raw)
+                    pg_kva := hal.hal_dma_pa_to_kva(pg_pa)
+                    mem.memset(usize(pg_kva) as *raw u8, u8(0), 4096)
+                    hal.hal_dma_sync_for_device(pg_kva, usize(4096), hal.HAL_DMA_BIDIR)
+                    volatile_write(usize(sb_kva + u64(si * 8)) as *raw u64, pg_pa)
+                }
+                hal.hal_dma_sync_for_device(sb_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+                volatile_write(usize(dcbaa_kva) as *raw u64, sb_pa)
+            }
+        }
+    }
+
+    dcbaa_pa := ctrl_pa
+    cmd_pa := ctrl_pa + u64(4096)
+    evt_pa := ctrl_pa + u64(2 * 4096)
+    erst_pa := ctrl_pa + u64(3 * 4096)
+
+    unsafe {
+        volatile_write(usize(erst_kva) as *raw u64, evt_pa)
+        volatile_write(usize(erst_kva + u64(8)) as *raw u32, u32(XHCI_RING_TRBS))
+    }
+    hal.hal_dma_sync_for_device(ctrl_kva, usize(4 * 4096), hal.HAL_DMA_BIDIR)
+
+    $en_slots := max_slots
+    if en_slots > u32(32) { en_slots = u32(32) }
+    xhci_w32(op_base, XHCI_OP_CONFIG, en_slots)
+    xhci_w64(op_base, XHCI_OP_DCBAAP, dcbaa_pa)
+    xhci_w64(op_base, XHCI_OP_CRCR, cmd_pa | u64(1))
+    xhci_w32(ir0, XHCI_IR_ERSTSZ, u32(1))
+    xhci_w64(ir0, XHCI_IR_ERDP, evt_pa | u64(8))
+    xhci_w64(ir0, XHCI_IR_ERSTBA, erst_pa)
+    xhci_w32(ir0, XHCI_IR_IMAN, u32(1))
+    arch.mb()
+    xhci_w32(op_base, XHCI_OP_USBCMD, XHCI_CMD_RS)
+    if !xhci_wait_bits(op_base, XHCI_OP_USBSTS, XHCI_STS_HCH, u32(0)) {
+        pmm.pmm_free_contiguous(ctrl_raw, 4)
+        << -1
+    }
+    xhci_sleep_ms(20)
+
+    $csz := u64(32)
+    if (hcc1 & u32(4)) != u32(0) { csz = u64(64) }
+    $scan_ports := max_ports
+    if scan_ports > u32(63) { scan_ports = u32(63) }
+    unsafe {
+        g_xhcis[ci].verbose = verbose
+        g_xhcis[ci].bus = bus
+        g_xhcis[ci].dev = dev
+        g_xhcis[ci].func = func
+        g_xhcis[ci].hci_version = hci_ver
+        g_xhcis[ci].bar0_va = bar0_va
+        g_xhcis[ci].op_base = op_base
+        g_xhcis[ci].db_base = db_base
+        g_xhcis[ci].ir0 = ir0
+        g_xhcis[ci].csz = csz
+        g_xhcis[ci].max_slots = en_slots
+        g_xhcis[ci].max_ports = scan_ports
+        g_xhcis[ci].first_slot_id = u32(0)
+        g_xhcis[ci].dcbaa_kva = dcbaa_kva
+        g_xhcis[ci].cmd_ring_kva = cmd_kva
+        g_xhcis[ci].evt_ring_kva = evt_kva
+        g_xhcis[ci].cmd_idx = u32(0)
+        g_xhcis[ci].cmd_pcs = u32(1)
+        g_xhcis[ci].evt_idx = u32(0)
+        g_xhcis[ci].evt_ccs = u32(1)
+        g_xhcis[ci].hid_cnt = 0
+        g_xhcis[ci].hub_cnt = 0
+        g_xhcis[ci].last_rescan_ticks = hal.arch_ticks()
+        for pi in 0:64 { g_xhcis[ci].port_bound[pi] = u8(0) }
+        g_xhcis[ci].ready = 1
+        g_xhci_cnt = ci + 1
+    }
+
+    $p := u32(1)
+    while p <= scan_ports {
+        ps := xhci_r32(op_base, XHCI_OP_PORTSC_BASE + u64(p - u32(1)) * XHCI_PORT_STRIDE)
+        if (ps & u32(1)) != u32(0) {
+            xhci_probe_root_port(ci, p)
+        }
+        p += u32(1)
+    }
+    if verbose {
+        unsafe {
+            hal.arch_serial_puts("[XHCI] ctrl=")
+            hal.arch_serial_put_dec(ci)
+            hal.arch_serial_puts(" ports=")
+            hal.arch_serial_put_dec(int(scan_ports))
+            hal.arch_serial_puts(" hids=")
+            hal.arch_serial_put_dec(g_xhcis[ci].hid_cnt)
+            hal.arch_serial_puts("\n")
+        }
+    }
+    << ci
+}
+
+pub fn xhci_probe_pci_bdf(bus u8, dev u8, func u8, verbose bool) int {
+    if !hal.hal_pci_is_available() { << -1 }
+    unsafe {
+        $ei := 0
+        while ei < g_xhci_cnt {
+            if g_xhcis[ei].ready != 0 && g_xhcis[ei].bus == bus && g_xhcis[ei].dev == dev && g_xhcis[ei].func == func {
+                << ei
+            }
+            ei += 1
+        }
+    }
+    $bar0_pa := u64(0)
+    $bar0_span := u64(0)
+    $bar0_va := u64(0)
+    unsafe {
+        bar0_va = hal.hal_pci_ensure_bar_mapped(
+            bus, dev, func, u8(0), u64(0x10000), u64(0x400000), false,
+            ($&bar0_pa) as *raw u64, ($&bar0_span) as *raw u64
+        )
+    }
+    if bar0_va == u64(0) { << -1 }
+    hal.hal_pci_disable_intx(bus, dev, func)
+    << xhci_init_bar0(bar0_va, bus, dev, func, verbose)
+}
+
+pub fn xhci_scan_and_init_pci(verbose bool) int {
+    if !hal.hal_pci_is_available() { << 0 }
+    $devs := [64]pci.PciDevice{}
+    $cnt := 0
+    unsafe { cnt = hal.hal_pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 64) }
+    $lim := cnt
+    if lim > 64 { lim = 64 }
+    $i := 0
+    while i < lim {
+        d := devs[i]
+        if d.class_code == XHCI_PCI_CLASS && d.subclass == XHCI_PCI_SUBCLASS && d.prog_if == XHCI_PCI_PROG_IF {
+            _ := xhci_probe_pci_bdf(d.bus, d.dev, d.func, verbose)
+        }
+        i += 1
+    }
+    unsafe { << g_xhci_cnt }
+}
+
+fn xhci_rescan_hub_ports(ci int, hbi int) {
+    unsafe {
+        if ci < 0 || ci >= g_xhci_cnt { << }
+        if hbi < 0 || hbi >= g_xhcis[ci].hub_cnt { << }
+        if g_xhcis[ci].hubs[hbi].active == 0 { << }
+        slot_id := g_xhcis[ci].hubs[hbi].slot_id
+        ep0_kva := g_xhcis[ci].hubs[hbi].ep0_kva
+        $ep0_idx := g_xhcis[ci].hubs[hbi].ep0_idx
+        $ep0_pcs := g_xhcis[ci].hubs[hbi].ep0_pcs
+        data_kva := g_xhcis[ci].hubs[hbi].data_kva
+        root_port := g_xhcis[ci].hubs[hbi].root_port
+        route_str := g_xhcis[ci].hubs[hbi].route_str
+        hub_speed := g_xhcis[ci].hubs[hbi].speed
+        tt_slot := g_xhcis[ci].hubs[hbi].tt_slot
+        tt_port := g_xhcis[ci].hubs[hbi].tt_port
+        nbr_ports := g_xhcis[ci].hubs[hbi].nbr_ports
+        depth := g_xhcis[ci].hubs[hbi].depth
+        $hp := 1
+        while hp <= nbr_ports && hp < 16 {
+            if g_xhcis[ci].hubs[hbi].port_bound[hp] == u8(0) {
+                $child_tt_s := tt_slot
+                $child_tt_p := tt_port
+                if hub_speed == u32(3) {
+                    child_tt_s = slot_id
+                    child_tt_p = u32(hp)
+                }
+                if xhci_probe_hub_port(ci, slot_id, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, data_kva, root_port, route_str, hub_speed, child_tt_s, child_tt_p, depth, hp) {
+                    g_xhcis[ci].hubs[hbi].port_bound[hp] = u8(1)
+                }
+            }
+            hp += 1
+        }
+        g_xhcis[ci].hubs[hbi].ep0_idx = ep0_idx
+        g_xhcis[ci].hubs[hbi].ep0_pcs = ep0_pcs
+    }
+}
+
+fn xhci_poll_ctrl_locked(ci int, out_reset_hid *raw int) u32 {
+    $hot_port := u32(0)
+    unsafe {
+        if (out_reset_hid as usize) != usize(0) { *out_reset_hid = -1 }
+        _g := g_xhcis[ci].lock.acquire()
+        $guard := 0
+        while guard < 32 {
+            evt_kva := g_xhcis[ci].evt_ring_kva + u64(g_xhcis[ci].evt_idx) * u64(XHCI_TRB_BYTES)
+            hal.hal_dma_sync_for_cpu(evt_kva, usize(XHCI_TRB_BYTES), hal.HAL_DMA_FROM_DEVICE)
+            ew3 := volatile_read(usize(evt_kva + u64(12)) as *raw u32)
+            if (ew3 & XHCI_TRB_CYCLE) != g_xhcis[ci].evt_ccs {
+                <-
+            }
+            arch.rmb()
+            ew0 := volatile_read(usize(evt_kva) as *raw u32)
+            ew1 := volatile_read(usize(evt_kva + u64(4)) as *raw u32)
+            ew2 := volatile_read(usize(evt_kva + u64(8)) as *raw u32)
+            xhci_advance_evt_locked(ci)
+            et := (ew3 >> u32(10)) & u32(0x3F)
+            if et == XHCI_TRB_TYPE_XFER_EVT {
+                ep := u64(ew0) | (u64(ew1) << u64(32))
+                cc := (ew2 >> u32(24)) & u32(0xFF)
+                es := (ew3 >> u32(24)) & u32(0xFF)
+                for hi in 0:g_xhcis[ci].hid_cnt {
+                    if g_xhcis[ci].hids[hi].active != 0 && g_xhcis[ci].hids[hi].slot_id == es && g_xhcis[ci].hids[hi].last_trb_pa == ep {
+                        if cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT {
+                            xhci_dispatch_hid_evt(ci, hi)
+                            xhci_queue_int_in(ci, hi)
+                        } else {
+                            if (out_reset_hid as usize) != usize(0) { *out_reset_hid = hi }
+                            <-
+                        }
+                        <-
+                    }
+                }
+            } else if et == XHCI_TRB_TYPE_PORT_CHG {
+                pid := (ew0 >> u32(24)) & u32(0xFF)
+                if pid > u32(0) && pid <= g_xhcis[ci].max_ports {
+                    hot_port = pid
+                }
+            }
+            guard += 1
+        }
+    }
+    << hot_port
+}
+
+pub fn xhci_poll_all() {
+    unsafe {
+        if g_xhci_cnt <= 0 { << }
+        for ci in 0:g_xhci_cnt {
+            if g_xhcis[ci].ready == 0 { -> }
+            $reset_hid := -1
+            hot_port := xhci_poll_ctrl_locked(ci, ($&reset_hid) as *raw int)
+            if reset_hid >= 0 && reset_hid < g_xhcis[ci].hid_cnt {
+                xhci_reset_ep(
+                    ci,
+                    g_xhcis[ci].hids[reset_hid].slot_id,
+                    g_xhcis[ci].hids[reset_hid].dci,
+                    g_xhcis[ci].hids[reset_hid].int_ring_kva,
+                    g_xhcis[ci].hids[reset_hid].int_idx,
+                    g_xhcis[ci].hids[reset_hid].int_pcs
+                )
+                xhci_queue_int_in(ci, reset_hid)
+            }
+            if hot_port != u32(0) {
+                op_base := g_xhcis[ci].op_base
+                poff := XHCI_OP_PORTSC_BASE + u64(hot_port - u32(1)) * XHCI_PORT_STRIDE
+                ps := xhci_r32(op_base, poff)
+                if (ps & u32(0x00FE0000)) != u32(0) {
+                    xhci_w32(op_base, poff, (ps & u32(0x0E00C3E0)) | (ps & u32(0x00FE0000)))
+                }
+                if (ps & u32(1)) != u32(0) && g_xhcis[ci].port_bound[int(hot_port)] == u8(0) {
+                    xhci_probe_root_port(ci, hot_port)
+                }
+            }
+            $need_rescan := false
+            if g_xhcis[ci].hid_cnt < 2 {
+                now := hal.arch_ticks()
+                if now > g_xhcis[ci].last_rescan_ticks && (now - g_xhcis[ci].last_rescan_ticks) >= u64(500) {
+                    g_xhcis[ci].last_rescan_ticks = now
+                    need_rescan = true
+                }
+            }
+            if need_rescan {
+                $p := u32(1)
+                while p <= g_xhcis[ci].max_ports {
+                    if g_xhcis[ci].port_bound[int(p)] == u8(0) {
+                        ps := xhci_r32(g_xhcis[ci].op_base, XHCI_OP_PORTSC_BASE + u64(p - u32(1)) * XHCI_PORT_STRIDE)
+                        if (ps & u32(1)) != u32(0) {
+                            xhci_probe_root_port(ci, p)
+                        }
+                    }
+                    p += u32(1)
+                }
+                for hbi in 0:g_xhcis[ci].hub_cnt {
+                    xhci_rescan_hub_ports(ci, hbi)
+                }
+            }
+        }
+    }
+}
+
+pub fn xhci_has_hid_ready() bool {
+    unsafe {
+        for ci in 0:g_xhci_cnt {
+            if g_xhcis[ci].ready != 0 && g_xhcis[ci].hid_cnt > 0 {
+                << true
+            }
+        }
+    }
+    << false
+}
+
+pub fn xhci_poll_kbd_report8(out_rep8 *raw u8) bool {
+    xhci_poll_all()
+    << usb_pop_raw_kbd8(out_rep8)
+}
+
+pub fn xhci_verify_host_noop(
+    out_ver *raw u16,
+    out_ports *raw u32,
+    out_connected *raw int,
+    out_slot *raw u32
+) bool {
+    if xhci_scan_and_init_pci(false) <= 0 {
+        << false
+    }
+    unsafe {
+        if g_xhci_cnt <= 0 || g_xhcis[0].ready == 0 {
+            << false
+        }
+        _g := g_xhcis[0].lock.acquire()
+        $noop_sid := u32(0)
+        if !xhci_cmd_wait(0, XHCI_TRB_TYPE_NOOP, u64(0), u32(0), ($&noop_sid) as *raw u32) {
+            << false
+        }
+        $slot_id := g_xhcis[0].first_slot_id
+        if slot_id == u32(0) {
+            if !xhci_cmd_wait(0, XHCI_TRB_TYPE_ENABLE_SLOT, u64(0), u32(0), ($&slot_id) as *raw u32) || slot_id == u32(0) {
+                << false
+            }
+            g_xhcis[0].first_slot_id = slot_id
+        }
+        $conn := 0
+        $p := u32(1)
+        while p <= g_xhcis[0].max_ports {
+            sc := xhci_r32(g_xhcis[0].op_base, XHCI_OP_PORTSC_BASE + u64(p - u32(1)) * XHCI_PORT_STRIDE)
+            if (sc & u32(1)) != u32(0) { conn += 1 }
+            p += u32(1)
+        }
+        if conn < 1 { << false }
+        if (out_ver as usize) != usize(0) { *out_ver = g_xhcis[0].hci_version }
+        if (out_ports as usize) != usize(0) { *out_ports = g_xhcis[0].max_ports }
+        if (out_connected as usize) != usize(0) { *out_connected = conn }
+        if (out_slot as usize) != usize(0) { *out_slot = slot_id }
+    }
+    << true
+}
+
+pub fn xhci_first_hid_info(want_kbd bool, out *raw UsbXhciHidInfo) bool {
+    if (out as usize) == usize(0) { << false }
+    if xhci_scan_and_init_pci(false) <= 0 {
+        << false
+    }
+    unsafe {
+        for ci in 0:g_xhci_cnt {
+            if g_xhcis[ci].ready == 0 { -> }
+            for hi in 0:g_xhcis[ci].hid_cnt {
+                h := g_xhcis[ci].hids[hi]
+                if h.active != 0 && (!want_kbd || h.kind == HID_DEV_KBD) {
+                    *out = UsbXhciHidInfo{
+                        active: h.active,
+                        kind: h.kind,
+                        slot_id: h.slot_id,
+                        root_port: h.root_port,
+                        speed: h.speed,
+                        vid: h.vid,
+                        pid: h.pid,
+                        if_class: h.if_class,
+                        if_sub: h.if_sub,
+                        if_proto: h.if_proto,
+                        cfg_val: h.cfg_val,
+                        dci: h.dci,
+                        max_pkt: h.max_pkt
+                    }
+                    << true
+                }
+            }
+        }
+    }
+    << false
+}

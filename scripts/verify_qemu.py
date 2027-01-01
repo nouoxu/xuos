@@ -238,6 +238,7 @@ def main() -> int:
     darwin_xnu_elf = os.path.join(build_dir, "darwin_xnu.elf")
     drvhost_c_elf = os.path.join(build_dir, "drvhost_c.elf")
     virtio_rng_drv_elf = os.path.join(build_dir, "virtio_rng_drv.elf")
+    xudrv_rng_xex = os.path.join(build_dir, "xudrv_rng.xex")
     virtio_drvhost_elf = os.path.join(build_dir, "virtio_drvhost.elf")
     xucore_native_elf = os.path.join(build_dir, "xucore_native.elf")
     proccap_elf = os.path.join(build_dir, "proccap.elf")
@@ -316,6 +317,7 @@ def main() -> int:
         darwin_xnu_elf,
         drvhost_c_elf,
         virtio_rng_drv_elf,
+        xudrv_rng_xex,
         virtio_drvhost_elf,
         xucore_native_elf,
         proccap_elf,
@@ -400,6 +402,7 @@ def main() -> int:
             f"/bin/darwin_xnu.elf={darwin_xnu_elf}",
             f"/bin/drvhost_c.elf={drvhost_c_elf}",
             f"/bin/virtio_rng_drv.elf={virtio_rng_drv_elf}",
+            f"/bin/xudrv_rng.xex={xudrv_rng_xex}",
             f"/bin/virtio_drvhost.elf={virtio_drvhost_elf}",
             f"/bin/xucore_native.elf={xucore_native_elf}",
             f"/bin/proccap.elf={proccap_elf}",
@@ -1618,6 +1621,21 @@ def main() -> int:
                 min_ints={"msix52": 4, "distinct": 24},
             )
             must_pass(out_hwdrv, "HWDRV", "hwdrvtest")
+            must_parse_kv(
+                out_hwdrv,
+                "XUDF-LIVE",
+                "hwdrvtest:xudf_live",
+                eq={
+                    "sdk": "xudf",
+                    "fmt": "xex",
+                    "inline": "OK",
+                    "zc_vmo": "OK",
+                    "auto_rebind": "OK",
+                },
+                eq_ints={"leak": 0},
+                min_ints={"reqs": 3, "zc_reqs": 1, "fallbacks": 1, "distinct": 24},
+            )
+            must_pass(out_hwdrv, "XUDF-LIVE", "hwdrvtest:xudf_live")
 
             out_mdrv = sess.send_cmd("multidrvtest")
             must_parse_kv(

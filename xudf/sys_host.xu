@@ -1,0 +1,53 @@
+@xuos/xudf
+$!xuos
+$!freestanding
+
+fn xudf_sys0(nr u64) u64 {
+    _ := nr
+    << 0xFFFFFFFFFFFFFFF5u64
+}
+
+fn xudf_sys1(nr u64, a0 u64) u64 {
+    _ := nr
+    _ := a0
+    << 0xFFFFFFFFFFFFFFF5u64
+}
+
+fn xudf_sys2(nr u64, a0 u64, a1 u64) u64 {
+    _ := nr
+    _ := a0
+    _ := a1
+    << 0xFFFFFFFFFFFFFFF5u64
+}
+
+fn xudf_sys3(nr u64, a0 u64, a1 u64, a2 u64) u64 {
+    _ := nr
+    _ := a0
+    _ := a1
+    _ := a2
+    << 0xFFFFFFFFFFFFFFF5u64
+}
+
+fn xudf_sys4(nr u64, a0 u64, a1 u64, a2 u64, a3 u64) u64 {
+    _ := nr
+    _ := a0
+    _ := a1
+    _ := a2
+    _ := a3
+    << 0xFFFFFFFFFFFFFFF5u64
+}
+
+fn xudf_sys5(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
+    _ := nr
+    _ := a0
+    _ := a1
+    _ := a2
+    _ := a3
+    _ := a4
+    << 0xFFFFFFFFFFFFFFF5u64
+}
+
+pub fn fence_mb() {}
+pub fn fence_rmb() {}
+pub fn fence_wmb() {}
+pub fn cpu_pause() {}

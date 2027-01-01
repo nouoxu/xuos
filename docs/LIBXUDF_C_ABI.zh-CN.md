@@ -157,3 +157,13 @@ void    xudf_exit(uint64_t code);
 3. **参考多类驱动宿主二进制程序**：
    - **x86_64（`libxudf/examples/virtio_multi_drvhost.c` -> `/bin/virtio_drvhost.elf`）**：在 CPL=3 下实测运行 `virtio-net-pci`（SLIRP ARP `10.0.2.15 -> 10.0.2.2`）、`virtio-blk-pci`（`MDRV_TAG_ARMED`/`MDRV_TAG_GO` XuFS 同步握手 + 扇区 0 `"XUFS"` 校验）、`nvme-pcie`（Admin Identify `"xuos0"` + I/O 读取 MBR `0xAA55`）、`virtio-gpu-pci`（2D 资源 + 扫描输出刷新）以及 `virtio-tablet-pci`（`EV_ABS` 配置探测）。
    - **AArch64（`libxudf/examples/virtio_arm64_drvhost.c` -> `/bin/virtio_drvhost_arm64.elf`）**：在 EL0 下实测运行 `virtio-mmio-net`、`virtio-mmio-blk1`、`virtio-mmio-gpu2d`、`virtio-mmio-touch` 与 `virtio-mmio-rng`（外加主动触发的 EL0 崩溃隔离测试），并通过 SMMUv3 边界检查（`OOB` / `RO` 故障捕获 + 能力衰减）。
+
+## RISC-V 64 架构支持与 ClassOps 代理线协议（XuDF v2）
+
+- **三架构独立 Freestanding C ABI 对齐**：
+  - `libxudf/src/xudf_x64.c`（`build/libxudf.a`）
+  - `libxudf/src/xudf_arm64.c`（`build/arm64/libxudf_arm64.a`）
+  - `libxudf/src/xudf_riscv64.c`（`build/riscv64/libxudf_riscv64.a`，RV64GC `lp64d` `ecall` 约定，`a7` 传递系统调用号、`a0..a5` 传递参数，配备 `fence iorw,iorw` / `fence ir,ir` / `fence ow,ow` 硬件屏障）。
+- **单脊柱 `ClassOps` 代理消息结构（`xudf.h`）**：
+  - `xudf_proxy_req_t`（`128` 字节，魔数 `0x58554450` `"XUDP"`，`96` 字节 `inline_data`）与 `xudf_proxy_resp_t`（`120` 字节，魔数 `0x58555052` `"XUPR"`，`96` 字节 `inline_data`）与内核 `XuClassProxyReq` / `XuClassProxyResp` 逐字节对齐。
+  - 支持 `XUDF_PROXY_OP_{READ,WRITE,FLUSH,IOCTL,NET_TX,NET_RX,RNG_READ,AUDIO_WRITE,PING,SHUTDOWN}` 及 `XUDF_PROXY_FLAG_ZEROCOPY` 零拷贝物理别名 VMO 句柄传递。

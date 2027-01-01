@@ -2,29 +2,50 @@
 $riscv64
 $freestanding
 
-// QEMU RISC-V 64 `virt` VirtIO-MMIO v1/v2 Bus Discovery & Drivers:
-// - VirtIO-Blk (`VIRTIO_DEV_BLK = 2`): up to 4 drives (root XuFS + GPT/FAT32 + ext2)
-// - VirtIO-RNG (`VIRTIO_DEV_RNG = 4`): DMA hardware entropy + SplitMix64 fallback
-// - VirtIO-Net (`VIRTIO_DEV_NET = 1`): attaches shared `drivers/net/virtio_net.xu` (`net_init_mmio`)
+// QEMU RISC-V 64 `virt` Unified VirtIO-MMIO + PCIe ECAM Bus Discovery, DevMgr & ClassOps Drivers:
+// - VirtIO-Blk (MMIO + PCI Modern 1.0) & NVMe-PCIe (`@xuos/drivers/nvme`)
+// - VirtIO-RNG (`VIRTIO_DEV_RNG = 4`), VirtIO-Net / Intel e1000 / VMXNET3 (`@xuos/drivers/net`)
+// - VirtIO-GPU 2D (`VIRTIO_DEV_GPU = 16`), VirtIO-Input + xHCI USB 3.0 HID (`@xuos/drivers/usb`)
+// - VirtIO-Snd 1.2 (MMIO + PCI) & Intel HDA (`@xuos/drivers/audio_hw`)
 
 #core/arch
 #core/mem
+#core/pci
 #core/sync
 #core/virtio
 #xuos/drivers
+#xuos/hal
 #xuos/hal/pmm
 #xuos/xkernel
+vt #xuos/drivers/virtio
+xnvme #xuos/drivers/nvme
+xusb #xuos/drivers/usb
+audhw #xuos/drivers/audio_hw
 vnet #xuos/drivers/net
 rv64hal #xuos/arch/riscv64/hal
 
-const MAX_RV64_BLK = 4
+const MAX_RV64_BLK    = 8
+const RV64_BLK_MMIO   = u8(1)
+const RV64_BLK_VPCI   = u8(2)
+const RV64_BLK_NVME   = u8(3)
 const VIRTIO_BLK_T_IN    = u32(0)
 const VIRTIO_BLK_T_OUT   = u32(1)
 const VIRTIO_BLK_T_FLUSH = u32(4)
+const RV64_EV_RING_SZ = 128
+
+@repr("C")
+struct Rv64InputEventRec {
+    kind i32
+    x i32
+    y i32
+    val i32
+}
 
 struct Rv64BlkDev {
     ready int
     ver int
+    kind u8
+    nvme_idx int
     mmio_base u64
     q_size u32
     avail_idx u16
@@ -37,6 +58,20 @@ struct Rv64BlkDev {
     data_pa u64
     notify_addr u64
     capacity_sectors u64
+    vtr vt.VirtioTransport
+    vq vt.VirtQueue
+}
+
+struct Rv64VinpSlot {
+    active int
+    mmio_base u64
+    q_size u32
+    avail_idx u16
+    last_used u16
+    desc_pa u64
+    avail_pa u64
+    used_pa u64
+    ev_pa u64
 }
 
 static $g_blks [MAX_RV64_BLK]Rv64BlkDev
@@ -56,6 +91,7 @@ static $g_rng_used_pa u64 = u64(0)
 static $g_rng_buf_pa u64 = u64(0)
 static $g_rng_notify u64 = u64(0)
 static $g_net_ready bool = false
+
 static $g_gpu_ready bool = false
 static $g_gpu_ver int = 0
 static $g_gpu_base u64 = u64(0)
@@ -75,6 +111,30 @@ static $g_gpu_cur_last_used u16 = u16(0)
 static $g_gpu_cur_dma_pa u64 = u64(0)
 static $g_gpu_lock sync.IrqSpinlock
 
+static $g_rv64_vinp [2]Rv64VinpSlot
+static $g_rv64_vinp_cnt int = 0
+static $g_rv64_inp_lock sync.IrqSpinlock
+static $g_rv64_ev_ring [RV64_EV_RING_SZ]Rv64InputEventRec
+static $g_rv64_ev_head int = 0
+static $g_rv64_ev_tail int = 0
+static $g_rv64_mx int = 640
+static $g_rv64_my int = 400
+static $g_rv64_mbtns int = 0
+static $g_rv64_pdx int = 0
+static $g_rv64_pdy int = 0
+static $g_rv64_pabs int = 0
+static $g_rv64_pwheel int = 0
+static $g_rv64_shift int = 0
+static $g_rv64_aud_vol int = 90
+static $g_rv64_aud_paused int = 0
+
+static rv64_keymap [64]u8 = [
+    0, 27, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 45, 61,  8,  9,
+    113,119,101,114,116,121,117,105,111,112,91, 93, 10,  0, 97,115,
+    100,102,103,104,106,107,108,59, 39, 96,  0, 92,122,120, 99,118,
+    98,110,109, 44, 46, 47,  0, 42,  0, 32,  0,  0,  0,  0,  0,  0
+]
+
 fn vr32(base u64, off u64) u32 {
     unsafe { << volatile_read((base + off) as *raw u32) }
 }
@@ -93,36 +153,36 @@ fn vq_write_desc(desc_pa u64, idx int, addr u64, len u32, flags u16, next u16) {
     }
 }
 
-fn init_mmio_blk_slot(base u64, ver int) bool {
+fn init_mmio_blk_slot(base u64, ver int) int {
     unsafe {
-        if g_blk_count >= MAX_RV64_BLK { << false }
+        if g_blk_count >= MAX_RV64_BLK { << -1 }
         slot := g_blk_count
-        vw32(base, u64(0x070), u32(0)) // reset
-        vw32(base, u64(0x070), u32(3)) // ACK | DRIVER
+        vw32(base, u64(0x070), u32(0))
+        vw32(base, u64(0x070), u32(3))
         if ver == 1 {
-            vw32(base, u64(0x028), u32(4096)) // guest_page_size
+            vw32(base, u64(0x028), u32(4096))
             dev_lo := vr32(base, u64(0x010))
-            vw32(base, u64(0x020), dev_lo & u32(512)) // VIRTIO_BLK_F_FLUSH
+            vw32(base, u64(0x020), dev_lo & u32(512))
         } else {
             vw32(base, u64(0x024), u32(1))
-            vw32(base, u64(0x020), u32(1)) // VIRTIO_F_VERSION_1
+            vw32(base, u64(0x020), u32(1))
             vw32(base, u64(0x014), u32(0))
             dev_lo := vr32(base, u64(0x010))
             vw32(base, u64(0x024), u32(0))
-            vw32(base, u64(0x020), dev_lo & u32(512)) // VIRTIO_BLK_F_FLUSH
-            vw32(base, u64(0x070), u32(11)) // | FEATURES_OK
-            if (vr32(base, u64(0x070)) & u32(8)) == u32(0) { << false }
+            vw32(base, u64(0x020), dev_lo & u32(512))
+            vw32(base, u64(0x070), u32(11))
+            if (vr32(base, u64(0x070)) & u32(8)) == u32(0) { << -1 }
         }
-        vw32(base, u64(0x030), u32(0)) // queue_sel = 0
+        vw32(base, u64(0x030), u32(0))
         qmax := vr32(base, u64(0x034))
-        if qmax < u32(8) { << false }
+        if qmax < u32(8) { << -1 }
         qsz := u32(8)
         vw32(base, u64(0x038), qsz)
 
-        ring_pa := pmm.pmm_alloc_contiguous(2) // 8 KiB for legacy aligned desc/avail/used
+        ring_pa := pmm.pmm_alloc_contiguous(2)
         req_pa := pmm.pmm_alloc_frame()
-        data_pa := pmm.pmm_alloc_contiguous(16) // 64 KiB bounce buffer
-        if ring_pa == u64(0) || req_pa == u64(0) || data_pa == u64(0) { << false }
+        data_pa := pmm.pmm_alloc_contiguous(16)
+        if ring_pa == u64(0) || req_pa == u64(0) || data_pa == u64(0) { << -1 }
         mem.memset(usize(ring_pa) as *raw u8, u8(0), 8192)
         mem.memset(usize(req_pa) as *raw u8, u8(0), 4096)
 
@@ -130,7 +190,7 @@ fn init_mmio_blk_slot(base u64, ver int) bool {
         avail_pa := ring_pa + u64(0x80)
         $used_pa := ring_pa + u64(4096)
         if ver == 1 {
-            vw32(base, u64(0x03C), u32(4096)) // queue_align
+            vw32(base, u64(0x03C), u32(4096))
             vw32(base, u64(0x040), u32(ring_pa >> u64(12)))
         } else {
             used_pa = ring_pa + u64(0x100)
@@ -140,32 +200,85 @@ fn init_mmio_blk_slot(base u64, ver int) bool {
             vw32(base, u64(0x094), u32(avail_pa >> u64(32)))
             vw32(base, u64(0x0A0), u32(used_pa & u64(0xFFFFFFFF)))
             vw32(base, u64(0x0A4), u32(used_pa >> u64(32)))
-            vw32(base, u64(0x044), u32(1)) // queue_ready = 1
+            vw32(base, u64(0x044), u32(1))
         }
-        vw32(base, u64(0x070), u32(15)) // DRIVER_OK
+        vw32(base, u64(0x070), u32(15))
 
-        cap_lo := u64(vr32(base, u64(0x100)))
-        cap_hi := u64(vr32(base, u64(0x104)))
-        cap := cap_lo | (cap_hi << u64(32))
+        cap := u64(vr32(base, u64(0x100))) | (u64(vr32(base, u64(0x104))) << u64(32))
         g_blks[slot] = Rv64BlkDev{
-            ready: 1, ver: ver, mmio_base: base, q_size: qsz,
+            ready: 1, ver: ver, kind: RV64_BLK_MMIO, nvme_idx: -1, mmio_base: base, q_size: qsz,
             avail_idx: u16(0), last_used: u16(0),
             desc_pa: desc_pa, avail_pa: avail_pa, used_pa: used_pa,
             req_pa: req_pa, status_pa: req_pa + u64(256), data_pa: data_pa,
-            notify_addr: base + u64(0x050),
-            capacity_sectors: cap
+            notify_addr: base + u64(0x050), capacity_sectors: cap,
+            vtr: vt.vtrans_empty(), vq: vt.vq_empty()
         }
         g_blk_count += 1
         if g_primary_blk < 0 { g_primary_blk = slot }
-        << true
+        << slot
+    }
+}
+
+fn init_pci_vblk_slot(bus u8, dev u8, func u8) int {
+    unsafe {
+        if g_blk_count >= MAX_RV64_BLK { << -1 }
+        $vtr := vt.vtrans_empty()
+        if !vt.vtrans_probe_pci_bdf(bus, dev, func, u32(512), true, ($&vtr) as *raw vt.VirtioTransport) {
+            << -1
+        }
+        $vq := vt.vq_empty()
+        if !vt.vtrans_setup_queue(($&vtr) as *raw vt.VirtioTransport, u16(0), u16(16), ($&vq) as *raw vt.VirtQueue) {
+            << -1
+        }
+        req_pa := pmm.pmm_alloc_frame()
+        data_pa := pmm.pmm_alloc_contiguous(16)
+        if req_pa == u64(0) || data_pa == u64(0) { << -1 }
+        mem.memset(usize(req_pa) as *raw u8, u8(0), 4096)
+        vt.vtrans_driver_ok(($&vtr) as *raw vt.VirtioTransport)
+        cap := u64(vt.vtrans_cfg_r32(($&vtr) as *raw vt.VirtioTransport, u32(0))) |
+               (u64(vt.vtrans_cfg_r32(($&vtr) as *raw vt.VirtioTransport, u32(4))) << u64(32))
+        if cap == u64(0) { << -1 }
+        slot := g_blk_count
+        g_blks[slot] = Rv64BlkDev{
+            ready: 1, ver: 2, kind: RV64_BLK_VPCI, nvme_idx: -1, mmio_base: u64(0), q_size: u32(vq.q_size),
+            avail_idx: u16(0), last_used: u16(0), desc_pa: u64(0), avail_pa: u64(0), used_pa: u64(0),
+            req_pa: req_pa, status_pa: req_pa + u64(256), data_pa: data_pa,
+            notify_addr: vq.notify_va, capacity_sectors: cap, vtr: vtr, vq: vq
+        }
+        g_blk_count += 1
+        if g_primary_blk < 0 { g_primary_blk = slot }
+        << slot
+    }
+}
+
+fn init_pci_nvme_slot(bus u8, dev u8, func u8) int {
+    unsafe {
+        if g_blk_count >= MAX_RV64_BLK { << -1 }
+        nidx := xnvme.nvme_probe_bdf(bus, dev, func)
+        if nidx < 0 { << -1 }
+        cap := xnvme.nvme_capacity_sectors_ctrl(nidx)
+        if cap == u64(0) { << -1 }
+        slot := g_blk_count
+        g_blks[slot] = Rv64BlkDev{
+            ready: 1, ver: 2, kind: RV64_BLK_NVME, nvme_idx: nidx, mmio_base: u64(0), q_size: u32(0),
+            avail_idx: u16(0), last_used: u16(0), desc_pa: u64(0), avail_pa: u64(0), used_pa: u64(0),
+            req_pa: u64(0), status_pa: u64(0), data_pa: u64(0), notify_addr: u64(0),
+            capacity_sectors: cap, vtr: vt.vtrans_empty(), vq: vt.vq_empty()
+        }
+        g_blk_count += 1
+        if g_primary_blk < 0 { g_primary_blk = slot }
+        << slot
     }
 }
 
 fn blk_io_slot(slot int, lba u64, count int, buf *raw u8, is_write bool) bool {
+    if slot < 0 || count <= 0 || (buf as usize) == usize(0) { << false }
     unsafe {
+        if slot >= g_blk_count || g_blks[slot].ready == 0 { << false }
+        if g_blks[slot].kind == RV64_BLK_NVME {
+            << xnvme.nvme_rw_sectors_ctrl(g_blks[slot].nvme_idx, is_write, lba, count, buf)
+        }
         _bg := g_rv64_blk_lock.acquire()
-        if slot < 0 || slot >= g_blk_count || count <= 0 || (buf as usize) == usize(0) { << false }
-        if g_blks[slot].ready == 0 { << false }
         cap := g_blks[slot].capacity_sectors
         if lba >= cap || u64(count) > cap - lba { << false }
         $done := 0
@@ -174,7 +287,7 @@ fn blk_io_slot(slot int, lba u64, count int, buf *raw u8, is_write bool) bool {
             if chunk > 128 { chunk = 128 }
             bytes := chunk * 512
             $rtype := VIRTIO_BLK_T_IN
-            $dflags := u16(2) // VIRTQ_DESC_F_WRITE
+            $dflags := u16(virtio.VIRTQ_DESC_F_WRITE)
             if is_write {
                 rtype = VIRTIO_BLK_T_OUT
                 dflags = u16(0)
@@ -185,35 +298,45 @@ fn blk_io_slot(slot int, lba u64, count int, buf *raw u8, is_write bool) bool {
             *(usize(g_blks[slot].req_pa + u64(8)) as *raw u64) = lba + u64(done)
             *(usize(g_blks[slot].status_pa) as *raw u8) = u8(0xFF)
 
-            vq_write_desc(g_blks[slot].desc_pa, 0, g_blks[slot].req_pa, u32(16), u16(1), u16(1))
-            vq_write_desc(g_blks[slot].desc_pa, 1, g_blks[slot].data_pa, u32(bytes), dflags | u16(1), u16(2))
-            vq_write_desc(g_blks[slot].desc_pa, 2, g_blks[slot].status_pa, u32(1), u16(2), u16(0))
-
-            aidx := g_blks[slot].avail_idx
-            $qs := u16(g_blks[slot].q_size)
-            if qs == u16(0) {
-                << false
-            }
-            ring_slot := int(aidx & (qs - u16(1)))
-            *(usize(g_blks[slot].avail_pa + u64(4 + ring_slot * 2)) as *raw u16) = u16(0)
-            arch.wmb()
-            g_blks[slot].avail_idx = aidx + u16(1)
-            *(usize(g_blks[slot].avail_pa + u64(2)) as *raw u16) = g_blks[slot].avail_idx
-            arch.wmb()
-            volatile_write(g_blks[slot].notify_addr as *raw u32, u32(0))
-
-            $spins := 0
-            while spins < 20000000 {
-                arch.rmb()
-                uidx := volatile_read((usize(g_blks[slot].used_pa + u64(2))) as *raw u16)
-                if uidx != g_blks[slot].last_used {
-                    g_blks[slot].last_used = uidx
-                    <-
+            if g_blks[slot].kind == RV64_BLK_VPCI {
+                rpa := hal.hal_dma_kva_to_pa(g_blks[slot].req_pa)
+                dpa := hal.hal_dma_kva_to_pa(g_blks[slot].data_pa)
+                spa := hal.hal_dma_kva_to_pa(g_blks[slot].status_pa)
+                vt.vq_write_desc(($&g_blks[slot].vq) as *raw vt.VirtQueue, u16(0), rpa, u32(16), u16(virtio.VIRTQ_DESC_F_NEXT), u16(1))
+                vt.vq_write_desc(($&g_blks[slot].vq) as *raw vt.VirtQueue, u16(1), dpa, u32(bytes), dflags | u16(virtio.VIRTQ_DESC_F_NEXT), u16(2))
+                vt.vq_write_desc(($&g_blks[slot].vq) as *raw vt.VirtQueue, u16(2), spa, u32(1), u16(virtio.VIRTQ_DESC_F_WRITE), u16(0))
+                vt.vq_kick(($&g_blks[slot].vtr) as *raw vt.VirtioTransport, ($&g_blks[slot].vq) as *raw vt.VirtQueue, u16(0))
+                $uid := u32(0)
+                $ulen := u32(0)
+                if !vt.vq_poll_used(($&g_blks[slot].vtr) as *raw vt.VirtioTransport, ($&g_blks[slot].vq) as *raw vt.VirtQueue, 20000000, ($&uid) as *raw u32, ($&ulen) as *raw u32) {
+                    << false
                 }
-                spins += 1
+            } else {
+                vq_write_desc(g_blks[slot].desc_pa, 0, g_blks[slot].req_pa, u32(16), u16(1), u16(1))
+                vq_write_desc(g_blks[slot].desc_pa, 1, g_blks[slot].data_pa, u32(bytes), dflags | u16(1), u16(2))
+                vq_write_desc(g_blks[slot].desc_pa, 2, g_blks[slot].status_pa, u32(1), u16(2), u16(0))
+                aidx := g_blks[slot].avail_idx
+                $qs := u16(g_blks[slot].q_size)
+                if qs == u16(0) { << false }
+                ring_slot := int(aidx % qs)
+                *(usize(g_blks[slot].avail_pa + u64(4 + ring_slot * 2)) as *raw u16) = u16(0)
+                arch.wmb()
+                g_blks[slot].avail_idx = aidx + u16(1)
+                *(usize(g_blks[slot].avail_pa + u64(2)) as *raw u16) = g_blks[slot].avail_idx
+                arch.wmb()
+                volatile_write(g_blks[slot].notify_addr as *raw u32, u32(0))
+                $spins := 0
+                while spins < 20000000 {
+                    arch.rmb()
+                    uidx := volatile_read((usize(g_blks[slot].used_pa + u64(2))) as *raw u16)
+                    if uidx != g_blks[slot].last_used {
+                        g_blks[slot].last_used = uidx
+                        <-
+                    }
+                    spins += 1
+                }
             }
-            st := *(usize(g_blks[slot].status_pa) as *raw u8)
-            if st != u8(0) { << false }
+            if *(usize(g_blks[slot].status_pa) as *raw u8) != u8(0) { << false }
             if !is_write {
                 mem.memcpy(((buf as usize) + usize(done * 512)) as *raw u8, usize(g_blks[slot].data_pa) as *raw u8, bytes)
             }
@@ -276,6 +399,255 @@ fn init_mmio_rng(base u64, ver int) bool {
     }
 }
 
+fn init_mmio_input(base u64, ver int) bool {
+    unsafe {
+        if g_rv64_vinp_cnt >= 2 { << false }
+        vw32(base, u64(0x070), u32(0))
+        vw32(base, u64(0x070), u32(3))
+        if ver == 1 {
+            vw32(base, u64(0x028), u32(4096))
+            vw32(base, u64(0x020), u32(0))
+        } else {
+            vw32(base, u64(0x024), u32(1))
+            vw32(base, u64(0x020), u32(1))
+            vw32(base, u64(0x024), u32(0))
+            vw32(base, u64(0x020), u32(0))
+            vw32(base, u64(0x070), u32(11))
+            if (vr32(base, u64(0x070)) & u32(8)) == u32(0) { << false }
+        }
+        vw32(base, u64(0x030), u32(0))
+        qmax := vr32(base, u64(0x034))
+        if qmax < u32(8) { << false }
+        $q := u32(32)
+        if q > qmax { q = qmax }
+        vw32(base, u64(0x038), q)
+        dma_pa := pmm.pmm_alloc_contiguous(3)
+        if dma_pa == u64(0) { << false }
+        mem.memset(usize(dma_pa) as *raw u8, u8(0), 3 * 4096)
+        avail_pa := dma_pa + u64(q) * u64(16)
+        used_pa := dma_pa + u64(4096)
+        ev_pa := dma_pa + u64(8192)
+        if ver == 1 {
+            vw32(base, u64(0x03C), u32(4096))
+            vw32(base, u64(0x040), u32(dma_pa >> u64(12)))
+        } else {
+            vw32(base, u64(0x080), u32(dma_pa & u64(0xFFFFFFFF)))
+            vw32(base, u64(0x084), u32(dma_pa >> u64(32)))
+            vw32(base, u64(0x090), u32(avail_pa & u64(0xFFFFFFFF)))
+            vw32(base, u64(0x094), u32(avail_pa >> u64(32)))
+            vw32(base, u64(0x0A0), u32(used_pa & u64(0xFFFFFFFF)))
+            vw32(base, u64(0x0A4), u32(used_pa >> u64(32)))
+            vw32(base, u64(0x044), u32(1))
+        }
+        $i := u32(0)
+        while i < q {
+            vq_write_desc(dma_pa, int(i), ev_pa + u64(i * u32(8)), u32(8), u16(virtio.VIRTQ_DESC_F_WRITE), u16(0))
+            *(usize(avail_pa + u64(4) + u64(i) * u64(2)) as *raw u16) = u16(i)
+            i += u32(1)
+        }
+        *(usize(avail_pa + u64(2)) as *raw u16) = u16(q)
+        arch.wmb()
+        vw32(base, u64(0x070), u32(15))
+        vw32(base, u64(0x050), u32(0))
+        idx := g_rv64_vinp_cnt
+        g_rv64_vinp[idx] = Rv64VinpSlot{
+            active: 1, mmio_base: base, q_size: q, avail_idx: u16(q), last_used: u16(0),
+            desc_pa: dma_pa, avail_pa: avail_pa, used_pa: used_pa, ev_pa: ev_pa
+        }
+        g_rv64_vinp_cnt = idx + 1
+        << true
+    }
+}
+
+fn rv64_ev_push_locked(kind i32, x i32, y i32, val i32) {
+    unsafe {
+        head := g_rv64_ev_head
+        nxt := (head + 1) & (RV64_EV_RING_SZ - 1)
+        if nxt != g_rv64_ev_tail {
+            g_rv64_ev_ring[head] = Rv64InputEventRec{kind: kind, x: x, y: y, val: val}
+            g_rv64_ev_head = nxt
+        }
+    }
+}
+
+fn rv64_handle_evdev_locked(etype int, code int, val int) {
+    unsafe {
+        $fw := int(hal.arch_fb_width())
+        $fh := int(hal.arch_fb_height())
+        if fw < 64 { fw = 1280 }
+        if fh < 64 { fh = 800 }
+        if etype == 0 {
+            if g_rv64_pdx != 0 || g_rv64_pdy != 0 || g_rv64_pabs != 0 {
+                $nx := g_rv64_mx + g_rv64_pdx
+                $ny := g_rv64_my + g_rv64_pdy
+                if nx < 0 { nx = 0 }
+                if nx >= fw { nx = fw - 1 }
+                if ny < 0 { ny = 0 }
+                if ny >= fh { ny = fh - 1 }
+                g_rv64_mx = nx
+                g_rv64_my = ny
+                g_rv64_pdx = 0
+                g_rv64_pdy = 0
+                g_rv64_pabs = 0
+                rv64_ev_push_locked(i32(1), i32(nx), i32(ny), i32(g_rv64_mbtns))
+            }
+            if g_rv64_pwheel != 0 {
+                rv64_ev_push_locked(i32(7), i32(g_rv64_mx), i32(g_rv64_my), i32(g_rv64_pwheel))
+                g_rv64_pwheel = 0
+            }
+            <<
+        }
+        if etype == 2 {
+            sv := int(i32(u32(val)))
+            if code == 0 { g_rv64_pdx += sv }
+            else if code == 1 { g_rv64_pdy += sv }
+            else if code == 8 { g_rv64_pwheel += sv }
+            <<
+        }
+        if etype == 3 {
+            if code == 0 {
+                g_rv64_mx = (val * fw) / 32768
+                g_rv64_pabs = 1
+            } else if code == 1 {
+                g_rv64_my = (val * fh) / 32768
+                g_rv64_pabs = 1
+            }
+            <<
+        }
+        if etype == 1 {
+            down := val != 0
+            if code == 0x110 {
+                if down { g_rv64_mbtns = g_rv64_mbtns | 1 } else { g_rv64_mbtns = g_rv64_mbtns & 6 }
+                $ek := i32(3)
+                if down { ek = i32(2) }
+                rv64_ev_push_locked(ek, i32(g_rv64_mx), i32(g_rv64_my), i32(g_rv64_mbtns))
+                <<
+            }
+            if code == 0x111 {
+                if down { g_rv64_mbtns = g_rv64_mbtns | 2 } else { g_rv64_mbtns = g_rv64_mbtns & 5 }
+                $ek := i32(5)
+                if down { ek = i32(4) }
+                rv64_ev_push_locked(ek, i32(g_rv64_mx), i32(g_rv64_my), i32(g_rv64_mbtns))
+                <<
+            }
+            if code == 42 || code == 54 {
+                if down { g_rv64_shift = 1 } else { g_rv64_shift = 0 }
+                <<
+            }
+            if !down { << }
+            if code >= 0 && code < 64 {
+                $ch := int(rv64_keymap[code])
+                if g_rv64_shift != 0 && ch >= 97 && ch <= 122 { ch -= 32 }
+                if ch != 0 {
+                    rv64_ev_push_locked(i32(6), i32(g_rv64_mx), i32(g_rv64_my), i32(ch))
+                }
+            }
+        }
+    }
+}
+
+fn rv64_input_push_evdev(etype int, code int, val int) {
+    unsafe {
+        _g := g_rv64_inp_lock.acquire()
+        rv64_handle_evdev_locked(etype, code, val)
+    }
+}
+
+pub fn rv64_input_poll_hw() {
+    xusb.xhci_poll_all()
+    unsafe {
+        if g_rv64_vinp_cnt <= 0 { << }
+        _g := g_rv64_inp_lock.acquire()
+        for di in 0:g_rv64_vinp_cnt {
+            if g_rv64_vinp[di].active != 0 {
+                q := g_rv64_vinp[di].q_size
+                used_p := usize(g_rv64_vinp[di].used_pa + u64(2)) as *raw u16
+                $repost := false
+                $guard := 0
+                while guard < 64 {
+                    arch.rmb()
+                    cu := volatile_read(used_p)
+                    if cu == g_rv64_vinp[di].last_used { <- }
+                    guard += 1
+                    uslot := u64(g_rv64_vinp[di].last_used) & u64(q - u32(1))
+                    elem := *(usize(g_rv64_vinp[di].used_pa + u64(4) + uslot * u64(8)) as *raw virtio.VirtqUsedElem)
+                    g_rv64_vinp[di].last_used = u16((u32(g_rv64_vinp[di].last_used) + u32(1)) & u32(0xFFFF))
+                    if elem.id < q {
+                        ep := g_rv64_vinp[di].ev_pa + u64(elem.id) * u64(8)
+                        et := int(*(usize(ep) as *raw u16))
+                        ec := int(*(usize(ep + u64(2)) as *raw u16))
+                        ev := int(*(usize(ep + u64(4)) as *raw u32))
+                        rv64_handle_evdev_locked(et, ec, ev)
+                        aslot := u64(g_rv64_vinp[di].avail_idx) & u64(q - u32(1))
+                        *(usize(g_rv64_vinp[di].avail_pa + u64(4) + aslot * u64(2)) as *raw u16) = u16(elem.id)
+                        arch.wmb()
+                        nav := u16((u32(g_rv64_vinp[di].avail_idx) + u32(1)) & u32(0xFFFF))
+                        g_rv64_vinp[di].avail_idx = nav
+                        *(usize(g_rv64_vinp[di].avail_pa + u64(2)) as *raw u16) = nav
+                        repost = true
+                    }
+                }
+                if repost {
+                    arch.wmb()
+                    vw32(g_rv64_vinp[di].mmio_base, u64(0x050), u32(0))
+                }
+            }
+        }
+    }
+}
+
+pub fn rv64_input_read_events(out *raw u8, max_bytes int) int {
+    if (out as usize) == usize(0) || max_bytes < 16 { << 0 }
+    rv64_input_poll_hw()
+    max_recs := max_bytes / 16
+    $copied := 0
+    unsafe {
+        _g := g_rv64_inp_lock.acquire()
+        while copied < max_recs && g_rv64_ev_tail != g_rv64_ev_head {
+            ev := g_rv64_ev_ring[g_rv64_ev_tail]
+            g_rv64_ev_tail = (g_rv64_ev_tail + 1) & (RV64_EV_RING_SZ - 1)
+            *(((out as usize) + usize(copied * 16)) as *raw Rv64InputEventRec) = ev
+            copied += 1
+        }
+    }
+    << copied * 16
+}
+
+pub fn rv64_audio_backend() u32 {
+    if audhw.audio_hw_is_ready() { << audhw.audio_hw_backend() }
+    << xkernel.AUDIO_BACKEND_NONE
+}
+
+pub fn rv64_audio_write_pcm16(buf_ptr u64, len int) int {
+    if len <= 0 { << 0 }
+    if audhw.audio_hw_is_ready() { << audhw.audio_hw_write_pcm16(buf_ptr, len) }
+    << len & -4
+}
+
+pub fn rv64_audio_ctl(cmd int, arg int) int {
+    if audhw.audio_hw_is_ready() { << audhw.audio_hw_ctl(cmd, arg) }
+    unsafe {
+        if cmd == 0 { << g_rv64_aud_vol }
+        if cmd == 1 {
+            $v := arg
+            if v < 0 { v = 0 }
+            if v > 100 { v = 100 }
+            g_rv64_aud_vol = v
+            << v
+        }
+        if cmd == 2 {
+            if arg != 0 { g_rv64_aud_paused = 1 } else { g_rv64_aud_paused = 0 }
+            << 0
+        }
+        if cmd == 3 {
+            g_rv64_aud_paused = 0
+            << 0
+        }
+        if cmd == 4 { << 48000 }
+    }
+    << -22
+}
+
 pub fn rng_is_ready() bool { unsafe { << g_rng_ready != 0 } }
 pub fn net_is_ready() bool { unsafe { << g_net_ready } }
 pub fn blk_device_count() int { unsafe { << g_blk_count } }
@@ -330,45 +702,59 @@ fn rv64_blk_write_cb(dev_id u32, lba u64, count int, src *raw u8) int {
     << 0
 }
 
-fn blk_flush_slot(slot int) bool {
+fn blk_flush_slot_hw(slot int) bool {
+    if slot < 0 { << false }
     unsafe {
+        if slot >= g_blk_count || g_blks[slot].ready == 0 { << false }
+        if g_blks[slot].kind == RV64_BLK_NVME {
+            << xnvme.nvme_flush_ctrl(g_blks[slot].nvme_idx)
+        }
         _bg := g_rv64_blk_lock.acquire()
-        if slot < 0 || slot >= g_blk_count || g_blks[slot].ready == 0 { << false }
-        qs := u16(g_blks[slot].q_size)
-        if qs < u16(2) { << false }
         *(usize(g_blks[slot].req_pa + u64(0)) as *raw u32) = VIRTIO_BLK_T_FLUSH
         *(usize(g_blks[slot].req_pa + u64(4)) as *raw u32) = u32(0)
         *(usize(g_blks[slot].req_pa + u64(8)) as *raw u64) = u64(0)
         *(usize(g_blks[slot].status_pa) as *raw u8) = u8(0xFF)
-
-        vq_write_desc(g_blks[slot].desc_pa, 0, g_blks[slot].req_pa, u32(16), u16(1), u16(1))
-        vq_write_desc(g_blks[slot].desc_pa, 1, g_blks[slot].status_pa, u32(1), u16(2), u16(0))
-
-        aidx := g_blks[slot].avail_idx
-        ring_slot := int(aidx & (qs - u16(1)))
-        *(usize(g_blks[slot].avail_pa + u64(4 + ring_slot * 2)) as *raw u16) = u16(0)
-        arch.wmb()
-        g_blks[slot].avail_idx = aidx + u16(1)
-        *(usize(g_blks[slot].avail_pa + u64(2)) as *raw u16) = g_blks[slot].avail_idx
-        arch.wmb()
-        volatile_write(g_blks[slot].notify_addr as *raw u32, u32(0))
-
-        $spins := 0
-        while spins < 20000000 {
-            arch.rmb()
-            uidx := volatile_read((usize(g_blks[slot].used_pa + u64(2))) as *raw u16)
-            if uidx != g_blks[slot].last_used {
-                g_blks[slot].last_used = uidx
-                <-
+        if g_blks[slot].kind == RV64_BLK_VPCI {
+            rpa := hal.hal_dma_kva_to_pa(g_blks[slot].req_pa)
+            spa := hal.hal_dma_kva_to_pa(g_blks[slot].status_pa)
+            vt.vq_write_desc(($&g_blks[slot].vq) as *raw vt.VirtQueue, u16(0), rpa, u32(16), u16(virtio.VIRTQ_DESC_F_NEXT), u16(1))
+            vt.vq_write_desc(($&g_blks[slot].vq) as *raw vt.VirtQueue, u16(1), spa, u32(1), u16(virtio.VIRTQ_DESC_F_WRITE), u16(0))
+            vt.vq_kick(($&g_blks[slot].vtr) as *raw vt.VirtioTransport, ($&g_blks[slot].vq) as *raw vt.VirtQueue, u16(0))
+            $uid := u32(0)
+            $ulen := u32(0)
+            if !vt.vq_poll_used(($&g_blks[slot].vtr) as *raw vt.VirtioTransport, ($&g_blks[slot].vq) as *raw vt.VirtQueue, 20000000, ($&uid) as *raw u32, ($&ulen) as *raw u32) {
+                << false
             }
-            spins += 1
+        } else {
+            qs := u16(g_blks[slot].q_size)
+            if qs < u16(2) { << false }
+            vq_write_desc(g_blks[slot].desc_pa, 0, g_blks[slot].req_pa, u32(16), u16(1), u16(1))
+            vq_write_desc(g_blks[slot].desc_pa, 1, g_blks[slot].status_pa, u32(1), u16(2), u16(0))
+            aidx := g_blks[slot].avail_idx
+            ring_slot := int(aidx & (qs - u16(1)))
+            *(usize(g_blks[slot].avail_pa + u64(4 + ring_slot * 2)) as *raw u16) = u16(0)
+            arch.wmb()
+            g_blks[slot].avail_idx = aidx + u16(1)
+            *(usize(g_blks[slot].avail_pa + u64(2)) as *raw u16) = g_blks[slot].avail_idx
+            arch.wmb()
+            volatile_write(g_blks[slot].notify_addr as *raw u32, u32(0))
+            $spins := 0
+            while spins < 20000000 {
+                arch.rmb()
+                uidx := volatile_read((usize(g_blks[slot].used_pa + u64(2))) as *raw u16)
+                if uidx != g_blks[slot].last_used {
+                    g_blks[slot].last_used = uidx
+                    <-
+                }
+                spins += 1
+            }
         }
         << *(usize(g_blks[slot].status_pa) as *raw u8) == u8(0)
     }
 }
 
 fn rv64_blk_flush_cb(dev_id u32) int {
-    if blk_flush_slot(int(dev_id)) { << 1 }
+    if blk_flush_slot_hw(int(dev_id)) { << 1 }
     << 0
 }
 
@@ -388,7 +774,190 @@ pub fn rv64_root_blk_ops() xkernel.BlkDevOps {
     }
 }
 
+// ===== ClassOps Trampolines for RISC-V 64 =====
+
+fn rv64_cls_uart_write(priv u32, buf *raw u8, len int) int {
+    _ := priv
+    rv64hal.serial_put_buf(buf, len)
+    << len
+}
+
+fn rv64_cls_uart_read(priv u32, buf *raw u8, len int) int {
+    _ := priv
+    if len <= 0 || (buf as usize) == usize(0) { << -1 }
+    $got := 0
+    while got < len {
+        ch := rv64hal.serial_try_getc()
+        if ch < 0 { <- }
+        unsafe { *(((buf as usize) + usize(got)) as *raw u8) = u8(ch & 255) }
+        got += 1
+    }
+    << got
+}
+
+fn rv64_cls_blk_read(priv u32, sector u64, count int, buf *raw u8) int {
+    if blk_io_slot(int(priv), sector, count, buf, false) { << count * 512 }
+    << -1
+}
+
+fn rv64_cls_blk_write(priv u32, sector u64, count int, buf *raw u8) int {
+    if blk_io_slot(int(priv), sector, count, buf, true) { << count * 512 }
+    << -1
+}
+
+pub fn rng_quiesce_for_user_host() bool {
+    unsafe {
+        _g := g_rv64_rng_lock.acquire()
+        if g_rng_ready == 0 || g_rng_base == u64(0) {
+            << false
+        }
+        g_rng_ready = 0
+        vw32(g_rng_base, u64(0x070), u32(0))
+        arch.mb()
+        if g_rng_desc_pa != u64(0) {
+            pmm.pmm_free_contiguous(g_rng_desc_pa, 2)
+            g_rng_desc_pa = u64(0)
+        }
+        if g_rng_buf_pa != u64(0) {
+            pmm.pmm_free_frame(g_rng_buf_pa)
+            g_rng_buf_pa = u64(0)
+        }
+        g_rng_avail_pa = u64(0)
+        g_rng_used_pa = u64(0)
+        << true
+    }
+}
+
+pub fn rng_reclaim_kernel() bool {
+    unsafe {
+        if g_rng_base == u64(0) {
+            << false
+        }
+        if g_rng_ready != 0 {
+            << true
+        }
+        << init_mmio_rng(g_rng_base, g_rng_ver)
+    }
+}
+
+fn rv64_rng_unbind_user(dev_id u16) bool {
+    _ := dev_id
+    << rng_quiesce_for_user_host()
+}
+
+fn rv64_rng_rebind_kernel(dev_id u16) bool {
+    _ := dev_id
+    << rng_reclaim_kernel()
+}
+
+fn rv64_cls_nvme_flush(priv u32) bool {
+    slot := int(priv)
+    unsafe {
+        if slot >= 0 && slot < g_blk_count && g_blks[slot].kind == RV64_BLK_NVME {
+            << xnvme.nvme_flush_ctrl(g_blks[slot].nvme_idx)
+        }
+    }
+    << true
+}
+
+fn rv64_cls_nvme_rw_sg_pa(req *raw drivers.ClassBlkSgReq) bool {
+    unsafe {
+        slot := int((*req).priv_id)
+        if slot >= 0 && slot < g_blk_count && g_blks[slot].kind == RV64_BLK_NVME {
+            << xnvme.nvme_rw_sg_pa_ctrl(g_blks[slot].nvme_idx, (*req).is_write, (*req).sector, (*req).count, (*req).pa_list, (*req).npages)
+        }
+    }
+    << false
+}
+
+fn rv64_nvme_unbind_user(dev_id u16) bool {
+    _ := dev_id
+    << xnvme.nvme_quiesce_ctrl(0)
+}
+
+fn rv64_nvme_rebind_kernel(dev_id u16) bool {
+    _ := dev_id
+    << xnvme.nvme_reclaim_ctrl(0)
+}
+
+fn rv64_cls_net_tx(priv u32, pkt *raw u8, len int) int {
+    _ := priv
+    << vnet.net_tx_frame_raw(pkt, len)
+}
+
+fn rv64_cls_net_rx(priv u32, buf *raw u8, cap int) int {
+    _ := priv
+    << vnet.net_rx_frame_raw(buf, cap)
+}
+
+fn rv64_cls_disp_flush(priv u32, xy u64, wh u64) bool {
+    _ := priv
+    _ := xy
+    _ := wh
+    << rv64_fb_present_rows(0, rv64_fb_height())
+}
+
+fn rv64_cls_rng_read(priv u32, out *raw u8, len int) bool {
+    _ := priv
+    << rng_fill_bytes(out, len) == len
+}
+
+fn rv64_cls_inp_read(priv u32, out *raw u8, max_bytes int) int {
+    _ := priv
+    << rv64_input_read_events(out, max_bytes)
+}
+
+fn rv64_cls_aud_write(priv u32, buf_ptr u64, byte_len int) int {
+    _ := priv
+    << rv64_audio_write_pcm16(buf_ptr, byte_len)
+}
+
+fn rv64_add_node(parent u16, name &string, bus u8, dcls u8, vid u16, did u16, base u64, sz u64, irq u16, pd u8) u16 {
+    $nd := drivers.empty_device_node()
+    nd.bus = bus
+    nd.dev_class = dcls
+    nd.vendor_id = vid
+    nd.device_id = did
+    nd.res_base = base
+    nd.res_size = sz
+    nd.irq_domain = drivers.IRQ_DOMAIN_RISCV_PLIC
+    nd.irq_line = irq
+    nd.irq_flags = drivers.IRQ_FLAG_LEVEL_HIGH
+    nd.power_dom = pd
+    nd.state = drivers.DEV_STATE_ACTIVE
+    drivers.devmgr_set_node_name($&nd, name)
+    << drivers.global_devmgr_add_device(parent, &nd)
+}
+
 pub fn rv64_probe_virtio_mmio() {
+    unsafe {
+        g_rv64_blk_lock = sync.irq_spinlock_new()
+        g_rv64_rng_lock = sync.irq_spinlock_new()
+        g_rv64_inp_lock = sync.irq_spinlock_new()
+    }
+    drivers.global_reset()
+    n_pd0 := "riscv64_virt_soc_pll"
+    n_pd1 := "virtio_mmio_bus_pd"
+    n_pd2 := "pcie_ecam_bus_pd"
+    pd_soc := drivers.global_register_power_domain(&n_pd0, u8(0), drivers.PWR_DOM_FLAG_ALWAYS_ON | drivers.PWR_DOM_FLAG_DVFS, u32(2000000), u16(1000))
+    pd_mmio := drivers.global_register_power_domain(&n_pd1, pd_soc, drivers.PWR_DOM_FLAG_CLK_GATE, u32(1000000), u16(950))
+    pd_pcie := drivers.global_register_power_domain(&n_pd2, pd_soc, drivers.PWR_DOM_FLAG_CLK_GATE, u32(1000000), u16(950))
+
+    n_root := "riscv64-virt"
+    root_id := drivers.global_devmgr_add_root(&n_root)
+    n_pbus := "platform-mmio-bus"
+    plat_id := rv64_add_node(root_id, &n_pbus, drivers.BUS_PLATFORM_MMIO, drivers.DRV_CLASS_BUS, u16(0), u16(0), u64(0), u64(0), u16(0), pd_soc)
+    n_vbus := "virtio-mmio-bus"
+    vbus_id := rv64_add_node(root_id, &n_vbus, drivers.BUS_VIRTIO, drivers.DRV_CLASS_BUS, u16(0), u16(0), rv64hal.VIRTIO_MMIO_BASE, u64(0x8000), u16(0), pd_mmio)
+
+    n_uart := "ns16550a-uart0"
+    uart_id := rv64_add_node(plat_id, &n_uart, drivers.BUS_PLATFORM_MMIO, drivers.DRV_CLASS_SERIAL, u16(0), u16(0), rv64hal.UART0_BASE_PA, u64(0x100), u16(10), pd_soc)
+    c_tty := "ttyS0"
+    _ := drivers.global_class_register_char(uart_id, &c_tty, u32(115200), u32(0), (rv64_cls_uart_write) as *raw u8, (rv64_cls_uart_read) as *raw u8)
+
+    $aud_cls_reg := false
+    $inp_cls_reg := false
+
     for i in 0:rv64hal.VIRTIO_MMIO_MAX {
         base := rv64hal.VIRTIO_MMIO_BASE + u64(i) * rv64hal.VIRTIO_MMIO_STEP
         magic := vr32(base, u64(0))
@@ -396,18 +965,169 @@ pub fn rv64_probe_virtio_mmio() {
         ver := int(vr32(base, u64(4)))
         dev_id := vr32(base, u64(8))
         if ver != 1 && ver != 2 { -> }
+        irq := u16(1 + i)
         if dev_id == u32(2) {
-            _ := init_mmio_blk_slot(base, ver)
+            slot := init_mmio_blk_slot(base, ver)
+            if slot >= 0 {
+                $bn := "virtio-mmio-blk0"
+                $cn := "vda"
+                if slot == 1 {
+                    bn = "virtio-mmio-blk1"
+                    cn = "vdb"
+                } else if slot == 2 {
+                    bn = "virtio-mmio-blk2"
+                    cn = "vdc"
+                } else if slot >= 3 {
+                    bn = "virtio-mmio-blk3"
+                    cn = "vdd"
+                }
+                did := rv64_add_node(vbus_id, &bn, drivers.BUS_VIRTIO, drivers.DRV_CLASS_STORAGE, u16(0x1AF4), u16(2), base, rv64hal.VIRTIO_MMIO_STEP, irq, pd_mmio)
+                $cap := u64(0)
+                unsafe { cap = g_blks[slot].capacity_sectors }
+                _ := drivers.global_class_register_blk(did, &cn, u32(512), cap, drivers.BLK_FLAG_VIRTIO, u32(slot), (rv64_cls_blk_read) as *raw u8, (rv64_cls_blk_write) as *raw u8, 0 as *raw u8)
+            }
         } else if dev_id == u32(4) {
-            _ := init_mmio_rng(base, ver)
+            if init_mmio_rng(base, ver) {
+                rn := "virtio-mmio-rng"
+                did := rv64_add_node(vbus_id, &rn, drivers.BUS_VIRTIO, drivers.DRV_CLASS_CRYPTO_RNG, u16(0x1AF4), u16(4), base, rv64hal.VIRTIO_MMIO_STEP, irq, pd_mmio)
+                cn := "hwrng0"
+                unsafe {
+                    _ := drivers.global_class_register_rng(did, &cn, u32(0), (rv64_cls_rng_read) as *raw u8)
+                    _ := drivers.global_devmgr_register_handover_hooks(did, (rv64_rng_unbind_user) as *raw u8, (rv64_rng_rebind_kernel) as *raw u8)
+                }
+            }
         } else if dev_id == u32(1) {
             unsafe {
                 if !g_net_ready && vnet.net_init_mmio(base) {
                     g_net_ready = true
+                    nn := "virtio-mmio-net"
+                    did := rv64_add_node(vbus_id, &nn, drivers.BUS_VIRTIO, drivers.DRV_CLASS_NET, u16(0x1AF4), u16(1), base, rv64hal.VIRTIO_MMIO_STEP, irq, pd_mmio)
+                    $mac := [6]u8{}
+                    vnet.net_get_mac(($&mac[0]) as *raw u8)
+                    cn := "eth0"
+                    _ := drivers.global_class_register_net(did, &cn, u16(1500), &mac, true, u32(0), (rv64_cls_net_tx) as *raw u8, (rv64_cls_net_rx) as *raw u8)
                 }
             }
         } else if dev_id == u32(16) {
-            _ := init_mmio_gpu(base, ver)
+            if init_mmio_gpu(base, ver) {
+                gn := "virtio-mmio-gpu2d"
+                did := rv64_add_node(vbus_id, &gn, drivers.BUS_VIRTIO, drivers.DRV_CLASS_DISPLAY, u16(0x1AF4), u16(16), base, rv64hal.VIRTIO_MMIO_STEP, irq, pd_mmio)
+                cn := "fb0"
+                w := u32(rv64_fb_width())
+                h := u32(rv64_fb_height())
+                _ := drivers.global_class_register_disp(did, &cn, w, h, w * u32(4), u8(32), rv64_fb_back_addr(), u32(0), (rv64_cls_disp_flush) as *raw u8)
+            }
+        } else if dev_id == u32(18) {
+            if init_mmio_input(base, ver) {
+                in_n := "virtio-mmio-input"
+                did := rv64_add_node(vbus_id, &in_n, drivers.BUS_VIRTIO, drivers.DRV_CLASS_INPUT, u16(0x1AF4), u16(18), base, rv64hal.VIRTIO_MMIO_STEP, irq, pd_mmio)
+                if !inp_cls_reg {
+                    inp_cls_reg = true
+                    cn := "virtio-input"
+                    _ := drivers.global_class_register_input(did, &cn, drivers.INPUT_KIND_COMBO, u32(0), (rv64_cls_inp_read) as *raw u8)
+                }
+            }
+        } else if dev_id == u32(25) {
+            if audhw.audio_hw_probe_mmio(base) {
+                sn := "virtio-mmio-snd"
+                did := rv64_add_node(vbus_id, &sn, drivers.BUS_VIRTIO, drivers.DRV_CLASS_AUDIO, u16(0x1AF4), u16(25), base, rv64hal.VIRTIO_MMIO_STEP, irq, pd_mmio)
+                if !aud_cls_reg {
+                    aud_cls_reg = true
+                    cn := "pcm0"
+                    _ := drivers.global_class_register_audio(did, &cn, u32(48000), u8(2), u8(16), u32(0), (rv64_cls_aud_write) as *raw u8)
+                }
+            }
+        }
+    }
+
+    if hal.hal_pci_is_available() {
+        n_pcibus := "pcie-ecam-bus"
+        pcibus_id := rv64_add_node(root_id, &n_pcibus, drivers.BUS_PCI_PCIE, drivers.DRV_CLASS_BUS, u16(0), u16(0), u64(0x30000000), u64(0x10000000), u16(32), pd_pcie)
+        xusb.usb_register_evdev_hook(rv64_input_push_evdev)
+        $pdevs := [32]pci.PciDevice{}
+        $pcnt := 0
+        unsafe { pcnt = hal.hal_pci_scan_all(($&pdevs[0]) as *raw pci.PciDevice, 32) }
+        $plim := pcnt
+        if plim > 32 { plim = 32 }
+        for pi in 0:plim {
+            d := pdevs[pi]
+            pirq := u16(32 + ((int(d.dev) + int(d.func)) & 3))
+            if d.vendor_id == u16(0x1AF4) && (d.device_id == u16(0x1042) || d.device_id == u16(0x1001)) {
+                slot := init_pci_vblk_slot(d.bus, d.dev, d.func)
+                if slot >= 0 {
+                    pn := "virtio-blk-pci"
+                    did := rv64_add_node(pcibus_id, &pn, drivers.BUS_VIRTIO, drivers.DRV_CLASS_STORAGE, d.vendor_id, d.device_id, u64(0), u64(0), pirq, pd_pcie)
+                    cn := "vdp0"
+                    $cap := u64(0)
+                    unsafe { cap = g_blks[slot].capacity_sectors }
+                    _ := drivers.global_class_register_blk(did, &cn, u32(512), cap, drivers.BLK_FLAG_VIRTIO, u32(slot), (rv64_cls_blk_read) as *raw u8, (rv64_cls_blk_write) as *raw u8, 0 as *raw u8)
+                }
+            } else if d.class_code == xnvme.NVME_PCI_CLASS && d.subclass == xnvme.NVME_PCI_SUBCLASS && d.prog_if == xnvme.NVME_PCI_PROG_IF {
+                slot := init_pci_nvme_slot(d.bus, d.dev, d.func)
+                if slot >= 0 {
+                    pn := "nvme-pcie"
+                    $nd_nvme := drivers.empty_device_node()
+                    nd_nvme.bus = drivers.BUS_PCI_PCIE
+                    nd_nvme.dev_class = drivers.DRV_CLASS_STORAGE
+                    nd_nvme.vendor_id = d.vendor_id
+                    nd_nvme.device_id = d.device_id
+                    nd_nvme.bus_addr = (u32(d.bus) << u32(16)) | (u32(d.dev) << u32(8)) | u32(d.func)
+                    nd_nvme.pci_class = d.class_code
+                    nd_nvme.pci_subclass = d.subclass
+                    nd_nvme.pci_progif = d.prog_if
+                    nd_nvme.irq_domain = drivers.IRQ_DOMAIN_RISCV_PLIC
+                    nd_nvme.irq_line = pirq
+                    nd_nvme.irq_flags = drivers.IRQ_FLAG_LEVEL_HIGH
+                    nd_nvme.power_dom = pd_pcie
+                    nd_nvme.state = drivers.DEV_STATE_ACTIVE
+                    drivers.devmgr_set_node_name($&nd_nvme, &pn)
+                    did := drivers.global_devmgr_add_device(pcibus_id, &nd_nvme)
+                    cn := "nvme0n1"
+                    $cap := u64(0)
+                    unsafe {
+                        cap = g_blks[slot].capacity_sectors
+                        bidx := drivers.global_class_register_blk(did, &cn, u32(512), cap, drivers.BLK_FLAG_NVME, u32(slot), (rv64_cls_blk_read) as *raw u8, (rv64_cls_blk_write) as *raw u8, (rv64_cls_nvme_flush) as *raw u8)
+                        if bidx >= 0 {
+                            _ := drivers.global_class_bind_blk_sg(bidx, (rv64_cls_nvme_rw_sg_pa) as *raw u8)
+                        }
+                        if g_blks[slot].nvme_idx == 0 {
+                            _ := drivers.global_devmgr_register_handover_hooks(did, (rv64_nvme_unbind_user) as *raw u8, (rv64_nvme_rebind_kernel) as *raw u8)
+                        }
+                    }
+                }
+            } else if d.class_code == xusb.XHCI_PCI_CLASS && d.subclass == xusb.XHCI_PCI_SUBCLASS && d.prog_if == xusb.XHCI_PCI_PROG_IF {
+                if xusb.xhci_probe_pci_bdf(d.bus, d.dev, d.func, true) >= 0 {
+                    pn := "pci-xhci-usb3"
+                    did := rv64_add_node(pcibus_id, &pn, drivers.BUS_PCI_PCIE, drivers.DRV_CLASS_BUS, d.vendor_id, d.device_id, u64(0), u64(0), pirq, pd_pcie)
+                    if !inp_cls_reg {
+                        inp_cls_reg = true
+                        cn := "usb-hid"
+                        _ := drivers.global_class_register_input(did, &cn, drivers.INPUT_KIND_COMBO, u32(0), (rv64_cls_inp_read) as *raw u8)
+                    }
+                }
+            } else if d.class_code == u8(0x02) && d.subclass == u8(0x00) {
+                unsafe {
+                    if !g_net_ready && vnet.net_init() {
+                        g_net_ready = true
+                        pn := "pci-nic0"
+                        did := rv64_add_node(pcibus_id, &pn, drivers.BUS_PCI_PCIE, drivers.DRV_CLASS_NET, d.vendor_id, d.device_id, u64(0), u64(0), pirq, pd_pcie)
+                        $mac := [6]u8{}
+                        vnet.net_get_mac(($&mac[0]) as *raw u8)
+                        cn := "eth0"
+                        _ := drivers.global_class_register_net(did, &cn, u16(1500), &mac, true, u32(0), (rv64_cls_net_tx) as *raw u8, (rv64_cls_net_rx) as *raw u8)
+                    }
+                }
+            } else if (d.vendor_id == u16(0x1AF4) && d.device_id == u16(0x1059)) || (d.class_code == u8(0x04) && d.subclass == u8(0x03)) {
+                if audhw.audio_hw_probe_pci_bdf(d.bus, d.dev, d.func) {
+                    pn := "pci-audio0"
+                    did := rv64_add_node(pcibus_id, &pn, drivers.BUS_PCI_PCIE, drivers.DRV_CLASS_AUDIO, d.vendor_id, d.device_id, u64(0), u64(0), pirq, pd_pcie)
+                    if !aud_cls_reg {
+                        aud_cls_reg = true
+                        cn := "pcm0"
+                        _ := drivers.global_class_register_audio(did, &cn, u32(48000), u8(2), u8(16), u32(0), (rv64_cls_aud_write) as *raw u8)
+                    }
+                }
+            }
         }
     }
 }
@@ -542,7 +1262,6 @@ fn init_mmio_gpu(base u64, ver int) bool {
         if pmm.pmm_free_frames() > 32768 {
             w = 1280
             h = 800
-            // Query host display preferred mode via VIRTIO_GPU_CMD_GET_DISPLAY_INFO (0x0100)
             mem.memset(usize(dma_pa + u64(0x400)) as *raw u8, u8(0), 64)
             gpu_mmio_wr_u32(u64(0), u32(0x0100))
             if gpu_mmio_submit(u32(24), u32(408)) {
@@ -722,7 +1441,6 @@ pub fn rv64_gpu_scale_self_test(out_w *raw u32, out_h *raw u32, out_flip *raw bo
     $mode_4k := false
     unsafe {
         if g_gpu_ready {
-            // Double-buffered page-flip
             mem.memset(usize(g_gpu_dma_pa + u64(0x400)) as *raw u8, u8(0), 64)
             gpu_mmio_wr_u32(u64(0), u32(0x0101))
             gpu_mmio_wr_u32(u64(24), u32(2))
@@ -757,7 +1475,6 @@ pub fn rv64_gpu_scale_self_test(out_w *raw u32, out_h *raw u32, out_flip *raw bo
             }
             flip_ok = ok_f1
 
-            // 4K (3840x2160) SG backing via ZONE_HIGH frames
             req_pa := pmm.pmm_alloc_contiguous(16)
             pg_pa := pmm.pmm_alloc_contiguous(16)
             if req_pa != u64(0) && pg_pa != u64(0) && (int(pmm.pmm_highmem_free_frames()) + pmm.pmm_free_frames()) >= 10000 {
@@ -856,7 +1573,6 @@ pub fn rv64_gpu_scale_self_test(out_w *raw u32, out_h *raw u32, out_flip *raw bo
             }
         }
     }
-    // Genuine 64x64 16-bit Z-buffer Pineda edge-function triangle rasterization (near red z=0x3333 vs far blue z=0xCCCC)
     $zfront := false
     c_pa := pmm.pmm_alloc_contiguous(4)
     z_pa := pmm.pmm_alloc_contiguous(2)
@@ -891,8 +1607,7 @@ pub fn rv64_gpu_scale_self_test(out_w *raw u32, out_h *raw u32, out_flip *raw bo
                     }
                 }
             }
-            cpx := *(((cbuf as usize) + usize((36 * 64 + 32) * 4)) as *raw u32)
-            zfront = cpx == u32(0xFFFF0000)
+            zfront = *(((cbuf as usize) + usize((36 * 64 + 32) * 4)) as *raw u32) == u32(0xFFFF0000)
         }
     }
     if z_pa != u64(0) { pmm.pmm_free_contiguous(z_pa, 2) }
@@ -953,7 +1668,7 @@ pub fn rv64_mount_external_volumes() int {
                     total_sectors: g_blks[idx].capacity_sectors,
                     read_sectors: rv64_blk_read_cb,
                     write_sectors: rv64_blk_write_cb,
-                    flush_dev: rv64_blk_flush_cb
+            flush_dev: rv64_blk_flush_cb
                 }
                 $did := false
                 if !xkernel.vfs_is_fat32_mounted() && xkernel.vfs_mount_fat32(ops) {

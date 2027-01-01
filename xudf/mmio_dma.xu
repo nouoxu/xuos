@@ -1,0 +1,266 @@
+@xuos/xudf
+
+// Pure-Xu User-Space Driver Framework (`@xuos/xudf`) — Capability-Gated MMIO,
+// IOMMU/Bus-Direct DMA, Scoped PCI Config, IRQ/WaitSet, VMO & Channel Primitives.
+
+pub fn drv_get_info(drv_h int, out_info $&DrvHostInfo) int {
+    if drv_h <= 0 {
+        << ERR_BAD_HANDLE
+    }
+    raw := xudf_sys2(XU_SYS_DRV_INFO, u64(i64(drv_h)), (out_info as *raw DrvHostInfo) as u64)
+    << sys_rc_to_int(raw)
+}
+
+pub fn drv_map_mmio(drv_h int, phys_addr u64, byte_len u64, flags u32) u64 {
+    if drv_h <= 0 || byte_len == u64(0) {
+        << u64(0)
+    }
+    raw := xudf_sys4(XU_SYS_DRV_MAP_MMIO, u64(i64(drv_h)), phys_addr, byte_len, u64(flags))
+    if is_sys_err(raw) {
+        << u64(0)
+    }
+    << raw
+}
+
+pub fn drv_unmap_mmio(drv_h int, va u64, byte_len u64) int {
+    if drv_h <= 0 || va == u64(0) || byte_len == u64(0) {
+        << ERR_INVALID_ARG
+    }
+    << sys_rc_to_int(xudf_sys3(XU_SYS_DRV_UNMAP_MMIO, u64(i64(drv_h)), va, byte_len))
+}
+
+pub fn drv_alloc_dma_ex(drv_h int, byte_len u64, flags u32, out_iova $&u64) u64 {
+    *out_iova = u64(0)
+    if drv_h <= 0 || byte_len == u64(0) {
+        << u64(0)
+    }
+    raw := xudf_sys4(XU_SYS_DRV_ALLOC_DMA, u64(i64(drv_h)), byte_len, (out_iova as *raw u64) as u64, u64(flags))
+    if is_sys_err(raw) {
+        *out_iova = u64(0)
+        << u64(0)
+    }
+    << raw
+}
+
+pub fn drv_alloc_dma(drv_h int, byte_len u64, out_iova $&u64) u64 {
+    << drv_alloc_dma_ex(drv_h, byte_len, DMA_RW, out_iova)
+}
+
+pub fn drv_free_dma(drv_h int, va u64, byte_len u64) int {
+    if drv_h <= 0 || va == u64(0) || byte_len == u64(0) {
+        << ERR_INVALID_ARG
+    }
+    << sys_rc_to_int(xudf_sys3(XU_SYS_DRV_FREE_DMA, u64(i64(drv_h)), va, byte_len))
+}
+
+pub fn drv_dma_sync(drv_h int, iova u64, buf_va u64, byte_len u64, direction u32) int {
+    if drv_h <= 0 || byte_len == u64(0) {
+        << ERR_INVALID_ARG
+    }
+    << sys_rc_to_int(xudf_sys5(XU_SYS_DRV_DMA_SYNC, u64(i64(drv_h)), iova, buf_va, byte_len, u64(direction)))
+}
+
+pub fn drv_pci_cfg_r32(drv_h int, bdf u32, off u16, out_val $&u32) int {
+    *out_val = u32(0)
+    raw := xudf_sys4(XU_SYS_DRV_PCI_CFG, u64(i64(drv_h)), u64(bdf), u64(off), u64(0))
+    if is_sys_err(raw) {
+        << sys_rc_to_int(raw)
+    }
+    *out_val = u32(raw & u64(0xFFFFFFFF))
+    << ERR_OK
+}
+
+pub fn drv_pci_cfg_r16(drv_h int, bdf u32, off u16, out_val $&u16) int {
+    *out_val = u16(0)
+    $dw := u32(0)
+    rc := drv_pci_cfg_r32(drv_h, bdf, off & u16(0xFFFC), $&dw)
+    if rc != ERR_OK {
+        << rc
+    }
+    sh := u32(off & u16(2)) * u32(8)
+    *out_val = u16((dw >> sh) & u32(0xFFFF))
+    << ERR_OK
+}
+
+pub fn drv_pci_cfg_r8(drv_h int, bdf u32, off u16, out_val $&u8) int {
+    *out_val = u8(0)
+    $dw := u32(0)
+    rc := drv_pci_cfg_r32(drv_h, bdf, off & u16(0xFFFC), $&dw)
+    if rc != ERR_OK {
+        << rc
+    }
+    sh := u32(off & u16(3)) * u32(8)
+    *out_val = u8((dw >> sh) & u32(0xFF))
+    << ERR_OK
+}
+
+pub fn drv_pci_cfg_w32(drv_h int, bdf u32, off u16, val u32) int {
+    raw := xudf_sys5(XU_SYS_DRV_PCI_CFG, u64(i64(drv_h)), u64(bdf), u64(off), u64(1), u64(val))
+    << sys_rc_to_int(raw)
+}
+
+pub fn drv_pci_read_mmio_bar_pa(drv_h int, bdf u32, bar_idx u8) u64 {
+    if bar_idx >= u8(6) {
+        << u64(0)
+    }
+    $lo := u32(0)
+    if drv_pci_cfg_r32(drv_h, bdf, u16(0x10) + u16(bar_idx) * u16(4), $&lo) != ERR_OK {
+        << u64(0)
+    }
+    if (lo & u32(1)) != u32(0) {
+        << u64(0)
+    }
+    $pa := u64(lo & u32(0xFFFFFFF0))
+    if (lo & u32(6)) == u32(4) && bar_idx < u8(5) {
+        $hi := u32(0)
+        if drv_pci_cfg_r32(drv_h, bdf, u16(0x10) + u16(bar_idx + u8(1)) * u16(4), $&hi) == ERR_OK {
+            pa = pa | (u64(hi) << u64(32))
+        }
+    }
+    << pa
+}
+
+pub fn drv_irq_bind(drv_h int, waitset_h int, vec u16, key u64) int {
+    raw := xudf_sys4(XU_SYS_DRV_IRQ_BIND, u64(i64(drv_h)), u64(i64(waitset_h)), u64(vec), key)
+    << sys_rc_to_int(raw)
+}
+
+pub fn drv_irq_ack(drv_h int, vec u16, out_seq $&u64) int {
+    *out_seq = u64(0)
+    raw := xudf_sys2(XU_SYS_DRV_IRQ_ACK, u64(i64(drv_h)), u64(vec))
+    if is_sys_err(raw) {
+        << sys_rc_to_int(raw)
+    }
+    *out_seq = raw
+    << ERR_OK
+}
+
+pub fn drv_heartbeat(drv_h int) int {
+    << sys_rc_to_int(xudf_sys1(XU_SYS_DRV_HEARTBEAT, u64(i64(drv_h))))
+}
+
+pub fn vmo_map_range(vmo_h int, start_page int, page_count int, rights u32) u64 {
+    if vmo_h <= 0 || start_page < 0 || page_count <= 0 {
+        << u64(0)
+    }
+    raw := xudf_sys4(XU_SYS_VMAR_MAP_RANGE, u64(i64(vmo_h)), u64(start_page), u64(page_count), u64(rights))
+    if is_sys_err(raw) {
+        << u64(0)
+    }
+    << raw
+}
+
+pub fn vmo_unmap(va u64, byte_len u64) int {
+    if va == u64(0) || byte_len == u64(0) {
+        << ERR_INVALID_ARG
+    }
+    << sys_rc_to_int(xudf_sys2(XU_SYS_VMAR_FREE, va, byte_len))
+}
+
+pub fn waitset_create() int {
+    << sys_rc_to_int(xudf_sys0(XU_SYS_WAITSET_CREATE))
+}
+
+pub fn waitset_bind(ws_h int, target_h int, interest u32, key u64) int {
+    << sys_rc_to_int(xudf_sys4(XU_SYS_WAITSET_BIND, u64(i64(ws_h)), u64(i64(target_h)), u64(interest), key))
+}
+
+pub fn waitset_poll(ws_h int, events_ptr *raw WaitEvent, max_events int, timeout_ns u64) int {
+    if timeout_ns == u64(0) {
+        << sys_rc_to_int(xudf_sys3(XU_SYS_WAITSET_POLL, u64(i64(ws_h)), events_ptr as u64, u64(i64(max_events))))
+    }
+    $ticks := timeout_ns / u64(1000000)
+    if ticks == u64(0) {
+        ticks = u64(1)
+    }
+    << sys_rc_to_int(xudf_sys4(XU_SYS_WAITSET_WAIT, u64(i64(ws_h)), events_ptr as u64, u64(i64(max_events)), ticks))
+}
+
+pub fn handle_dup(h int, new_rights u32) int {
+    << sys_rc_to_int(xudf_sys2(XU_SYS_HANDLE_DUP, u64(i64(h)), u64(new_rights)))
+}
+
+pub fn handle_close(h int) int {
+    if h <= 0 {
+        << ERR_BAD_HANDLE
+    }
+    << sys_rc_to_int(xudf_sys1(XU_SYS_HANDLE_CLOSE, u64(i64(h))))
+}
+
+pub fn chan_create(out_pair $&[2]i32) int {
+    unsafe {
+        << sys_rc_to_int(xudf_sys1(XU_SYS_CHAN_CREATE, (($&out_pair[0]) as *raw i32) as u64))
+    }
+}
+
+pub fn chan_send_cap(chan_h int, tag u32, buf *raw u8, byte_len int, attach_cap_h int) int {
+    << sys_rc_to_int(xudf_sys5(XU_SYS_CHAN_SEND, u64(i64(chan_h)), u64(tag), buf as u64, u64(i64(byte_len)), u64(i64(attach_cap_h))))
+}
+
+pub fn chan_recv_cap(chan_h int, buf *raw u8, cap int, out_tag $&u32, out_len $&int, out_cap_h $&int) int {
+    *out_tag = u32(0)
+    *out_len = 0
+    *out_cap_h = 0
+    $meta := [3]u64{u64(0), u64(0), u64(0)}
+    unsafe {
+        raw := xudf_sys4(XU_SYS_CHAN_RECV, u64(i64(chan_h)), buf as u64, u64(i64(cap)), (($&meta[0]) as *raw u64) as u64)
+        if is_sys_err(raw) {
+            << sys_rc_to_int(raw)
+        }
+    }
+    *out_tag = u32(meta[0] & u64(0xFFFFFFFF))
+    *out_len = int(meta[1])
+    *out_cap_h = int(i64(meta[2]))
+    << ERR_OK
+}
+
+pub fn debug_log(level u32, msg &string) {
+    if msg.len <= 0 {
+        <<
+    }
+    $buf := [128]u8{}
+    $n := msg.len
+    if n > 128 { n = 128 }
+    for i in 0:n {
+        buf[i] = u8(msg[i] & 255)
+    }
+    unsafe {
+        _ := xudf_sys3(XU_SYS_DEBUG_WRITE, u64(level), (($&buf[0]) as *raw u8) as u64, u64(n))
+    }
+}
+
+pub fn exit_driver(code u64) {
+    _ := xudf_sys1(XU_SYS_EXIT, code)
+}
+
+pub fn mmio_r8(base_va u64, off u32) u8 {
+    unsafe { << volatile_read(usize(base_va + u64(off)) as *raw u8) }
+}
+
+pub fn mmio_w8(base_va u64, off u32, val u8) {
+    unsafe { volatile_write(usize(base_va + u64(off)) as *raw u8, val) }
+}
+
+pub fn mmio_r16(base_va u64, off u32) u16 {
+    unsafe { << volatile_read(usize(base_va + u64(off)) as *raw u16) }
+}
+
+pub fn mmio_w16(base_va u64, off u32, val u16) {
+    unsafe { volatile_write(usize(base_va + u64(off)) as *raw u16, val) }
+}
+
+pub fn mmio_r32(base_va u64, off u32) u32 {
+    unsafe { << volatile_read(usize(base_va + u64(off)) as *raw u32) }
+}
+
+pub fn mmio_w32(base_va u64, off u32, val u32) {
+    unsafe { volatile_write(usize(base_va + u64(off)) as *raw u32, val) }
+}
+
+pub fn mmio_r64(base_va u64, off u32) u64 {
+    unsafe { << volatile_read(usize(base_va + u64(off)) as *raw u64) }
+}
+
+pub fn mmio_w64(base_va u64, off u32, val u64) {
+    unsafe { volatile_write(usize(base_va + u64(off)) as *raw u64, val) }
+}

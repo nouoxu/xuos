@@ -13,6 +13,7 @@ $freestanding
 #xuos/drivers
 #xuos/fs
 #xuos/xkernel
+#xuos/hal
 #xuos/hal/pmm
 #xuos/xucore
 vnet #xuos/drivers/net
@@ -759,20 +760,53 @@ pub fn a64_drv_sys_dma_sync(drv_h u64, iova u64, user_buf_va u64, byte_len u64, 
     << res
 }
 
+fn a64_drv_sys_pci_cfg_impl(hid u16, bdf u64, reg_off u64, is_write u64, val u64) u64 {
+    if !drivers.global_drvhost_has_right(hid, drivers.DRV_CAP_RIGHT_PCI_CFG) {
+        << a64_kerr(xkernel.KERR_ACCESS_DENIED)
+    }
+    if !drivers.global_drvhost_validate_pci_bdf(hid, u32(bdf & u64(0xFFFFFFFF))) {
+        << a64_kerr(xkernel.KERR_ACCESS_DENIED)
+    }
+    bus := u8((bdf >> u64(16)) & u64(0xFF))
+    dev := u8((bdf >> u64(8)) & u64(0x1F))
+    func := u8(bdf & u64(7))
+    off := u16(reg_off & u64(0xFC))
+    if is_write != u64(0) {
+        if off != u16(0x04) && off < u16(0x40) {
+            << a64_kerr(xkernel.KERR_ACCESS_DENIED)
+        }
+        if off == u16(0x04) && (val & u64(0x0004)) != u64(0) &&
+           !drivers.global_drvhost_has_right(hid, drivers.DRV_CAP_RIGHT_DMA_BUS_DIRECT) &&
+           !(a64hal.smmu_is_available() && drivers.global_drvhost_has_right(hid, drivers.DRV_CAP_RIGHT_DMA_MAP)) {
+            << a64_kerr(xkernel.KERR_ACCESS_DENIED)
+        }
+        hdr_reg := u64(hal.hal_pci_cfg_r32(bus, dev, func, u16(0x0C)))
+        hdr_type := (hdr_reg >> u64(16)) & u64(0x7F)
+        if hdr_type == u64(1) && off >= u16(0x18) && off <= u16(0x3C) {
+            << a64_kerr(xkernel.KERR_ACCESS_DENIED)
+        }
+        hal.hal_pci_cfg_w32(bus, dev, func, off, u32(val & u64(0xFFFFFFFF)))
+        << u64(0)
+    }
+    << u64(hal.hal_pci_cfg_r32(bus, dev, func, off))
+}
+
 pub fn a64_drv_sys_pci_cfg(drv_h u64, bdf u64, reg_off u64, is_write u64, val u64) u64 {
-    _ := bdf
-    _ := is_write
-    _ := val
     if reg_off >= u64(256) || (reg_off & u64(3)) != u64(0) {
         << a64_kerr(xkernel.KERR_INVALID_ARG)
     }
+    $req_rights := xkernel.RIGHT_READ
+    if is_write != u64(0) {
+        req_rights = xkernel.RIGHT_READ | xkernel.RIGHT_WRITE
+    }
     $hid := u16(0)
     unsafe {
-        rc := a64_drv_resolve(drv_h, xkernel.RIGHT_READ, ($&hid) as *raw u16)
+        rc := a64_drv_resolve(drv_h, req_rights, ($&hid) as *raw u16)
         if rc != xkernel.KERR_OK { << a64_kerr(rc) }
     }
+    res := a64_drv_sys_pci_cfg_impl(hid, bdf, reg_off, is_write, val)
     xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-    << a64_kerr(xkernel.KERR_ACCESS_DENIED)
+    << res
 }
 
 pub fn a64_drv_sys_irq_ack(drv_h u64, irq_vec u64) u64 {
@@ -872,22 +906,44 @@ pub fn a64_drv_sys_info(drv_h u64, out_uptr u64) u64 {
 }
 
 fn a64_drv_sys_proxy_reg_impl(hid u16, dev_class u64, chan_h u64, name_uptr u64, name_len u64) u64 {
+    raw_cls := u8(dev_class & u64(0xFF))
+    want_live := (raw_cls & drivers.DRV_PROXY_LIVE_FLAG) != u8(0)
     $ep_id := u32(0)
+    $live_ep := u32(0)
     $nbuf := [24]u8{}
     unsafe {
         crc := xkernel.syscall_resolve_channel(int(chan_h), xkernel.RIGHT_READ | xkernel.RIGHT_WRITE, ($&ep_id) as *raw u32)
         if crc != xkernel.KERR_OK { << a64_kerr(crc) }
+        if want_live {
+            if !xkernel.chan_retain_ep(ep_id) {
+                << a64_kerr(xkernel.KERR_BAD_HANDLE)
+            }
+            live_ep = ep_id
+        }
         if !a64_copy_from_user(($&nbuf[0]) as *raw u8, name_uptr, usize(name_len)) {
+            if live_ep != u32(0) {
+                xkernel.chan_release_ep(live_ep)
+            }
             << a64_kerr(xkernel.KERR_BAD_ADDRESS)
         }
-        pidx := drivers.global_drvhost_proxy_register_raw(hid, u8(dev_class), u32(chan_h), ($&nbuf[0]) as *raw u8, int(name_len))
-        if pidx < 0 { << a64_kerr(xkernel.KERR_ACCESS_DENIED) }
+        pidx := drivers.global_drvhost_proxy_register_ep_raw(hid, raw_cls, u32(chan_h), live_ep, ($&nbuf[0]) as *raw u8, int(name_len))
+        if pidx < 0 {
+            if live_ep != u32(0) {
+                xkernel.chan_release_ep(live_ep)
+            }
+            << a64_kerr(xkernel.KERR_ACCESS_DENIED)
+        }
         << u64(pidx)
     }
 }
 
 pub fn a64_drv_sys_proxy_reg(drv_h u64, dev_class u64, chan_h u64, name_uptr u64, name_len u64) u64 {
-    if dev_class > u64(16) || name_len == u64(0) || name_len > u64(24) || name_uptr == u64(0) {
+    if (dev_class & 0xFFFFFFFFFFFFFF00u64) != u64(0) {
+        << a64_kerr(xkernel.KERR_INVALID_ARG)
+    }
+    raw_cls := u8(dev_class & u64(0xFF))
+    cls := raw_cls & drivers.DRV_PROXY_CLASS_MASK
+    if cls == u8(0) || cls > u8(16) || name_len == u64(0) || name_len > u64(24) || name_uptr == u64(0) {
         << a64_kerr(xkernel.KERR_INVALID_ARG)
     }
     $hid := u16(0)

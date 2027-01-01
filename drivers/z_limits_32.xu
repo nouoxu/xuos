@@ -1,0 +1,32 @@
+@xuos/drivers
+$freestanding
+$!x64
+$!arm64
+$!riscv64
+
+// Compact Static Capacities for 32-bit Embedded / MCU Targets (ESP32-P4, RV32, Cortex-M).
+
+pub const MAX_REGISTERED_DRIVERS = 24
+pub const DRV_EVENT_RING_CAP = 16
+
+pub const MAX_DEV_NODES = 32
+pub const MAX_DRV_MODULES = 20
+pub const MAX_HW_IRQS = 24
+
+pub const MAX_BUS_MATCH_RULES = 24
+pub const MAX_BUS_APERTURES = 32
+
+pub const MAX_DRV_HOSTS = 8
+pub const MAX_USER_CLASS_PROXIES = 8
+pub const DEFAULT_HOST_DMA_LIMIT = 1048576u64 // 1 MiB per isolated DriverHost
+
+pub const MAX_DRVHOST_IOMMU_DOMAINS = 8
+pub const MAX_DRVHOST_IOMMU_MAPPINGS = 32
+
+pub const MAX_CLASS_BLK = 8
+pub const MAX_CLASS_NET = 4
+pub const MAX_CLASS_DISP = 4
+pub const MAX_CLASS_INPUT = 8
+pub const MAX_CLASS_AUDIO = 4
+pub const MAX_CLASS_RNG = 4
+pub const MAX_CLASS_CHAR = 4

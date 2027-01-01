@@ -5,7 +5,9 @@ $freestanding
 // Compiled identically for both x86_64 and ARM64 kernels; arch-specific MMU/aspace/thread-local
 // details go through `hal/arch.xu`, `hal/mm/pmm.xu`, `net/*`, `proc/xucore_vfs.xu`, and `xkernel`.
 
+#core/arch
 #core/mem
+#core/sync
 #xuos/drivers
 #xuos/xkernel
 #xuos/hal
@@ -14,6 +16,8 @@ $freestanding
 #xuos/fs
 #xuos/net
 vnet #xuos/drivers/net
+
+pub const XUDF_PROXY_INLINE_CAP = 96
 
 pub fn xucore_kerr_u64(err int) u64 {
     << u64(i64(err))
@@ -2615,4 +2619,289 @@ fn xucore_sys_audit_ctl(a0 u64, a1 u64, a2 u64, a3 u64) u64 {
         << u64(n)
     }
     << xucore_kerr_u64(xkernel.KERR_INVALID_ARG)
+}
+
+// ===== Single-Spine ClassOps <-> UserClassProxy Live IPC RPC Engine =====
+
+@repr("C")
+pub struct XuClassProxyReq {
+    pub magic u32
+    pub op u32
+    pub seq u64
+    pub arg0 u64
+    pub byte_len u32
+    pub flags u32
+    pub inline_data [96]u8
+}
+
+@repr("C")
+pub struct XuClassProxyResp {
+    pub magic u32
+    pub status i32
+    pub seq u64
+    pub result_len u32
+    pub flags u32
+    pub inline_data [96]u8
+}
+
+static $g_drvproxy_lock sync.IrqSpinlock
+static $g_drvproxy_seq u64 = u64(1)
+static $g_drvproxy_yield_fn usize = usize(0)
+
+fn xucore_drvproxy_chan_release(ep_id u32) {
+    if ep_id != u32(0) {
+        xkernel.chan_release_ep(ep_id)
+    }
+}
+
+pub fn xucore_drvproxy_rpc(ep_id u32, op u32, arg0 u64, buf *raw u8, byte_len int, is_write bool) int {
+    if ep_id == u32(0) || byte_len < 0 {
+        << drivers.XUDF_PROXY_ERR_TRANSPORT
+    }
+    if byte_len > 0 && (buf as usize) == usize(0) {
+        << xkernel.KERR_INVALID_ARG
+    }
+    $my_seq := u64(0)
+    unsafe {
+        _gl := g_drvproxy_lock.acquire()
+        my_seq = g_drvproxy_seq
+        g_drvproxy_seq += u64(1)
+    }
+    $req := XuClassProxyReq{
+        magic: drivers.XUDF_PROXY_REQ_MAGIC,
+        op: op,
+        seq: my_seq,
+        arg0: arg0,
+        byte_len: u32(byte_len),
+        flags: u32(0),
+        inline_data: [96]u8{}
+    }
+    $vmo_id := u32(0)
+    $zc_vmo := false
+    $keep_staging_ref := false
+    if byte_len <= XUDF_PROXY_INLINE_CAP {
+        req.flags = drivers.XUDF_PROXY_FLAG_INLINE
+        if is_write && byte_len > 0 {
+            unsafe {
+                mem.memcpy(($&req.inline_data[0]) as *raw u8, buf, byte_len)
+            }
+        }
+    } else {
+        npages := (byte_len + 4095) / 4096
+        if npages <= 0 || npages > xkernel.VMO_MAX_PAGES {
+            << xkernel.KERR_INVALID_ARG
+        }
+        if ((buf as usize) & usize(0xFFF)) == usize(0) {
+            pa0 := hal.hal_dma_kva_to_pa(u64(buf as usize))
+            if pa0 != u64(0) {
+                $contig := true
+                for pi in 1:npages {
+                    pak := hal.hal_dma_kva_to_pa(u64(buf as usize) + u64(pi * 4096))
+                    if pak == u64(0) || pak != pa0 + u64(pi * 4096) {
+                        contig = false
+                        <-
+                    }
+                }
+                if contig {
+                    $zv := xkernel.vmo_create_phys_alias(pa0, npages)
+                    if zv.is_valid() {
+                        vmo_id = zv.into_raw()
+                        zc_vmo = true
+                        req.flags = drivers.XUDF_PROXY_FLAG_VMO_ZC
+                        drivers.global_drvhost_note_zc_req()
+                    }
+                }
+            }
+        }
+        if vmo_id == u32(0) {
+            $sv := xkernel.vmo_create(npages)
+            if !sv.is_valid() {
+                << xkernel.KERR_NO_MEM
+            }
+            vmo_id = sv.into_raw()
+            if is_write {
+                $rem_in := byte_len
+                $off_in := 0
+                for pi in 0:npages {
+                    if rem_in <= 0 {
+                        <-
+                    }
+                    ppa := xkernel.vmo_page_pa_by_id(vmo_id, pi)
+                    if ppa == u64(0) {
+                        xkernel.vmo_release_id(vmo_id)
+                        << xkernel.KERR_NO_MEM
+                    }
+                    $chunk := rem_in
+                    if chunk > 4096 {
+                        chunk = 4096
+                    }
+                    unsafe {
+                        pva := hal.arch_pa_to_kva(ppa)
+                        mem.memcpy(usize(pva) as *raw u8, ((buf as usize) + usize(off_in)) as *raw u8, chunk)
+                    }
+                    off_in += chunk
+                    rem_in -= chunk
+                }
+            } else {
+                if !xkernel.vmo_retain_id(vmo_id) {
+                    xkernel.vmo_release_id(vmo_id)
+                    << xkernel.KERR_NO_MEM
+                }
+                keep_staging_ref = true
+            }
+        }
+    }
+
+    start_tick := hal.arch_ticks()
+    $send_rc := xkernel.KERR_WOULD_BLOCK
+    $send_iters := 0
+    while true {
+        unsafe {
+            send_rc = xkernel.chan_send_raw(ep_id, drivers.XUDF_PROXY_TAG_REQ, ($&req) as *raw u8, 128, vmo_id)
+        }
+        if send_rc != xkernel.KERR_WOULD_BLOCK {
+            <-
+        }
+        send_iters += 1
+        if send_iters <= 64 {
+            arch.pause()
+        } else {
+            _ := xkernel.xuring_poll_sqpoll_once()
+            unsafe {
+                if g_drvproxy_yield_fn != usize(0) {
+                    yf := (g_drvproxy_yield_fn as *raw u8) as fn()
+                    yf()
+                } else {
+                    arch.pause()
+                }
+            }
+        }
+        now_t := hal.arch_ticks()
+        if (now_t > start_tick && (now_t - start_tick) > u64(2000)) || send_iters > 500000 {
+            <-
+        }
+    }
+    if send_rc != xkernel.KERR_OK {
+        if vmo_id != u32(0) {
+            xkernel.vmo_release_id(vmo_id)
+            if keep_staging_ref {
+                xkernel.vmo_release_id(vmo_id)
+            }
+        }
+        << drivers.XUDF_PROXY_ERR_TRANSPORT
+    }
+
+    wait_start := hal.arch_ticks()
+    $wait_iters := 0
+    $resp := XuClassProxyResp{
+        magic: u32(0), status: i32(0), seq: u64(0),
+        result_len: u32(0), flags: u32(0), inline_data: [96]u8{}
+    }
+    while true {
+        $rx_tag := u32(0)
+        $rx_len := 0
+        $rx_vmo := u32(0)
+        $rrc := xkernel.KERR_WOULD_BLOCK
+        unsafe {
+            rrc = xkernel.chan_recv_raw(ep_id, ($&rx_tag) as *raw u32, ($&resp) as *raw u8, 120, ($&rx_len) as *raw int, ($&rx_vmo) as *raw u32)
+        }
+        if rx_vmo != u32(0) {
+            xkernel.vmo_release_id(rx_vmo)
+        }
+        if rrc == xkernel.KERR_OK {
+            if rx_tag == drivers.XUDF_PROXY_TAG_RESP && rx_len >= 24 &&
+               resp.magic == drivers.XUDF_PROXY_REQ_MAGIC && resp.seq == my_seq {
+                if resp.status < i32(0) {
+                    if keep_staging_ref {
+                        xkernel.vmo_release_id(vmo_id)
+                    }
+                    << int(resp.status)
+                }
+                $got := int(resp.result_len)
+                if got < 0 {
+                    got = 0
+                }
+                if got > byte_len {
+                    got = byte_len
+                }
+                if !is_write && got > 0 {
+                    if byte_len <= XUDF_PROXY_INLINE_CAP {
+                        unsafe {
+                            mem.memcpy(buf, ($&resp.inline_data[0]) as *raw u8, got)
+                        }
+                    } else if !zc_vmo && keep_staging_ref {
+                        np_out := (got + 4095) / 4096
+                        $rem_out := got
+                        $off_out := 0
+                        for pi in 0:np_out {
+                            if rem_out <= 0 {
+                                <-
+                            }
+                            ppa := xkernel.vmo_page_pa_by_id(vmo_id, pi)
+                            if ppa == u64(0) {
+                                xkernel.vmo_release_id(vmo_id)
+                                << xkernel.KERR_BAD_HANDLE
+                            }
+                            $chunk := rem_out
+                            if chunk > 4096 {
+                                chunk = 4096
+                            }
+                            unsafe {
+                                pva := hal.arch_pa_to_kva(ppa)
+                                mem.memcpy(((buf as usize) + usize(off_out)) as *raw u8, usize(pva) as *raw u8, chunk)
+                            }
+                            off_out += chunk
+                            rem_out -= chunk
+                        }
+                    }
+                }
+                if keep_staging_ref {
+                    xkernel.vmo_release_id(vmo_id)
+                }
+                << got
+            }
+        } else if rrc != xkernel.KERR_WOULD_BLOCK {
+            if keep_staging_ref {
+                xkernel.vmo_release_id(vmo_id)
+            }
+            << drivers.XUDF_PROXY_ERR_TRANSPORT
+        } else {
+            wait_iters += 1
+            if wait_iters <= 64 {
+                arch.pause()
+            } else {
+                _ := xkernel.xuring_poll_sqpoll_once()
+                unsafe {
+                    if g_drvproxy_yield_fn != usize(0) {
+                        yf := (g_drvproxy_yield_fn as *raw u8) as fn()
+                        yf()
+                    } else {
+                        arch.pause()
+                    }
+                }
+            }
+            now_w := hal.arch_ticks()
+            if (now_w > wait_start && (now_w - wait_start) > u64(2000)) || wait_iters > 2000000 {
+                if keep_staging_ref {
+                    xkernel.vmo_release_id(vmo_id)
+                }
+                << drivers.XUDF_PROXY_ERR_TRANSPORT
+            }
+        }
+    }
+    << drivers.XUDF_PROXY_ERR_TRANSPORT
+}
+
+fn xucore_drvproxy_rpc_entry(c *raw drivers.DrvProxyRpcCall) int {
+    unsafe {
+        << xucore_drvproxy_rpc((*c).ep_id, (*c).op, (*c).arg0, (*c).buf, (*c).byte_len, (*c).is_write)
+    }
+}
+
+pub fn xucore_init_drvproxy_bridge(yield_fn *raw u8) {
+    unsafe {
+        g_drvproxy_yield_fn = yield_fn as usize
+        drivers.drvhost_set_chan_release_hook((xucore_drvproxy_chan_release) as *raw u8)
+        drivers.drvhost_set_proxy_rpc_hook((xucore_drvproxy_rpc_entry) as *raw u8)
+    }
 }

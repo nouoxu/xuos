@@ -353,6 +353,7 @@ pub fn pmm_init_region(cfg *raw PmmRegionConfig) {
             lock: sync.irq_spinlock_new()
         }
     }
+    hal.hal_register_dma_allocator(pmm_alloc_contiguous, pmm_free_contiguous)
 }
 
 pub fn pmm_release_usable_range(base_pa u64, len u64) {

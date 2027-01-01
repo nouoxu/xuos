@@ -1,0 +1,164 @@
+@xuos/xudf
+
+// Pure-Xu User-Space Driver Framework (`@xuos/xudf`) — Live Single-Spine
+// `ClassOps` <-> `UserClassProxy` Registration & Zero-Copy VMO RPC Dispatcher.
+
+#core/mem
+
+pub struct ProxyDispatchCtx {
+    pub op u32
+    pub flags u32
+    pub seq u64
+    pub arg0 u64
+    pub byte_len int
+    pub data_ptr *raw u8
+    pub vmo_h int
+    pub vmo_va u64
+    pub vmo_map_bytes u64
+    pub is_write bool
+}
+
+pub fn drv_proxy_register(drv_h int, dev_class u8, chan_h int, name &string) int {
+    if drv_h <= 0 || chan_h <= 0 || name.len <= 0 || name.len > 24 {
+        << ERR_INVALID_ARG
+    }
+    $nbuf := [24]u8{}
+    for i in 0:name.len {
+        nbuf[i] = u8(name[i] & 255)
+    }
+    unsafe {
+        raw := xudf_sys5(
+            XU_SYS_DRV_PROXY_REG,
+            u64(i64(drv_h)),
+            u64(dev_class),
+            u64(i64(chan_h)),
+            (($&nbuf[0]) as *raw u8) as u64,
+            u64(name.len)
+        )
+        << sys_rc_to_int(raw)
+    }
+}
+
+pub fn drv_proxy_register_live(drv_h int, dev_class u8, chan_h int, name &string) int {
+    << drv_proxy_register(drv_h, (dev_class & PROXY_CLASS_MASK) | PROXY_LIVE_FLAG, chan_h, name)
+}
+
+fn proxy_op_is_write(op u32) bool {
+    << op == PROXY_OP_BLK_WRITE || op == PROXY_OP_NET_TX || op == PROXY_OP_AUDIO_WRITE
+}
+
+pub fn proxy_try_begin(proxy_ep_h int, req_storage $&ProxyReq, out_ctx $&ProxyDispatchCtx) int {
+    out_ctx.op = u32(0)
+    out_ctx.flags = u32(0)
+    out_ctx.seq = u64(0)
+    out_ctx.arg0 = u64(0)
+    out_ctx.byte_len = 0
+    out_ctx.data_ptr = 0 as *raw u8
+    out_ctx.vmo_h = 0
+    out_ctx.vmo_va = u64(0)
+    out_ctx.vmo_map_bytes = u64(0)
+    out_ctx.is_write = false
+    $rtag := u32(0)
+    $rlen := 0
+    $cap_h := 0
+    rc := chan_recv_cap(proxy_ep_h, (req_storage as *raw ProxyReq) as *raw u8, 128, $&rtag, $&rlen, $&cap_h)
+    if rc != ERR_OK {
+        if cap_h > 0 {
+            _ := handle_close(cap_h)
+        }
+        << rc
+    }
+    if rtag != PROXY_TAG_REQ || rlen < 32 || req_storage.magic != PROXY_REQ_MAGIC {
+        if cap_h > 0 {
+            _ := handle_close(cap_h)
+        }
+        << ERR_INVALID_ARG
+    }
+    blen := int(req_storage.byte_len)
+    if blen < 0 {
+        if cap_h > 0 {
+            _ := handle_close(cap_h)
+        }
+        << ERR_INVALID_ARG
+    }
+    is_wr := proxy_op_is_write(req_storage.op)
+    out_ctx.op = req_storage.op
+    out_ctx.flags = req_storage.flags
+    out_ctx.seq = req_storage.seq
+    out_ctx.arg0 = req_storage.arg0
+    out_ctx.byte_len = blen
+    out_ctx.vmo_h = cap_h
+    out_ctx.is_write = is_wr
+
+    if blen <= PROXY_INLINE_CAP {
+        unsafe {
+            out_ctx.data_ptr = ($&req_storage.inline_data[0]) as *raw u8
+        }
+        << ERR_OK
+    }
+
+    if cap_h <= 0 {
+        _ := proxy_reply_error(proxy_ep_h, req_storage.seq, ERR_BAD_HANDLE)
+        << ERR_BAD_HANDLE
+    }
+    npages := (blen + 4095) / 4096
+    $map_rights := RIGHT_READ | RIGHT_WRITE | RIGHT_MAP
+    if is_wr {
+        map_rights = RIGHT_READ | RIGHT_MAP
+    }
+    va := vmo_map_range(cap_h, 0, npages, map_rights)
+    if va == u64(0) {
+        _ := handle_close(cap_h)
+        out_ctx.vmo_h = 0
+        _ := proxy_reply_error(proxy_ep_h, req_storage.seq, ERR_NO_MEM)
+        << ERR_NO_MEM
+    }
+    out_ctx.vmo_va = va
+    out_ctx.vmo_map_bytes = u64(npages * 4096)
+    out_ctx.data_ptr = usize(va) as *raw u8
+    << ERR_OK
+}
+
+pub fn proxy_reply_error(proxy_ep_h int, seq u64, err_code int) int {
+    $resp := empty_proxy_resp(seq)
+    $st := err_code
+    if st >= 0 {
+        st = ERR_INVALID_ARG
+    }
+    resp.status = i32(st)
+    unsafe {
+        << chan_send_cap(proxy_ep_h, PROXY_TAG_RESP, ($&resp) as *raw u8, 120, 0)
+    }
+}
+
+pub fn proxy_finish(proxy_ep_h int, ctx $&ProxyDispatchCtx, status int, result_len int) int {
+    $resp := empty_proxy_resp(ctx.seq)
+    if status < 0 {
+        resp.status = i32(status)
+        resp.result_len = u32(0)
+    } else {
+        $got := result_len
+        if got < 0 { got = 0 }
+        if got > ctx.byte_len { got = ctx.byte_len }
+        resp.status = i32(0)
+        resp.result_len = u32(got)
+        resp.flags = ctx.flags
+        if !ctx.is_write && got > 0 && ctx.byte_len <= PROXY_INLINE_CAP && (ctx.data_ptr as usize) != usize(0) {
+            unsafe {
+                mem.memcpy(($&resp.inline_data[0]) as *raw u8, ctx.data_ptr, got)
+            }
+        }
+    }
+    if ctx.vmo_va != u64(0) && ctx.vmo_map_bytes > u64(0) {
+        _ := vmo_unmap(ctx.vmo_va, ctx.vmo_map_bytes)
+        ctx.vmo_va = u64(0)
+        ctx.vmo_map_bytes = u64(0)
+    }
+    if ctx.vmo_h > 0 {
+        _ := handle_close(ctx.vmo_h)
+        ctx.vmo_h = 0
+    }
+    unsafe {
+        << chan_send_cap(proxy_ep_h, PROXY_TAG_RESP, ($&resp) as *raw u8, 120, 0)
+    }
+}

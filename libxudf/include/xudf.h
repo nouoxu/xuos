@@ -13,6 +13,8 @@ extern "C" {
 #define XU_SYS_DEBUG_WRITE    0x03000003ULL
 #define XU_SYS_HANDLE_DUP     0x03000010ULL
 #define XU_SYS_HANDLE_CLOSE   0x03000011ULL
+#define XU_SYS_VMAR_FREE      0x03000024ULL
+#define XU_SYS_VMAR_MAP_RANGE 0x03000025ULL
 #define XU_SYS_CHAN_CREATE    0x03000030ULL
 #define XU_SYS_CHAN_SEND      0x03000031ULL
 #define XU_SYS_CHAN_RECV      0x03000032ULL
@@ -27,13 +29,31 @@ extern "C" {
 #define XUDF_SIG_PEER_CLOSED  4U
 #define XUDF_SIG_IRQ          8U
 
-/* Driver Class Constants (matches drivers/mod.xu) */
+/* Driver Class Constants & Live Proxy Routing Flag (matches drivers/mod.xu & drivers/drvhost.xu) */
 #define XUDF_CLASS_STORAGE    2U
 #define XUDF_CLASS_DISPLAY    3U
 #define XUDF_CLASS_INPUT      4U
 #define XUDF_CLASS_NET        5U
 #define XUDF_CLASS_AUDIO      6U
 #define XUDF_CLASS_CRYPTO_RNG 7U
+#define XUDF_PROXY_LIVE       0x80U
+
+/* Single-Spine ClassOps <-> UserClassProxy Wire Protocol */
+#define XUDF_PROXY_REQ_MAGIC        0x58555032U /* "XUP2" */
+#define XUDF_PROXY_TAG_REQ          0x58505251U /* "XPRQ" */
+#define XUDF_PROXY_TAG_RESP         0x58505253U /* "XPRS" */
+#define XUDF_PROXY_OP_BLK_READ      1U
+#define XUDF_PROXY_OP_BLK_WRITE     2U
+#define XUDF_PROXY_OP_BLK_FLUSH     3U
+#define XUDF_PROXY_OP_NET_TX        4U
+#define XUDF_PROXY_OP_NET_RX        5U
+#define XUDF_PROXY_OP_RNG_READ      6U
+#define XUDF_PROXY_OP_AUDIO_WRITE   7U
+#define XUDF_PROXY_OP_PING          8U
+#define XUDF_PROXY_OP_SHUTDOWN      9U
+#define XUDF_PROXY_FLAG_INLINE      1U
+#define XUDF_PROXY_FLAG_VMO_ZC      2U
+#define XUDF_PROXY_INLINE_CAP       96U
 
 #define XU_SYS_DRV_MAP_MMIO   0x030000A0ULL
 #define XU_SYS_DRV_ALLOC_DMA  0x030000A1ULL
@@ -95,9 +115,30 @@ typedef struct xu_wait_event {
     uint32_t pending;
 } xu_wait_event_t;
 
+typedef struct xudf_proxy_req {
+    uint32_t magic;
+    uint32_t op;
+    uint64_t seq;
+    uint64_t arg0;
+    uint32_t byte_len;
+    uint32_t flags;
+    uint8_t  inline_data[XUDF_PROXY_INLINE_CAP];
+} xudf_proxy_req_t;
+
+typedef struct xudf_proxy_resp {
+    uint32_t magic;
+    int32_t  status;
+    uint64_t seq;
+    uint32_t result_len;
+    uint32_t flags;
+    uint8_t  inline_data[XUDF_PROXY_INLINE_CAP];
+} xudf_proxy_resp_t;
+
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(xu_drv_host_info_t) == 32, "xu_drv_host_info_t ABI size mismatch");
 _Static_assert(sizeof(xu_wait_event_t) == 16, "xu_wait_event_t ABI size mismatch");
+_Static_assert(sizeof(xudf_proxy_req_t) == 128, "xudf_proxy_req_t ABI size mismatch");
+_Static_assert(sizeof(xudf_proxy_resp_t) == 120, "xudf_proxy_resp_t ABI size mismatch");
 #endif
 
 /* DriverHost Capability Handle & IOMMU/DMA C ABI */
@@ -117,6 +158,8 @@ int32_t xudf_waitset_bind(int32_t waitset_h, int32_t target_h, uint32_t interest
 int32_t xudf_waitset_poll(int32_t waitset_h, xu_wait_event_t *events, int32_t max_events, uint64_t timeout_ns);
 int32_t xudf_heartbeat(int32_t drv_h);
 int32_t xudf_proxy_register(int32_t drv_h, uint8_t dev_class, int32_t chan_h, const char *name);
+void *  xudf_vmo_map(int32_t vmo_h, uint32_t start_page, uint32_t page_count, uint32_t rights);
+int32_t xudf_vmo_unmap(void *va, size_t len);
 int32_t xudf_handle_dup(int32_t h, uint8_t new_rights);
 int32_t xudf_handle_close(int32_t h);
 int32_t xudf_chan_create(int32_t out_pair[2]);

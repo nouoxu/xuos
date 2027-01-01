@@ -14,11 +14,16 @@ LAYERS = {
     "xuos/hal/pmm": 1,
     "xuos/xkernel": 1,
     "xuos/drivers": 1,
+    "xuos/drivers/sim": 2,
+    "xuos/drivers/virtio": 2,
+    "xuos/drivers/nvme": 2,
+    "xuos/drivers/usb": 2,
     "xuos/embedded": 2,
     "xuos/hal/x64": 2,
     "xuos/arch/arm64/hal": 2,
     "xuos/arch/riscv64/hal": 2,
     "xuos/arch/esp32p4/hal": 2,
+    "xuos/drivers/audio_hw": 3,
     "xuos/drivers/net": 3,
     "xuos/drivers/bus": 3,
     "xuos/drivers/storage": 3,
@@ -74,6 +79,11 @@ SHARED_CROSS_ARCH_PKGS = {
     "xuos/hal/pmm",
     "xuos/xkernel",
     "xuos/drivers",
+    "xuos/drivers/sim",
+    "xuos/drivers/virtio",
+    "xuos/drivers/nvme",
+    "xuos/drivers/usb",
+    "xuos/drivers/audio_hw",
     "xuos/drivers/net",
     "xuos/fs",
     "xuos/net",
@@ -158,31 +168,31 @@ def arch_group_of(pkg: str, path: str) -> str:
 
 RELEASE_EXCLUDED_DIAG_FILES = {
     "kconfig/diag_on.xu",
-    "drivers/dma_fence.xu",
-    "drivers/suspend_dirty.xu",
-    "drivers/qos_telemetry.xu",
-    "drivers/clk_ras.xu",
-    "drivers/pmu_opp.xu",
-    "drivers/pcie_sriov.xu",
-    "drivers/cxl_mem.xu",
-    "drivers/ufshci_mcq.xu",
-    "drivers/nvme_zns.xu",
-    "drivers/virtio_fs.xu",
-    "drivers/virtio_vsock.xu",
-    "drivers/virtio_iommu.xu",
-    "drivers/virtio_crypto.xu",
-    "drivers/virtio_mem.xu",
-    "drivers/virtio_pmem.xu",
-    "drivers/virtio_snd.xu",
-    "drivers/virtio_gpio.xu",
-    "drivers/virtio_i2c.xu",
-    "drivers/virtio_can.xu",
-    "drivers/virtio_spi.xu",
-    "drivers/virtio_rtc.xu",
-    "drivers/virtio_scmi.xu",
-    "drivers/z_sim_arena_x64.xu",
-    "drivers/z_sim_arena_static.xu",
-    "drivers/z_sim_hooks_on.xu",
+    "drivers/sim/dma_fence.xu",
+    "drivers/sim/suspend_dirty.xu",
+    "drivers/sim/qos_telemetry.xu",
+    "drivers/sim/clk_ras.xu",
+    "drivers/sim/pmu_opp.xu",
+    "drivers/sim/pcie_sriov.xu",
+    "drivers/sim/cxl_mem.xu",
+    "drivers/sim/ufshci_mcq.xu",
+    "drivers/sim/nvme_zns.xu",
+    "drivers/sim/virtio_fs.xu",
+    "drivers/sim/virtio_vsock.xu",
+    "drivers/sim/virtio_iommu.xu",
+    "drivers/sim/virtio_crypto.xu",
+    "drivers/sim/virtio_mem.xu",
+    "drivers/sim/virtio_pmem.xu",
+    "drivers/sim/virtio_snd.xu",
+    "drivers/sim/virtio_gpio.xu",
+    "drivers/sim/virtio_i2c.xu",
+    "drivers/sim/virtio_can.xu",
+    "drivers/sim/virtio_spi.xu",
+    "drivers/sim/virtio_rtc.xu",
+    "drivers/sim/virtio_scmi.xu",
+    "drivers/sim/z_sim_arena_dyn64.xu",
+    "drivers/sim/z_sim_arena_static.xu",
+    "drivers/sim/z_sim_hooks_on.xu",
     "xkernel/selftest.xu",
     "xkernel/z_selftest_subsys.xu",
     "fs/xufs_selftest.xu",
@@ -198,7 +208,7 @@ RELEASE_EXCLUDED_DIAG_FILES = {
 
 RELEASE_ONLY_STUB_FILES = {
     "kconfig/diag_off.xu",
-    "drivers/z_sim_hooks_off.xu",
+    "drivers/sim/z_sim_hooks_off.xu",
     "shell/diag_stub.xu",
     "arch/arm64/shell/diag_stub_arm64.xu",
     "arch/riscv64/shell/diag_stub_rv64.xu",
@@ -209,7 +219,7 @@ RELEASE_ONLY_STUB_FILES = {
 def expected_pkg_of(path: str) -> str | None:
     if path in ("main.xu", "arch/arm64/main.xu", "arch/riscv64/main.xu", "arch/qemu32/main.xu", "arch/esp32p4/main.xu"):
         return "main"
-    if path == "hal/arch.xu":
+    if path in ("hal/arch.xu", "hal/pci_dma.xu"):
         return "xuos/hal"
     if path.startswith("arch/embedded/") and path.count("/") == 2:
         return "xuos/embedded"
@@ -223,6 +233,11 @@ def expected_pkg_of(path: str) -> str | None:
         "hal/pmm/",
         "hal/x64/",
         "xkernel/",
+        "drivers/sim/",
+        "drivers/virtio/",
+        "drivers/nvme/",
+        "drivers/usb/",
+        "drivers/audio_hw/",
         "drivers/net/",
         "drivers/bus/",
         "drivers/storage/",
@@ -398,7 +413,7 @@ def main() -> int:
     lower_inversions = 0
 
     for path in sorted(glob.glob("**/*.xu", recursive=True)):
-        if path.startswith(("build/", "apps/", "userprog/", "idf/", "sys/", "sysd/", "xdf/", "libxudf/", "compositor/", "services/", "shells/", "xunp/", "pkg/", "netstack/", "audio/")):
+        if path.startswith(("build/", "apps/", "userprog/", "idf/", "sys/", "sysd/", "xdf/", "xudf/", "libxudf/", "compositor/", "services/", "shells/", "xunp/", "pkg/", "netstack/", "audio/")):
             continue
         with open(path, "r", encoding="utf-8") as f:
             txt = f.read()
@@ -444,6 +459,17 @@ def main() -> int:
                 continue
             if not imp.startswith("xuos/"):
                 continue
+
+            # Simulation isolation: real hardware drivers / hal / xkernel / proc / fs / net must NEVER import #xuos/drivers/sim
+            if imp == "xuos/drivers/sim":
+                allowed_sim_consumer = (
+                    pkg_decl == "xuos/drivers/sim"
+                    or pkg_decl == "main"
+                    or (pkg_decl in ("xuos/shell", "xuos/arch/arm64/shell", "xuos/arch/riscv64/shell", "xuos/arch/esp32p4/diag") and "!cfg(release)" in tags)
+                )
+                if not allowed_sim_consumer:
+                    surface_leaks += 1
+                    errors.append(f"forbidden #{imp} simulation import in non-diag module {path}")
 
             # Surface import restriction: only surfaces/* or $!cfg(release) diag/shell files may import xuos/surfaces*
             if imp == "xuos/surfaces" or imp.startswith("xuos/surfaces/"):
@@ -586,7 +612,7 @@ def main() -> int:
         errors.append(f"ARM64_RELEASE_XU_SRCS must be {{'arch/arm64/main.xu'}}, got {sorted(arm64_rel_cli)}")
 
     arm64_rel_deps = set(expand_make_var(mk_vars, "ARM64_RELEASE_DEPS").split()) | set(expand_make_var(mk_vars, "ARM64_PKG_CORE_SRCS").split()) | set(expand_make_var(mk_vars, "ARM64_PKG_STUB_SRCS").split())
-    for req_shared in ("hal/arch.xu", "hal/pmm/pmm.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu"):
+    for req_shared in ("hal/arch.xu", "hal/pci_dma.xu", "hal/pmm/pmm.xu", "drivers/virtio/transport.xu", "drivers/nvme/nvme.xu", "drivers/usb/hid.xu", "drivers/usb/xhci.xu", "drivers/audio_hw/audio_hw.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu"):
         if req_shared not in arm64_rel_deps:
             errors.append(f"ARM64_RELEASE_DEPS missing shared {req_shared}")
     for forbidden_arm in (*rel_diag_forbidden, "arch/arm64/shell/diag_arm64.xu", "arch/arm64/shell/xex_arm64.xu", "arch/embedded/hal.xu", "surfaces/mod.xu", "surfaces/perception_ring.xu"):
@@ -615,7 +641,7 @@ def main() -> int:
         | set(expand_make_var(mk_vars, "RISCV64_PKG_CORE_SRCS").split())
         | set(expand_make_var(mk_vars, "RISCV64_PKG_STUB_SRCS").split())
     )
-    for req_shared in ("hal/arch.xu", "hal/pmm/pmm.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu"):
+    for req_shared in ("hal/arch.xu", "hal/pci_dma.xu", "hal/pmm/pmm.xu", "drivers/virtio/transport.xu", "drivers/nvme/nvme.xu", "drivers/usb/hid.xu", "drivers/usb/xhci.xu", "drivers/audio_hw/audio_hw.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu"):
         if req_shared not in rv64_rel_deps:
             errors.append(f"RISCV64_RELEASE_DEPS missing shared {req_shared}")
     for forbidden_rv64 in (*rel_diag_forbidden, "arch/riscv64/shell/diag_rv64.xu", "arch/embedded/hal.xu", "surfaces/mod.xu", "surfaces/perception_ring.xu"):
@@ -625,11 +651,11 @@ def main() -> int:
     # 5. Enforce userland compositor/sysd, service, and cross-shell isolation (0 kernel imports, 0 cross-shell/service leaks)
     shell_leaks = 0
     for kpath in sorted(glob.glob("**/*.xu", recursive=True)):
-        if kpath.startswith(("build/", "apps/", "userprog/", "idf/", "sys/", "sysd/", "xdf/", "libxudf/", "compositor/", "services/", "shells/", "xunp/", "pkg/", "netstack/", "audio/")):
+        if kpath.startswith(("build/", "apps/", "userprog/", "idf/", "sys/", "sysd/", "xdf/", "xudf/", "libxudf/", "compositor/", "services/", "shells/", "xunp/", "pkg/", "netstack/", "audio/")):
             continue
         with open(kpath, "r", encoding="utf-8") as kf:
             _, _, kimps = parse_file_header(kf.read())
-        if "xuos/sysd" in kimps or "xuos/compositor" in kimps or "xuos/xunp" in kimps or "xuos/pkg" in kimps or "xuos/netstack" in kimps or "xuos/audio" in kimps:
+        if "xuos/sysd" in kimps or "xuos/compositor" in kimps or "xuos/xunp" in kimps or "xuos/pkg" in kimps or "xuos/netstack" in kimps or "xuos/audio" in kimps or "xuos/xudf" in kimps:
             shell_leaks += 1
             errors.append(f"kernel file {kpath} imported userland package {kimps}")
 
@@ -640,6 +666,7 @@ def main() -> int:
         ("pkg", "xuos/pkg", None),
         ("netstack", "xuos/netstack", None),
         ("audio", "xuos/audio", None),
+        ("xudf", "xuos/xudf", None),
         ("services/displayd", None, {"shells/mobile", "shells/embedded", "apps/desktop", "services/herald", "services/lifecycled", "services/powerd", "services/portald", "services/displayd", "services/xunpd", "services/pkgd", "services/netd", "services/audiod", "services/keychaind", "services/secagentd"}),
         ("services/herald", None, {"shells/mobile", "shells/embedded", "apps/desktop", "services/lifecycled", "services/powerd", "services/portald", "services/displayd", "services/xunpd", "services/pkgd", "services/netd", "services/audiod", "services/keychaind", "services/secagentd"}),
         ("services/lifecycled", None, {"shells/mobile", "shells/embedded", "apps/desktop", "services/herald", "services/powerd", "services/portald", "services/displayd", "services/xunpd", "services/pkgd", "services/netd", "services/audiod", "services/keychaind", "services/secagentd"}),
@@ -662,12 +689,12 @@ def main() -> int:
             if exp_upkg is not None and upkg != exp_upkg:
                 errors.append(f"userland package mismatch in {upath}: expected @{exp_upkg}, found @{upkg}")
             for uimp in uimps:
-                if udir in ("compositor", "sysd", "xunp", "pkg", "netstack", "audio"):
+                if udir in ("compositor", "sysd", "xunp", "pkg", "netstack", "audio", "xudf"):
                     if uimp.startswith("xuos/") and uimp != "xuos/sys":
                         shell_leaks += 1
                         errors.append(f"{udir} {upath} must only import #xuos/sys, found #{uimp}")
                 else:
-                    if uimp.startswith("xuos/") and uimp not in ("xuos/sys", "xuos/xdf", "xuos/compositor", "xuos/sysd", "xuos/xunp", "xuos/pkg", "xuos/netstack", "xuos/audio"):
+                    if uimp.startswith("xuos/") and uimp not in ("xuos/sys", "xuos/xdf", "xuos/xudf", "xuos/compositor", "xuos/sysd", "xuos/xunp", "xuos/pkg", "xuos/netstack", "xuos/audio"):
                         shell_leaks += 1
                         errors.append(f"userland {upath} imported kernel/forbidden package #{uimp}")
                     if forbidden_siblings is not None and any(tok in uimp for tok in forbidden_siblings):

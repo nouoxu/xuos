@@ -85,10 +85,8 @@ fn rv64_hal_log_u64(v u64) {
 
 fn rv64_noop_void() {}
 fn rv64_noop_i32(v int) { _ := v }
-fn rv64_noop_map_mmio(pa u64, sz u64) bool {
-    _ := pa
-    _ := sz
-    << true
+fn rv64_map_mmio_span_cb(pa u64, sz u64) bool {
+    << hal.hal_pci_map_mmio(pa, sz, false) != u64(0)
 }
 fn rv64_false() bool { << false }
 fn rv64_zero_u64() u64 { << u64(0) }
@@ -104,16 +102,6 @@ fn rv64_false_rows(y0 int, y1 int) bool {
 fn rv64_zero_rw(p *raw u8, n int) int {
     _ := p
     _ := n
-    << 0
-}
-fn rv64_zero_buf(p u64, n int) int {
-    _ := p
-    _ := n
-    << 0
-}
-fn rv64_zero_ctl(a int, b int) int {
-    _ := a
-    _ := b
     << 0
 }
 fn rv64_zero_spawn(a *raw hal.ArchSpawnXappArgs) u64 {
@@ -577,7 +565,7 @@ fn rv64_umode_syscall_dispatch(tf *raw task.Rv64TrapFrame) {
             <<
         }
         if nr >= xkernel.XU_SYS_DRV_MAP_MMIO && nr <= xkernel.XU_SYS_DRV_IRQ_BIND {
-            (*tf).x10 = rv64_drvhost_syscall_dispatch(nr, a0, a1, a2, a3)
+            (*tf).x10 = rv64_drvhost_syscall_dispatch(nr, a0, a1, a2, a3, a4)
             cur_pid := xkernel.proc_pid_by_ht(xkernel.syscall_current_ht_id())
             $kcode := u64(0)
             if cur_pid != u32(0) && xkernel.proc_take_kill(cur_pid, ($&kcode) as *raw u64) {
@@ -671,7 +659,7 @@ pub fn proc_rv64_init() bool {
         op_reboot: rv64hal.rv64_reboot,
         op_serial_putc: rv64hal.serial_putc,
         op_serial_put_buf: rv64hal.serial_put_buf,
-        op_map_mmio_span: rv64_noop_map_mmio
+        op_map_mmio_span: rv64_map_mmio_span_cb
     })
     hal.arch_register_user(hal.ArchUserOps{
         op_active_aspace: rv64_active_aspace,
@@ -694,10 +682,10 @@ pub fn proc_rv64_init() bool {
         op_fb_present_rows: rv64drv.rv64_fb_present_rows,
         op_fb_sync_cursor: rv64_fb_sync_cursor_cb,
         op_fb_set_cursor_shape: rv64_fb_set_cursor_shape_cb,
-        op_input_read_events: rv64_zero_rw,
-        op_input_poll_hw: rv64_noop_void,
-        op_audio_write_pcm16: rv64_zero_buf,
-        op_audio_ctl: rv64_zero_ctl,
+        op_input_read_events: rv64drv.rv64_input_read_events,
+        op_input_poll_hw: rv64drv.rv64_input_poll_hw,
+        op_audio_write_pcm16: rv64drv.rv64_audio_write_pcm16,
+        op_audio_ctl: rv64drv.rv64_audio_ctl,
         op_rng_fill_bytes: rv64drv.rng_fill_bytes,
         op_spawn_xapp: rv64_arch_spawn_xapp,
         op_exec_subapp: rv64_zero_exec,
@@ -750,7 +738,13 @@ pub fn proc_rv64_init() bool {
         hal.arch_fb_set_geometry(gw, gh)
         xkernel.display_master_configure(u32(gw), u32(gh), u32(gw * 4), xkernel.DISP_BACKEND_VIRTIO_GPU_MMIO)
     }
+    xkernel.input_master_configure(xkernel.INPUT_BACKEND_VIRTIO_MMIO)
+    xkernel.audio_master_configure(rv64drv.rv64_audio_backend(), u32(48000), u8(2), u8(16))
+    drivers.devmgr_set_irq_notify_hook((xkernel.waitset_notify_irq) as *raw u8)
     xkernel.cap_register_drvhost_ops(drivers.global_drvhost_retain, drivers.global_drvhost_release)
+    unsafe {
+        xucore.xucore_init_drvproxy_bridge((rv64_sched_yield) as *raw u8)
+    }
     rv64hal.umode_register_handlers(rv64_umode_syscall_dispatch, rv64_cow_fault_handler)
     rv64hal.umode_register_demand_handler(rv64_demand_fault_handler)
     rv64_sched_init()

@@ -503,6 +503,36 @@ ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
 
+/* Dynamic PCI/PCIe MSI-X vectors 84..111 (0x54..0x6F) */
+ISR_NOERR 84
+ISR_NOERR 85
+ISR_NOERR 86
+ISR_NOERR 87
+ISR_NOERR 88
+ISR_NOERR 89
+ISR_NOERR 90
+ISR_NOERR 91
+ISR_NOERR 92
+ISR_NOERR 93
+ISR_NOERR 94
+ISR_NOERR 95
+ISR_NOERR 96
+ISR_NOERR 97
+ISR_NOERR 98
+ISR_NOERR 99
+ISR_NOERR 100
+ISR_NOERR 101
+ISR_NOERR 102
+ISR_NOERR 103
+ISR_NOERR 104
+ISR_NOERR 105
+ISR_NOERR 106
+ISR_NOERR 107
+ISR_NOERR 108
+ISR_NOERR 109
+ISR_NOERR 110
+ISR_NOERR 111
+
 /* Per-CPU Local APIC periodic timer IRQ for AP preemption (vector 0x83 = 131, DPL=0) */
 .globl lapic_timer_isr_asm
 .align 8
@@ -1361,6 +1391,17 @@ isr_stub_table:
     .quad isr_stub_36, isr_stub_37, isr_stub_38, isr_stub_39
     .quad isr_stub_40, isr_stub_41, isr_stub_42, isr_stub_43
     .quad isr_stub_44, isr_stub_45, isr_stub_46, isr_stub_47
+
+.align 8
+.globl msix_dyn_stub_table
+msix_dyn_stub_table:
+    .quad isr_stub_84,  isr_stub_85,  isr_stub_86,  isr_stub_87
+    .quad isr_stub_88,  isr_stub_89,  isr_stub_90,  isr_stub_91
+    .quad isr_stub_92,  isr_stub_93,  isr_stub_94,  isr_stub_95
+    .quad isr_stub_96,  isr_stub_97,  isr_stub_98,  isr_stub_99
+    .quad isr_stub_100, isr_stub_101, isr_stub_102, isr_stub_103
+    .quad isr_stub_104, isr_stub_105, isr_stub_106, isr_stub_107
+    .quad isr_stub_108, isr_stub_109, isr_stub_110, isr_stub_111
 
 .section .text
 .globl os_set_smap_enabled

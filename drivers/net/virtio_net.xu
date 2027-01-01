@@ -99,10 +99,6 @@ static $g_net_dns_ip u32 = u32(NET_DEFAULT_DNS_IP)
 static $g_net_dhcp_ok bool = false
 static $g_net_cfg_gen u32 = u32(1)
 
-fn net_kva_identity(va u64) u64 {
-    << va
-}
-
 pub fn net_guest_ip() u32 {
     unsafe { << g_net_guest_ip }
 }
@@ -195,14 +191,6 @@ pub fn net_rx_irq_count() u64 {
 
 fn net_align_up_4k(v u64) u64 {
     << drivers.virtio_align_up_4k(v)
-}
-
-fn net_align_down_4k(v u64) u64 {
-    << drivers.virtio_align_down_4k(v)
-}
-
-fn net_read_mmio_bar(bus u8, dev u8, func u8, bar_idx u8) u64 {
-    << drivers.virtio_pci_read_mmio_bar(bus, dev, func, bar_idx)
 }
 
 fn net_probe_modern_caps(vdev &pci.PciDevice, out *raw virtio.VirtioPciModernCaps) bool {
@@ -603,35 +591,48 @@ pub fn net_init() bool {
         found = net_find_virtio_net(($&vdev) as *raw pci.PciDevice)
     }
     if !found {
-        if hal.arch_id() == hal.ARCH_ID_X86_64 {
+        if hal.hal_pci_is_available() {
             for ei in 0:5 {
                 $did := u16(0x10D3)
                 if ei == 1 { did = u16(0x100E) }
                 else if ei == 2 { did = u16(0x100F) }
                 else if ei == 3 { did = u16(0x10EA) }
                 else if ei == 4 { did = u16(0x153A) }
-                if pci.pci_find_device(u16(0x8086), did, ($&vdev) as *raw pci.PciDevice) {
-                    bar0 := net_read_mmio_bar(vdev.bus, vdev.dev, vdev.func, u8(0))
-                    if bar0 != u64(0) {
-                        bar0_kva := net_map_mmio_span(net_align_down_4k(bar0), u64(0x40000))
+                unsafe {
+                    if hal.hal_pci_find_device(u16(0x8086), did, ($&vdev) as *raw pci.PciDevice) {
+                        $bar0_pa := u64(0)
+                        $bar0_span := u64(0)
+                        bar0_kva := hal.hal_pci_ensure_bar_mapped(
+                            vdev.bus, vdev.dev, vdev.func, u8(0),
+                            u64(0x20000), u64(0x40000), false,
+                            ($&bar0_pa) as *raw u64, ($&bar0_span) as *raw u64
+                        )
                         if bar0_kva != u64(0) {
-                            pci.pci_enable_bus_master(vdev.bus, vdev.dev, vdev.func)
-                            if e1000_init_mmio(bar0_kva + (bar0 & u64(0xFFF)), did, net_kva_identity) {
+                            if e1000_init_mmio(bar0_kva, did, hal.hal_dma_kva_to_pa) {
                                 << true
                             }
                         }
                     }
                 }
             }
-            if pci.pci_find_device(u16(0x15AD), u16(0x07B0), ($&vdev) as *raw pci.PciDevice) {
-                bar0 := net_read_mmio_bar(vdev.bus, vdev.dev, vdev.func, u8(0))
-                bar1 := net_read_mmio_bar(vdev.bus, vdev.dev, vdev.func, u8(1))
-                if bar0 != u64(0) && bar1 != u64(0) {
-                    bar0_kva := net_map_mmio_span(net_align_down_4k(bar0), u64(0x10000))
-                    bar1_kva := net_map_mmio_span(net_align_down_4k(bar1), u64(0x10000))
+            unsafe {
+                if hal.hal_pci_find_device(u16(0x15AD), u16(0x07B0), ($&vdev) as *raw pci.PciDevice) {
+                    $b0_pa := u64(0)
+                    $b0_span := u64(0)
+                    $b1_pa := u64(0)
+                    $b1_span := u64(0)
+                    bar0_kva := hal.hal_pci_ensure_bar_mapped(
+                        vdev.bus, vdev.dev, vdev.func, u8(0),
+                        u64(0x10000), u64(0x10000), false,
+                        ($&b0_pa) as *raw u64, ($&b0_span) as *raw u64
+                    )
+                    bar1_kva := hal.hal_pci_ensure_bar_mapped(
+                        vdev.bus, vdev.dev, vdev.func, u8(1),
+                        u64(0x10000), u64(0x10000), false,
+                        ($&b1_pa) as *raw u64, ($&b1_span) as *raw u64
+                    )
                     if bar0_kva != u64(0) && bar1_kva != u64(0) {
-                        pci.pci_enable_bus_master(vdev.bus, vdev.dev, vdev.func)
-                        if vmxnet3_init_mmio(bar0_kva + (bar0 & u64(0xFFF)), bar1_kva + (bar1 & u64(0xFFF)), net_kva_identity) {
+                        if vmxnet3_init_mmio(bar0_kva, bar1_kva, hal.hal_dma_kva_to_pa) {
                             << true
                         }
                     }

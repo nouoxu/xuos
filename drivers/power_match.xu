@@ -7,8 +7,7 @@ $freestanding
 // alignment, and strict separation from ISA/MMU HAL (`hal/`) and platform UI surfaces (`surfaces/*`).
 
 pub const MAX_POWER_DOMAINS = 12
-pub const MAX_BUS_MATCH_RULES = 24
-pub const MAX_BUS_APERTURES = 24
+// MAX_BUS_MATCH_RULES & MAX_BUS_APERTURES live in z_limits_64.xu / z_limits_32.xu.
 
 pub const PWR_DOM_FLAG_ALWAYS_ON = u8(1)
 pub const PWR_DOM_FLAG_CLK_GATE = u8(2)
@@ -38,8 +37,8 @@ pub struct DriverPowerDomain {
 pub struct DriverPowerTree {
     pub count int
     pub active_domains int
-    pub domains [12]DriverPowerDomain
-    pub drv_domain [24]u8
+    pub domains [MAX_POWER_DOMAINS]DriverPowerDomain
+    pub drv_domain [MAX_REGISTERED_DRIVERS]u8
 }
 
 pub struct DriverMatchRule {
@@ -59,7 +58,7 @@ pub struct DriverMatchRule {
 pub struct DriverMatchTable {
     pub count int
     pub reserved int
-    pub rules [24]DriverMatchRule
+    pub rules [MAX_BUS_MATCH_RULES]DriverMatchRule
 }
 
 pub struct BusApertureEntry {
@@ -76,7 +75,7 @@ pub struct BusApertureEntry {
 pub struct BusApertureTable {
     pub count u32
     pub conflicts u32
-    pub entries [24]BusApertureEntry
+    pub entries [MAX_BUS_APERTURES]BusApertureEntry
 }
 
 pub struct BusDeviceNode {
@@ -133,8 +132,8 @@ pub fn pwr_tree_new() DriverPowerTree {
     $t := DriverPowerTree{
         count: 0,
         active_domains: 0,
-        domains: [12]DriverPowerDomain{},
-        drv_domain: [24]u8{}
+        domains: [MAX_POWER_DOMAINS]DriverPowerDomain{},
+        drv_domain: [MAX_REGISTERED_DRIVERS]u8{}
     }
     pwr_tree_init($&t)
     << t
@@ -344,7 +343,7 @@ pub fn match_table_new() DriverMatchTable {
     $tbl := DriverMatchTable{
         count: 0,
         reserved: 0,
-        rules: [24]DriverMatchRule{}
+        rules: [MAX_BUS_MATCH_RULES]DriverMatchRule{}
     }
     match_table_init($&tbl)
     << tbl

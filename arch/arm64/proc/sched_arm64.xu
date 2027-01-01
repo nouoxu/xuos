@@ -12,6 +12,7 @@ $freestanding
 #core/mem
 #core/sync
 #core/task
+#xuos/drivers
 #xuos/xkernel
 #xuos/hal/pmm
 #xuos/fs
@@ -530,6 +531,9 @@ pub fn a64_os_irq_handler(frame *raw task.Arm64TrapFrame) {
             _ := g_a64_cpu_timer_irqs[cpu].fetch_add(u64(1))
         }
         a64hal.arm64_timer_arm_ms(a64hal.A64_TICK_MS)
+    } else if intid >= u32(32) {
+        _ := drivers.global_devmgr_dispatch_hw_irq(drivers.IRQ_DOMAIN_ARM_GICV3, u16(intid))
+        _ := xkernel.waitset_notify_irq(intid)
     }
     a64hal.arm64_gic_eoi(iar)
     if intid == a64hal.A64_IRQ_CNTV_PPI {

@@ -12,9 +12,8 @@ $freestanding
 
 pub const MAX_IOMMU_DOMAINS = 8
 pub const MAX_IOMMU_MAPPINGS = 16
-pub const MAX_DRVHOST_IOMMU_DOMAINS = 8
-pub const MAX_DRVHOST_IOMMU_MAPPINGS = 32
 pub const MAX_MSIX_GROUPS = 8
+// MAX_DRVHOST_IOMMU_DOMAINS & MAX_DRVHOST_IOMMU_MAPPINGS live in z_limits_64.xu / z_limits_32.xu.
 
 pub const IOMMU_BACKEND_NONE = u8(0)
 pub const IOMMU_BACKEND_PCIE_VTD_AMDVI = u8(1)
@@ -505,8 +504,8 @@ pub struct DrvHostIommuTable {
     pub domain_count int
     pub mapping_count int
     pub total_faults u32
-    pub domains [8]IommuDomain
-    pub mappings [32]IommuMapping
+    pub domains [MAX_DRVHOST_IOMMU_DOMAINS]IommuDomain
+    pub mappings [MAX_DRVHOST_IOMMU_MAPPINGS]IommuMapping
 }
 
 static $g_drvhost_iommu DrvHostIommuTable

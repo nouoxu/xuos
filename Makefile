@@ -24,13 +24,17 @@ AARCH64_LD ?= aarch64-linux-gnu-ld
 AARCH64_OBJCOPY ?= aarch64-linux-gnu-objcopy
 LIBXUDF_CFLAGS := -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -mno-sse -mno-mmx -fPIE -fvisibility=hidden -fno-tree-loop-distribute-patterns -O2 -Wall -Wextra -Werror -Ilibxudf/include
 LIBXUDF_ARM64_CFLAGS := -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fPIE -fvisibility=hidden -fno-tree-loop-distribute-patterns -mgeneral-regs-only -O2 -Wall -Wextra -Werror -Ilibxudf/include
+RISCV64_LIBXUDF_CC ?= $(shell if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then echo /opt/homebrew/opt/llvm/bin/clang; elif command -v riscv64-unknown-elf-gcc >/dev/null 2>&1; then echo riscv64-unknown-elf-gcc; fi)
+RISCV64_LIBXUDF_AR ?= $(shell if [ -x /opt/homebrew/opt/llvm/bin/llvm-ar ]; then echo /opt/homebrew/opt/llvm/bin/llvm-ar; elif command -v riscv64-unknown-elf-ar >/dev/null 2>&1; then echo riscv64-unknown-elf-ar; else echo ar; fi)
+LIBXUDF_RV64_TARGET_FLAGS := $(shell if echo "$(RISCV64_LIBXUDF_CC)" | grep -q clang; then echo "--target=riscv64-unknown-none-elf"; fi)
+LIBXUDF_RV64_CFLAGS := $(LIBXUDF_RV64_TARGET_FLAGS) -march=rv64gc -mabi=lp64d -mcmodel=medany -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fPIE -fvisibility=hidden -O2 -Wall -Wextra -Werror -Ilibxudf/include
 QEMU ?= qemu-system-x86_64
 PYTHON ?= python3
 
 # 6-Layer Modular Architecture (arch / hal / drivers / xkernel+proc / surfaces+bridge / apps+shell)
 KERNEL_ENTRY_SRCS  := main.xu
 KERNEL_KCONFIG_SRCS := kconfig/diag_on.xu kconfig/diag_off.xu kconfig/profile_desktop.xu kconfig/profile_mobile.xu kconfig/profile_embedded.xu
-KERNEL_SHARED_HAL_SRCS := hal/arch.xu hal/pmm/pmm.xu
+KERNEL_SHARED_HAL_SRCS := hal/arch.xu hal/pci_dma.xu hal/pmm/pmm.xu
 KERNEL_HAL_X64     := $(wildcard hal/x64/*.xu)
 KERNEL_DRV_BUS     := drivers/bus/pci.xu drivers/bus/xhci.xu
 KERNEL_DRV_BOARD   := drivers/board_x64/board_x64.xu
@@ -38,6 +42,7 @@ KERNEL_DRV_STORAGE := drivers/storage/blk.xu drivers/storage/nvme.xu drivers/sto
 KERNEL_DRV_DISPLAY := drivers/display/fb.xu drivers/display/vgpu.xu drivers/display/font.xu drivers/display/fb_console.xu
 KERNEL_DRV_INPUT   := drivers/input/input.xu
 KERNEL_DRV_NET     := drivers/net/virtio_net.xu drivers/net/e1000.xu drivers/net/vmxnet3.xu
+KERNEL_DRV_SHARED  := drivers/virtio/transport.xu drivers/nvme/nvme.xu drivers/usb/hid.xu drivers/usb/xhci.xu drivers/audio_hw/audio_hw.xu
 KERNEL_DRV_AUDIO   := drivers/audio/audio.xu
 KERNEL_DRV_ENTROPY := drivers/entropy/rng.xu
 KERNEL_DRV_FS      := drivers/fs/v9p.xu
@@ -54,13 +59,13 @@ KERNEL_SHELL_CORE_SRCS := shell/shell.xu
 KERNEL_SHELL_DIAG_SRCS := shell/diag_cmds.xu shell/user_selftest.xu shell/sim_fixture.xu
 KERNEL_SHELL_STUB_SRCS := shell/diag_stub.xu
 SURFACE_PKG_SRCS   := surfaces/mod.xu surfaces/perception_ring.xu surfaces/embedded_ui/mod.xu surfaces/mobile_ui/mod.xu surfaces/desktop_ui/mod.xu surfaces/server_ui/mod.xu
-DRIVER_CORE_PKG_SRCS := drivers/mod.xu drivers/class_ops.xu drivers/devmgr.xu drivers/drvhost.xu drivers/power_match.xu drivers/iommu_msix.xu drivers/virtio_pci.xu drivers/z_sim_hooks_off.xu
-DRIVER_SIM_PKG_SRCS  := drivers/dma_fence.xu drivers/suspend_dirty.xu drivers/qos_telemetry.xu drivers/clk_ras.xu drivers/pmu_opp.xu drivers/pcie_sriov.xu drivers/cxl_mem.xu drivers/ufshci_mcq.xu drivers/nvme_zns.xu drivers/virtio_fs.xu drivers/virtio_vsock.xu drivers/virtio_iommu.xu drivers/virtio_crypto.xu drivers/virtio_mem.xu drivers/virtio_pmem.xu drivers/virtio_snd.xu drivers/virtio_gpio.xu drivers/virtio_i2c.xu drivers/virtio_can.xu drivers/virtio_spi.xu drivers/virtio_rtc.xu drivers/virtio_scmi.xu drivers/z_sim_arena_x64.xu drivers/z_sim_arena_static.xu drivers/z_sim_hooks_on.xu
+DRIVER_CORE_PKG_SRCS := drivers/mod.xu drivers/class_ops.xu drivers/devmgr.xu drivers/drvhost.xu drivers/power_match.xu drivers/iommu_msix.xu drivers/virtio_pci.xu drivers/z_limits_64.xu drivers/z_limits_32.xu drivers/sim/z_sim_hooks_off.xu
+DRIVER_SIM_PKG_SRCS  := drivers/sim/dma_fence.xu drivers/sim/suspend_dirty.xu drivers/sim/qos_telemetry.xu drivers/sim/clk_ras.xu drivers/sim/pmu_opp.xu drivers/sim/pcie_sriov.xu drivers/sim/cxl_mem.xu drivers/sim/ufshci_mcq.xu drivers/sim/nvme_zns.xu drivers/sim/virtio_fs.xu drivers/sim/virtio_vsock.xu drivers/sim/virtio_iommu.xu drivers/sim/virtio_crypto.xu drivers/sim/virtio_mem.xu drivers/sim/virtio_pmem.xu drivers/sim/virtio_snd.xu drivers/sim/virtio_gpio.xu drivers/sim/virtio_i2c.xu drivers/sim/virtio_can.xu drivers/sim/virtio_spi.xu drivers/sim/virtio_rtc.xu drivers/sim/virtio_scmi.xu drivers/sim/z_sim_arena_dyn64.xu drivers/sim/z_sim_arena_static.xu drivers/sim/z_sim_hooks_on.xu
 XKERNEL_CORE_PKG_SRCS := xkernel/error.xu xkernel/owned.xu xkernel/handle.xu xkernel/channel.xu xkernel/waitset.xu xkernel/process.xu xkernel/service.xu xkernel/fence.xu xkernel/master_owner.xu xkernel/display.xu xkernel/net_master.xu xkernel/input_master.xu xkernel/audio_master.xu xkernel/crash.xu xkernel/task.xu xkernel/futex.xu xkernel/xuring.xu xkernel/io_step.xu xkernel/policy_kern.xu xkernel/pcc_gate.xu xkernel/exec_guard.xu xkernel/perm.xu xkernel/auth.xu xkernel/audit.xu xkernel/mpu.xu xkernel/xex.xu xkernel/xapp.xu xkernel/surface_policy.xu xkernel/syscall.xu xkernel/blkfs_cache.xu xkernel/blkfs_gpt.xu xkernel/blkfs_fat32.xu xkernel/blkfs_ext2.xu xkernel/vfs.xu xkernel/vnode.xu xkernel/z_pool_storage.xu xkernel/z_pool_storage_static.xu xkernel/z_pool_storage_dyn64.xu
 XKERNEL_DIAG_PKG_SRCS := xkernel/selftest.xu xkernel/z_selftest_subsys.xu
 KERNEL_CORE_PKG_SRCS := kmeta/mod.xu $(DRIVER_CORE_PKG_SRCS) $(XKERNEL_CORE_PKG_SRCS)
 KERNEL_PKG_SRCS      := $(KERNEL_CORE_PKG_SRCS) $(DRIVER_SIM_PKG_SRCS) $(XKERNEL_DIAG_PKG_SRCS) $(SURFACE_PKG_SRCS)
-KERNEL_SHARED_STACK_SRCS := $(KERNEL_KCONFIG_SRCS) $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
+KERNEL_SHARED_STACK_SRCS := $(KERNEL_KCONFIG_SRCS) $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_DRV_SHARED) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
 KERNEL_X64_PKG_SRCS := $(KERNEL_HAL_X64) $(KERNEL_DRV_SRCS) $(KERNEL_PROC_SRCS) $(KERNEL_BRIDGE_LINUX) $(KERNEL_BRIDGE_MAC) $(KERNEL_BRIDGE_WIN) $(KERNEL_SHELL_CORE_SRCS)
 KERNEL_MAIN_SRCS   := $(KERNEL_ENTRY_SRCS)
 KERNEL_RELEASE_SRCS := $(KERNEL_ENTRY_SRCS)
@@ -177,6 +182,8 @@ FOLIO_SRCS := apps/folio/main.xu apps/folio/i18n.xu apps/folio/xu.xun $(SYS_PKG_
 ATELIER_SRCS := apps/atelier/main.xu apps/atelier/i18n.xu apps/atelier/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
 HALLMARK_SRCS := apps/hallmark/main.xu apps/hallmark/i18n.xu apps/hallmark/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
 INSTALLER_SRCS := apps/installer/main.xu apps/installer/xu.xun $(SYS_PKG_SRCS) $(XDF_PKG_SRCS) $(COMPOSITOR_PKG_SRCS)
+XUDF_PKG_SRCS := $(wildcard xudf/*.xu)
+DRV_RNG_XU_SRCS := apps/drv_rng_xu/main.xu $(XUDF_PKG_SRCS)
 CPU_FLAGS := max
 HOST_SIGNER_BIN := build/host_signer/xuos_sign_bin
 XEX_BUILD_FLAGS ?= --size-aggressive --strip
@@ -185,7 +192,7 @@ XEX_BUILD_FLAGS ?= --size-aggressive --strip
 
 all: build/os.elf build/disk.img build/nvme.img build/sata.img build/libxudf.a
 
-libxudf: build/libxudf.a build/drvhost_c.elf build/virtio_rng_drv.elf build/virtio_drvhost.elf build/arm64/libxudf_arm64.a build/arm64/virtio_drvhost_arm64.elf
+libxudf: build/libxudf.a build/drvhost_c.elf build/virtio_rng_drv.elf build/virtio_drvhost.elf build/arm64/libxudf_arm64.a build/arm64/virtio_drvhost_arm64.elf $(if $(RISCV64_LIBXUDF_CC),build/riscv64/libxudf_riscv64.a)
 
 release: build/os_release.elf
 
@@ -280,6 +287,14 @@ build/arm64/virtio_drvhost_arm64.o: libxudf/examples/virtio_arm64_drvhost.c libx
 build/arm64/virtio_drvhost_arm64.elf: build/arm64/virtio_drvhost_arm64.o build/arm64/libxudf_arm64.a userprog/linker.ld
 	$(AARCH64_LD) -T userprog/linker.ld -z max-page-size=0x1000 -nostdlib build/arm64/virtio_drvhost_arm64.o build/arm64/libxudf_arm64.a -o $@
 
+build/riscv64/libxudf_riscv64.o: libxudf/src/xudf_riscv64.c libxudf/include/xudf.h
+	@mkdir -p build/riscv64
+	$(RISCV64_LIBXUDF_CC) $(LIBXUDF_RV64_CFLAGS) -c $< -o $@
+
+build/riscv64/libxudf_riscv64.a: build/riscv64/libxudf_riscv64.o
+	rm -f $@
+	$(RISCV64_LIBXUDF_AR) rcs $@ $^
+
 build/user_xucore_native.o: apps/native/main.xu apps/native/sys_x64.xu | build
 	$(XU) build --profile=freestanding --target=x64-none --chip=x86-64-generic --emit-obj apps/native/main.xu apps/native/sys_x64.xu -o build/user_xucore_native.o
 
@@ -296,6 +311,14 @@ build/xucore_native.xex: apps/native/main.xu apps/native/sys_x64.xu scripts/xuos
 	$(XU) build --target=xuos-x64 $(XEX_BUILD_FLAGS) apps/native/main.xu apps/native/sys_x64.xu -o build/xucore_native.xex
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 	$(PYTHON) scripts/xuos_sign.py gen-pkg-fixtures $@ bin/main-x64.xex $@.pkgfix
+
+build/xudrv_rng.xex: $(DRV_RNG_XU_SRCS) scripts/xuos_sign.py | build $(HOST_SIGNER_BIN)
+	$(XU) build --target=xuos-x64 $(XEX_BUILD_FLAGS) $(DRV_RNG_XU_SRCS) -o $@
+	$(PYTHON) scripts/xuos_sign.py sign-xex $@
+
+build/arm64/xudrv_rng.xex: $(DRV_RNG_XU_SRCS) scripts/xuos_sign.py | build/arm64 $(HOST_SIGNER_BIN)
+	$(XU) build --target=xuos-arm64 $(XEX_BUILD_FLAGS) $(DRV_RNG_XU_SRCS) -o $@
+	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
 build/xuos_hosted_app.xex: apps/hosted/main.xu scripts/xuos_sign.py | build $(HOST_SIGNER_BIN)
 	$(XU) build --target=xuos-x64 $(XEX_BUILD_FLAGS) apps/hosted/main.xu -o build/xuos_hosted_app.xex
@@ -419,7 +442,7 @@ build/os64_release.elf: build/boot.o build/kernel_xu_release.o arch/x86_64/linke
 build/os_release.elf: build/os64_release.elf
 	$(CROSS_OBJCOPY) --strip-unneeded -O elf32-i386 build/os64_release.elf build/os_release.elf
 
-build/disk.img: build/hello.elf build/fault.elf build/vfs_ipc.elf build/darwin_xnu.elf build/drvhost_c.elf build/virtio_rng_drv.elf build/virtio_drvhost.elf build/xucore_native.elf build/proccap.elf build/xucore_native.xex build/xuos_hosted_app.xex $(X64_HORIZON_DEPS) $(X64_FORGE_DEPS) $(X64_PROMPT_DEPS) $(X64_XU_DEPS) build/xuscope.xex build/xufolio.xex build/xuatelier.xex build/xuhallmark.xex build/xuinstaller.xex build/xudesktop.xex build/xudisplayd.xex build/xuherald.xex build/xulifecycled.xex build/xupowerd.xex build/xuportald.xex build/xuxunpd.xex build/xupkgd.xex build/xunetd.xex build/xuaudiod.xex build/xusecagentd.xex build/xukeychaind.xex build/xumobile.xex build/xuembedded.xex apps/native/manifest.xun apps/hosted/manifest.xun apps/scope/manifest.xun apps/folio/manifest.xun apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun build/linux_app build/macos_app build/windows_app.exe build/libxucocoa.elf build/libxuwin32.elf build/cocoa_demo_macos build/win32_gui_demo.exe $(X64_EXTRA_DESKTOP_DEPS) assets/font.ttf assets/mono.ttf assets/cjk.ttf assets/icons.ttf scripts/mkdisk.py | build
+build/disk.img: build/xudrv_rng.xex apps/drv_rng_xu/manifest.xun build/hello.elf build/fault.elf build/vfs_ipc.elf build/darwin_xnu.elf build/drvhost_c.elf build/virtio_rng_drv.elf build/virtio_drvhost.elf build/xucore_native.elf build/proccap.elf build/xucore_native.xex build/xuos_hosted_app.xex $(X64_HORIZON_DEPS) $(X64_FORGE_DEPS) $(X64_PROMPT_DEPS) $(X64_XU_DEPS) build/xuscope.xex build/xufolio.xex build/xuatelier.xex build/xuhallmark.xex build/xuinstaller.xex build/xudesktop.xex build/xudisplayd.xex build/xuherald.xex build/xulifecycled.xex build/xupowerd.xex build/xuportald.xex build/xuxunpd.xex build/xupkgd.xex build/xunetd.xex build/xuaudiod.xex build/xusecagentd.xex build/xukeychaind.xex build/xumobile.xex build/xuembedded.xex apps/native/manifest.xun apps/hosted/manifest.xun apps/scope/manifest.xun apps/folio/manifest.xun apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun build/linux_app build/macos_app build/windows_app.exe build/libxucocoa.elf build/libxuwin32.elf build/cocoa_demo_macos build/win32_gui_demo.exe $(X64_EXTRA_DESKTOP_DEPS) assets/font.ttf assets/mono.ttf assets/cjk.ttf assets/icons.ttf scripts/mkdisk.py | build
 	$(PYTHON) scripts/mkdisk.py build/disk.img \
 		/bin/hello.elf=build/hello.elf \
 		/bin/fault.elf=build/fault.elf \
@@ -427,6 +450,9 @@ build/disk.img: build/hello.elf build/fault.elf build/vfs_ipc.elf build/darwin_x
 		/bin/darwin_xnu.elf=build/darwin_xnu.elf \
 		/bin/drvhost_c.elf=build/drvhost_c.elf \
 		/bin/virtio_rng_drv.elf=build/virtio_rng_drv.elf \
+		/bin/xudrv_rng.xex=build/xudrv_rng.xex \
+		/apps/XuDrvRng.xapp/manifest.xun=apps/drv_rng_xu/manifest.xun \
+		/apps/XuDrvRng.xapp/bin/main-x64.xex=build/xudrv_rng.xex \
 		/bin/virtio_drvhost.elf=build/virtio_drvhost.elf \
 		/bin/xucore_native.elf=build/xucore_native.elf \
 		/bin/proccap.elf=build/proccap.elf \
@@ -497,6 +523,7 @@ build/sata.img: scripts/mkext2.py | build
 	$(PYTHON) scripts/mkext2.py build/sata.img
 
 check:
+	$(XU) check --target=xuos-x64 $(DRV_RNG_XU_SRCS)
 	$(PYTHON) scripts/check_layering.py
 	$(PYTHON) scripts/check_versions.py
 	$(PYTHON) scripts/audit_verify_literals.py --max-literal-hits 0
@@ -919,9 +946,9 @@ build/arm64/disk.img: $(ARM64_XEX_BINS) $(ARM64_GUEST_BINS) $(ARM64_XU_DEPS) bui
 build/arm64/gen_xex_arm64.xu: build/arm64/app_arm64.xex scripts/embed_xex32.py | build/arm64
 	$(PYTHON) scripts/embed_xex32.py build/arm64/app_arm64.xex $@ '$$arm64' --pkg '@xuos/arch/arm64/shell' --tag '$$!cfg(release)'
 
-ARM64_COMMON_SHARED_SRCS := $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
+ARM64_COMMON_SHARED_SRCS := $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_DRV_SHARED) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
 ARM64_RELEASE_DEPS := $(KERNEL_KCONFIG_SRCS) $(ARM64_COMMON_SHARED_SRCS) $(KERNEL_CORE_PKG_SRCS)
-ARM64_SHARED_DEPS := $(ARM64_RELEASE_DEPS) $(KERNEL_SHARED_DIAG_SRCS) $(SURFACE_PKG_SRCS)
+ARM64_SHARED_DEPS := $(ARM64_RELEASE_DEPS) $(DRIVER_SIM_PKG_SRCS) $(KERNEL_SHARED_DIAG_SRCS) $(SURFACE_PKG_SRCS)
 ARM64_SHARED_SRCS := arch/embedded/hal.xu arch/embedded/scheduler.xu arch/embedded/preempt_sched.xu
 ARM64_PKG_CORE_SRCS := arch/arm64/hal/uart_mmu.xu arch/arm64/hal/smmuv3.xu arch/arm64/hal/smp_arm64.xu arch/arm64/drivers/virtio_arm64.xu arch/arm64/drivers/pcie_blk_arm64.xu arch/arm64/drivers/xhci_arm64.xu arch/arm64/drivers/gop_console_arm64.xu arch/arm64/drivers/vmware_svga3_arm64.xu arch/arm64/drivers/pcie_net_arm64.xu arch/arm64/proc/proc_arm64.xu arch/arm64/proc/sched_arm64.xu arch/arm64/proc/drvhost_arm64.xu arch/arm64/proc/vfs_arm64.xu arch/arm64/proc/guest_arm64.xu arch/arm64/shell/shell_arm64.xu
 ARM64_PKG_MOBILE_CORE_SRCS := $(filter-out arch/arm64/proc/guest_arm64.xu,$(ARM64_PKG_CORE_SRCS)) arch/arm64/proc/guest_stub_arm64.xu
@@ -969,6 +996,7 @@ iso-arm64: build/arm64/BOOTAA64.EFI build/arm64/arm64.img build/arm64/arm64_rele
 	$(PYTHON) scripts/package_images.py --arch arm64-iso --version "v$$(python3 -c 'import re; print(re.search(r"^version:\s*!ver\s+(\S+)", open("xu.xun", encoding="utf-8").read(), re.M).group(1))')" --out-dir dist
 
 check-arm64: build/arm64/gen_xex_arm64.xu
+	$(XU) check --target=xuos-arm64 $(DRV_RNG_XU_SRCS)
 	$(XU) check --target=arm64-none $(ARM64_XU_SRCS)
 	$(XU) check --target=arm64-none --cfg=release $(ARM64_RELEASE_XU_SRCS)
 	$(XU) check --target=arm64-none --cfg=release --cfg=profile_mobile $(ARM64_RELEASE_XU_SRCS)
@@ -1029,9 +1057,9 @@ verify-arm64-mobile: arm64-mobile-release build/arm64/disk.img build/nvme.img bu
 	$(PYTHON) scripts/verify_arm64_mobile.py
 
 QEMU_RISCV64 ?= qemu-system-riscv64
-RISCV64_COMMON_SHARED_SRCS := $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
+RISCV64_COMMON_SHARED_SRCS := $(KERNEL_SHARED_HAL_SRCS) $(KERNEL_DRV_NET) $(KERNEL_DRV_SHARED) $(KERNEL_FS_SRCS) $(KERNEL_NET_SRCS) $(KERNEL_XUCORE_SRCS)
 RISCV64_RELEASE_DEPS := $(KERNEL_KCONFIG_SRCS) $(RISCV64_COMMON_SHARED_SRCS) $(KERNEL_CORE_PKG_SRCS)
-RISCV64_SHARED_DEPS := $(RISCV64_RELEASE_DEPS) $(KERNEL_SHARED_DIAG_SRCS) $(SURFACE_PKG_SRCS)
+RISCV64_SHARED_DEPS := $(RISCV64_RELEASE_DEPS) $(DRIVER_SIM_PKG_SRCS) $(KERNEL_SHARED_DIAG_SRCS) $(SURFACE_PKG_SRCS)
 RISCV64_PKG_CORE_SRCS := arch/riscv64/hal/uart_mmu.xu arch/riscv64/hal/smp_rv64.xu arch/riscv64/drivers/virtio_rv64.xu arch/riscv64/proc/proc_rv64.xu arch/riscv64/proc/drvhost_rv64.xu arch/riscv64/proc/sched_rv64.xu arch/riscv64/proc/guest_rv64.xu arch/riscv64/shell/shell_rv64.xu
 RISCV64_PKG_DIAG_SRCS := arch/riscv64/shell/diag_rv64.xu
 RISCV64_PKG_STUB_SRCS := arch/riscv64/shell/diag_stub_rv64.xu
@@ -1135,6 +1163,7 @@ build/riscv64/riscv64_release.elf: $(RISCV64_RELEASE_XU_SRCS) $(RISCV64_PKG_CORE
 	$(PYTHON) scripts/trim_elf_bss.py $@
 
 check-riscv64:
+	$(XU) check --target=riscv64-none $(DRV_RNG_XU_SRCS)
 	$(XU) check --target=riscv64-none $(RISCV64_XU_SRCS)
 	$(XU) check --target=riscv64-none --cfg=release $(RISCV64_RELEASE_XU_SRCS)
 	$(XU) check --target=riscv64-none apps/native/main.xu apps/native/sys_rv64.xu

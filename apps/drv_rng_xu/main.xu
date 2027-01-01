@@ -1,0 +1,576 @@
+@main
+
+// Pure-Xu Ring-3 / EL0 Capability-Isolated VirtIO-RNG Hardware Driver (`@xuos/xudf`).
+// Supports both VirtIO-PCI Modern 1.0 (x86_64/PCIe with MSI-X) and VirtIO-MMIO v2/v1
+// (ARM64/RISC-V 64), registering a live `UserClassProxy` (`DRV_PROXY_LIVE_FLAG`) so
+// standard kernel `ClassOps` (`global_class_rng_read`) routes seamlessly through
+// Ring-3/EL0 IPC (inline <= 96 B and zero-copy physical-alias VMO > 96 B).
+
+#core/mem
+#xuos/xudf
+
+const PCI_CAP_ID_VENDOR = u8(0x09)
+const PCI_CAP_ID_MSIX   = u8(0x11)
+
+const VIRTIO_CAP_COMMON = u8(1)
+const VIRTIO_CAP_NOTIFY = u8(2)
+
+const VIO_COMMON_DEV_FEAT_SEL = u32(0x00)
+const VIO_COMMON_DEV_FEAT     = u32(0x04)
+const VIO_COMMON_DRV_FEAT_SEL = u32(0x08)
+const VIO_COMMON_DRV_FEAT     = u32(0x0C)
+const VIO_COMMON_MSIX_VEC     = u32(0x10)
+const VIO_COMMON_STATUS       = u32(0x14)
+const VIO_COMMON_Q_SELECT     = u32(0x16)
+const VIO_COMMON_Q_SIZE       = u32(0x18)
+const VIO_COMMON_Q_MSIX       = u32(0x1A)
+const VIO_COMMON_Q_ENABLE     = u32(0x1C)
+const VIO_COMMON_Q_NOTIFY_OFF = u32(0x1E)
+const VIO_COMMON_Q_DESC_LO    = u32(0x20)
+const VIO_COMMON_Q_DESC_HI    = u32(0x24)
+const VIO_COMMON_Q_AVAIL_LO   = u32(0x28)
+const VIO_COMMON_Q_AVAIL_HI   = u32(0x2C)
+const VIO_COMMON_Q_USED_LO    = u32(0x30)
+const VIO_COMMON_Q_USED_HI    = u32(0x34)
+
+const VIO_MMIO_MAGIC         = u32(0x000)
+const VIO_MMIO_VERSION       = u32(0x004)
+const VIO_MMIO_DEV_FEAT      = u32(0x010)
+const VIO_MMIO_DEV_FEAT_SEL  = u32(0x014)
+const VIO_MMIO_DRV_FEAT      = u32(0x020)
+const VIO_MMIO_DRV_FEAT_SEL  = u32(0x024)
+const VIO_MMIO_GUEST_PG_SZ   = u32(0x028)
+const VIO_MMIO_QUEUE_SEL     = u32(0x030)
+const VIO_MMIO_QUEUE_NUM_MAX = u32(0x034)
+const VIO_MMIO_QUEUE_NUM     = u32(0x038)
+const VIO_MMIO_QUEUE_ALIGN   = u32(0x03C)
+const VIO_MMIO_QUEUE_PFN     = u32(0x040)
+const VIO_MMIO_QUEUE_READY   = u32(0x044)
+const VIO_MMIO_QUEUE_NOTIFY  = u32(0x050)
+const VIO_MMIO_INT_STATUS    = u32(0x060)
+const VIO_MMIO_INT_ACK       = u32(0x064)
+const VIO_MMIO_STATUS        = u32(0x070)
+const VIO_MMIO_Q_DESC_LO     = u32(0x080)
+const VIO_MMIO_Q_DESC_HI     = u32(0x084)
+const VIO_MMIO_Q_AVAIL_LO    = u32(0x090)
+const VIO_MMIO_Q_AVAIL_HI    = u32(0x094)
+const VIO_MMIO_Q_USED_LO     = u32(0x0A0)
+const VIO_MMIO_Q_USED_HI     = u32(0x0A4)
+
+const VIO_STATUS_ACK         = u8(1)
+const VIO_STATUS_DRIVER      = u8(2)
+const VIO_STATUS_DRIVER_OK   = u8(4)
+const VIO_STATUS_FEATURES_OK = u8(8)
+const VIRTQ_DESC_F_WRITE     = u16(2)
+
+const RNG_DMA_BYTES = u64(8192)
+const RNG_Q_MAX     = u16(8)
+
+const KEY_PROXY_CHAN = u64(0x101)
+const KEY_CTRL_CHAN  = u64(0x102)
+const KEY_HW_IRQ     = u64(0x103)
+
+const XUDRV_READY_MAGIC = u32(0x58555244) // "XURD"
+const XUDRV_READY_TAG   = u32(0x58555254) // "XURT"
+const XUDRV_CTRL_TAG    = u32(0x58554354) // "XUCT"
+const XUDRV_CTRL_CRASH  = u32(0xDEAD)
+const XUDRV_CTRL_STOP   = u32(0x5354)
+
+@repr("C")
+struct XuDrvReadyMsg {
+    magic u32
+    proxy_idx i32
+    host_id u16
+    dev_id u16
+    irq_vec u16
+    q_size u16
+}
+
+struct VirtioRngHw {
+    is_pci bool
+    mmio_va u64
+    mmio_len u64
+    common_va u64
+    doorbell_va u64
+    dma_va u64
+    dma_iova u64
+    q_size u16
+    avail_idx u16
+    last_used u16
+    irq_vec u16
+}
+
+fn init_pci_rng(drv_h int, info &xudf.DrvHostInfo, hw $&VirtioRngHw) bool {
+    $pci_sts := u16(0)
+    $cap_off := u8(0)
+    if xudf.drv_pci_cfg_r16(drv_h, info.pci_bdf, u16(0x06), $&pci_sts) != xudf.ERR_OK ||
+       (pci_sts & u16(0x0010)) == u16(0) ||
+       xudf.drv_pci_cfg_r8(drv_h, info.pci_bdf, u16(0x34), $&cap_off) != xudf.ERR_OK {
+        << false
+    }
+    cap_off = cap_off & u8(0xFC)
+    $common_pa := u64(0)
+    $notify_pa := u64(0)
+    $notify_mult := u32(0)
+    $steps := 0
+    while cap_off >= u8(0x40) && steps < 48 {
+        $d0 := u32(0)
+        if xudf.drv_pci_cfg_r32(drv_h, info.pci_bdf, u16(cap_off), $&d0) != xudf.ERR_OK {
+            <-
+        }
+        cap_id := u8(d0 & u32(0xFF))
+        next_off := u8((d0 >> u32(8)) & u32(0xFC))
+        if cap_id == PCI_CAP_ID_VENDOR {
+            cfg_type := u8((d0 >> u32(24)) & u32(0xFF))
+            $d1 := u32(0)
+            $bar_off := u32(0)
+            if xudf.drv_pci_cfg_r32(drv_h, info.pci_bdf, u16(cap_off) + u16(4), $&d1) == xudf.ERR_OK &&
+               xudf.drv_pci_cfg_r32(drv_h, info.pci_bdf, u16(cap_off) + u16(8), $&bar_off) == xudf.ERR_OK {
+                bar_idx := u8(d1 & u32(0xFF))
+                bar_pa := xudf.drv_pci_read_mmio_bar_pa(drv_h, info.pci_bdf, bar_idx)
+                if bar_pa != u64(0) {
+                    pa := bar_pa + u64(bar_off)
+                    if cfg_type == VIRTIO_CAP_COMMON && common_pa == u64(0) {
+                        common_pa = pa
+                    } else if cfg_type == VIRTIO_CAP_NOTIFY && notify_pa == u64(0) {
+                        notify_pa = pa
+                        _ := xudf.drv_pci_cfg_r32(drv_h, info.pci_bdf, u16(cap_off) + u16(16), $&notify_mult)
+                    }
+                }
+            }
+        }
+        if next_off == cap_off {
+            <-
+        }
+        cap_off = next_off
+        steps += 1
+    }
+    mmio_end := info.mmio_base + info.mmio_size
+    if common_pa < info.mmio_base || common_pa + u64(64) > mmio_end ||
+       notify_pa < info.mmio_base || notify_pa + u64(4) > mmio_end || notify_mult == u32(0) {
+        << false
+    }
+    mmio_va := xudf.drv_map_mmio(drv_h, info.mmio_base, info.mmio_size, u32(0))
+    if mmio_va == u64(0) {
+        << false
+    }
+    $cmd_reg := u32(0)
+    if xudf.drv_pci_cfg_r32(drv_h, info.pci_bdf, u16(0x04), $&cmd_reg) != xudf.ERR_OK ||
+       xudf.drv_pci_cfg_w32(drv_h, info.pci_bdf, u16(0x04), (cmd_reg & u32(0xFFFF)) | u32(0x0006)) != xudf.ERR_OK {
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    $dma_iova := u64(0)
+    dma_va := xudf.drv_alloc_dma_ex(drv_h, RNG_DMA_BYTES, xudf.DMA_RW | xudf.DMA_BUS_DIRECT, $&dma_iova)
+    if dma_va == u64(0) || dma_iova == u64(0) {
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    common_va := mmio_va + (common_pa - info.mmio_base)
+    notify_base_va := mmio_va + (notify_pa - info.mmio_base)
+
+    xudf.mmio_w8(common_va, VIO_COMMON_STATUS, u8(0))
+    xudf.fence_mb()
+    for _ in 0:100000 {
+        if xudf.mmio_r8(common_va, VIO_COMMON_STATUS) == u8(0) {
+            <-
+        }
+    }
+    xudf.mmio_w8(common_va, VIO_COMMON_STATUS, VIO_STATUS_ACK)
+    xudf.mmio_w8(common_va, VIO_COMMON_STATUS, VIO_STATUS_ACK | VIO_STATUS_DRIVER)
+    xudf.mmio_w32(common_va, VIO_COMMON_DEV_FEAT_SEL, u32(0))
+    _ := xudf.mmio_r32(common_va, VIO_COMMON_DEV_FEAT)
+    xudf.mmio_w32(common_va, VIO_COMMON_DRV_FEAT_SEL, u32(0))
+    xudf.mmio_w32(common_va, VIO_COMMON_DRV_FEAT, u32(0))
+    xudf.mmio_w32(common_va, VIO_COMMON_DEV_FEAT_SEL, u32(1))
+    feat_hi := xudf.mmio_r32(common_va, VIO_COMMON_DEV_FEAT)
+    if (feat_hi & u32(1)) == u32(0) {
+        _ := xudf.drv_free_dma(drv_h, dma_va, RNG_DMA_BYTES)
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    xudf.mmio_w32(common_va, VIO_COMMON_DRV_FEAT_SEL, u32(1))
+    xudf.mmio_w32(common_va, VIO_COMMON_DRV_FEAT, u32(1))
+    st_fok := VIO_STATUS_ACK | VIO_STATUS_DRIVER | VIO_STATUS_FEATURES_OK
+    xudf.mmio_w8(common_va, VIO_COMMON_STATUS, st_fok)
+    if (xudf.mmio_r8(common_va, VIO_COMMON_STATUS) & VIO_STATUS_FEATURES_OK) == u8(0) {
+        _ := xudf.drv_free_dma(drv_h, dma_va, RNG_DMA_BYTES)
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    xudf.mmio_w16(common_va, VIO_COMMON_MSIX_VEC, u16(0xFFFF))
+    xudf.mmio_w16(common_va, VIO_COMMON_Q_SELECT, u16(0))
+    qmax := xudf.mmio_r16(common_va, VIO_COMMON_Q_SIZE)
+    $q_sz := qmax
+    if q_sz > RNG_Q_MAX {
+        q_sz = RNG_Q_MAX
+    }
+    if q_sz == u16(0) {
+        _ := xudf.drv_free_dma(drv_h, dma_va, RNG_DMA_BYTES)
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    xudf.mmio_w16(common_va, VIO_COMMON_Q_SIZE, q_sz)
+    if info.irq_vec != u16(0) {
+        xudf.mmio_w16(common_va, VIO_COMMON_Q_MSIX, u16(0))
+        xudf.fence_mb()
+    }
+    desc_bus := dma_iova
+    avail_bus := dma_iova + u64(512)
+    used_bus := dma_iova + u64(1024)
+    xudf.mmio_w32(common_va, VIO_COMMON_Q_DESC_LO, u32(desc_bus & u64(0xFFFFFFFF)))
+    xudf.mmio_w32(common_va, VIO_COMMON_Q_DESC_HI, u32(desc_bus >> u64(32)))
+    xudf.mmio_w32(common_va, VIO_COMMON_Q_AVAIL_LO, u32(avail_bus & u64(0xFFFFFFFF)))
+    xudf.mmio_w32(common_va, VIO_COMMON_Q_AVAIL_HI, u32(avail_bus >> u64(32)))
+    xudf.mmio_w32(common_va, VIO_COMMON_Q_USED_LO, u32(used_bus & u64(0xFFFFFFFF)))
+    xudf.mmio_w32(common_va, VIO_COMMON_Q_USED_HI, u32(used_bus >> u64(32)))
+    q_noff := xudf.mmio_r16(common_va, VIO_COMMON_Q_NOTIFY_OFF)
+    xudf.mmio_w16(common_va, VIO_COMMON_Q_ENABLE, u16(1))
+    xudf.mmio_w8(common_va, VIO_COMMON_STATUS, st_fok | VIO_STATUS_DRIVER_OK)
+    xudf.fence_mb()
+
+    hw.is_pci = true
+    hw.mmio_va = mmio_va
+    hw.mmio_len = info.mmio_size
+    hw.common_va = common_va
+    hw.doorbell_va = notify_base_va + u64(q_noff) * u64(notify_mult)
+    hw.dma_va = dma_va
+    hw.dma_iova = dma_iova
+    hw.q_size = q_sz
+    hw.avail_idx = u16(0)
+    hw.last_used = u16(0)
+    hw.irq_vec = info.irq_vec
+    << true
+}
+
+fn init_mmio_rng(drv_h int, info &xudf.DrvHostInfo, hw $&VirtioRngHw) bool {
+    if info.mmio_base == u64(0) || info.mmio_size < u64(0x200) {
+        << false
+    }
+    mmio_va := xudf.drv_map_mmio(drv_h, info.mmio_base, info.mmio_size, u32(0))
+    if mmio_va == u64(0) {
+        << false
+    }
+    if xudf.mmio_r32(mmio_va, VIO_MMIO_MAGIC) != u32(0x74726976) {
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    ver := xudf.mmio_r32(mmio_va, VIO_MMIO_VERSION)
+    if ver != u32(1) && ver != u32(2) {
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    $dma_iova := u64(0)
+    dma_va := xudf.drv_alloc_dma_ex(drv_h, u64(12288), xudf.DMA_RW | xudf.DMA_BUS_DIRECT, $&dma_iova)
+    if dma_va == u64(0) || dma_iova == u64(0) {
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    xudf.mmio_w32(mmio_va, VIO_MMIO_STATUS, u32(0))
+    xudf.fence_mb()
+    xudf.mmio_w32(mmio_va, VIO_MMIO_STATUS, u32(VIO_STATUS_ACK | VIO_STATUS_DRIVER))
+    if ver == u32(1) {
+        xudf.mmio_w32(mmio_va, VIO_MMIO_GUEST_PG_SZ, u32(4096))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_DRV_FEAT, u32(0))
+    } else {
+        xudf.mmio_w32(mmio_va, VIO_MMIO_DEV_FEAT_SEL, u32(1))
+        _ := xudf.mmio_r32(mmio_va, VIO_MMIO_DEV_FEAT)
+        xudf.mmio_w32(mmio_va, VIO_MMIO_DRV_FEAT_SEL, u32(1))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_DRV_FEAT, u32(1))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_DRV_FEAT_SEL, u32(0))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_DRV_FEAT, u32(0))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_STATUS, u32(VIO_STATUS_ACK | VIO_STATUS_DRIVER | VIO_STATUS_FEATURES_OK))
+    }
+    xudf.mmio_w32(mmio_va, VIO_MMIO_QUEUE_SEL, u32(0))
+    qmax := xudf.mmio_r32(mmio_va, VIO_MMIO_QUEUE_NUM_MAX)
+    if qmax == u32(0) {
+        _ := xudf.drv_free_dma(drv_h, dma_va, u64(12288))
+        _ := xudf.drv_unmap_mmio(drv_h, mmio_va, info.mmio_size)
+        << false
+    }
+    $q_sz := u16(qmax)
+    if q_sz > RNG_Q_MAX { q_sz = RNG_Q_MAX }
+    xudf.mmio_w32(mmio_va, VIO_MMIO_QUEUE_NUM, u32(q_sz))
+    if ver == u32(1) {
+        xudf.mmio_w32(mmio_va, VIO_MMIO_QUEUE_ALIGN, u32(4096))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_QUEUE_PFN, u32(dma_iova >> u64(12)))
+    } else {
+        desc_b := dma_iova
+        avail_b := dma_iova + u64(512)
+        used_b := dma_iova + u64(4096)
+        xudf.mmio_w32(mmio_va, VIO_MMIO_Q_DESC_LO, u32(desc_b & u64(0xFFFFFFFF)))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_Q_DESC_HI, u32(desc_b >> u64(32)))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_Q_AVAIL_LO, u32(avail_b & u64(0xFFFFFFFF)))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_Q_AVAIL_HI, u32(avail_b >> u64(32)))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_Q_USED_LO, u32(used_b & u64(0xFFFFFFFF)))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_Q_USED_HI, u32(used_b >> u64(32)))
+        xudf.mmio_w32(mmio_va, VIO_MMIO_QUEUE_READY, u32(1))
+    }
+    xudf.mmio_w32(mmio_va, VIO_MMIO_STATUS, u32(VIO_STATUS_ACK | VIO_STATUS_DRIVER | VIO_STATUS_FEATURES_OK | VIO_STATUS_DRIVER_OK))
+    xudf.fence_mb()
+
+    hw.is_pci = false
+    hw.mmio_va = mmio_va
+    hw.mmio_len = info.mmio_size
+    hw.common_va = u64(0)
+    hw.doorbell_va = mmio_va + u64(VIO_MMIO_QUEUE_NOTIFY)
+    hw.dma_va = dma_va
+    hw.dma_iova = dma_iova
+    hw.q_size = q_sz
+    hw.avail_idx = u16(0)
+    hw.last_used = u16(0)
+    hw.irq_vec = info.irq_vec
+    << true
+}
+
+fn rng_hw_read(drv_h int, ws_h int, hw $&VirtioRngHw, dst *raw u8, want_len int) int {
+    if want_len <= 0 || (dst as usize) == usize(0) {
+        << 0
+    }
+    $used_off := u64(1024)
+    $buf_off := u64(4096)
+    if !hw.is_pci {
+        used_off = u64(4096)
+        buf_off = u64(8192)
+    }
+    qmod := hw.q_size
+    if qmod == u16(0) {
+        << xudf.ERR_INVALID_ARG
+    }
+    $done := 0
+    while done < want_len {
+        $chunk := want_len - done
+        if chunk > 4096 {
+            chunk = 4096
+        }
+        unsafe {
+            mem.memset(usize(hw.dma_va + buf_off) as *raw u8, u8(0), chunk)
+            // Descriptor 0 -> entropy DMA page
+            *(usize(hw.dma_va + u64(0)) as *raw u64) = hw.dma_iova + buf_off
+            *(usize(hw.dma_va + u64(8)) as *raw u32) = u32(chunk)
+            *(usize(hw.dma_va + u64(12)) as *raw u16) = VIRTQ_DESC_F_WRITE
+            *(usize(hw.dma_va + u64(14)) as *raw u16) = u16(0)
+
+            slot := hw.avail_idx % qmod
+            *(usize(hw.dma_va + u64(512) + u64(4) + u64(slot) * u64(2)) as *raw u16) = u16(0)
+            xudf.fence_wmb()
+            hw.avail_idx = hw.avail_idx + u16(1)
+            volatile_write(usize(hw.dma_va + u64(512) + u64(2)) as *raw u16, hw.avail_idx)
+            xudf.fence_mb()
+        }
+        if hw.is_pci {
+            xudf.mmio_w16(hw.doorbell_va, u32(0), u16(0))
+        } else {
+            xudf.mmio_w32(hw.doorbell_va, u32(0), u32(0))
+        }
+
+        $completed := false
+        for spin in 0:2000 {
+            xudf.fence_rmb()
+            $uidx := u16(0)
+            unsafe {
+                uidx = volatile_read(usize(hw.dma_va + used_off + u64(2)) as *raw u16)
+            }
+            if uidx != hw.last_used {
+                completed = true
+                <-
+            }
+            if spin >= 64 && ws_h > 0 && hw.irq_vec != u16(0) {
+                $iev := [2]xudf.WaitEvent{}
+                unsafe {
+                    _ := xudf.waitset_poll(ws_h, ($&iev[0]) as *raw xudf.WaitEvent, 2, u64(5000000))
+                }
+                $iseq := u64(0)
+                _ := xudf.drv_irq_ack(drv_h, hw.irq_vec, $&iseq)
+            } else {
+                xudf.cpu_pause()
+            }
+        }
+        if !completed {
+            << xudf.ERR_NOT_FOUND
+        }
+        if !hw.is_pci {
+            ist := xudf.mmio_r32(hw.mmio_va, VIO_MMIO_INT_STATUS)
+            if ist != u32(0) {
+                xudf.mmio_w32(hw.mmio_va, VIO_MMIO_INT_ACK, ist)
+            }
+        } else if hw.irq_vec != u16(0) {
+            $iseq2 := u64(0)
+            _ := xudf.drv_irq_ack(drv_h, hw.irq_vec, $&iseq2)
+        }
+        $got_b := 0
+        unsafe {
+            uslot := hw.last_used % qmod
+            uelem_len := volatile_read(usize(hw.dma_va + used_off + u64(4) + u64(uslot) * u64(8) + u64(4)) as *raw u32)
+            hw.last_used = hw.last_used + u16(1)
+            got_b = int(uelem_len)
+            if got_b <= 0 || got_b > chunk {
+                got_b = chunk
+            }
+            mem.memcpy(((dst as usize) + usize(done)) as *raw u8, usize(hw.dma_va + buf_off) as *raw u8, got_b)
+        }
+        done += got_b
+    }
+    _ := xudf.drv_heartbeat(drv_h)
+    << done
+}
+
+fn main() {
+    drv_h := xudf.start_cap_handle(0)
+    $ctrl_h := xudf.start_cap_handle(1)
+    if ctrl_h <= 0 {
+        ctrl_h = xudf.start_bootstrap_chan_handle()
+    }
+
+    $info := xudf.empty_drv_host_info()
+    if xudf.drv_get_info(drv_h, $&info) != xudf.ERR_OK {
+        xudf.exit_driver(u64(11))
+        <<
+    }
+
+    $pair := [2]i32{i32(0), i32(0)}
+    if xudf.chan_create($&pair) != xudf.ERR_OK || pair[0] <= i32(0) || pair[1] <= i32(0) {
+        xudf.exit_driver(u64(12))
+        <<
+    }
+    ep_kern := int(pair[0])
+    ep_drv := int(pair[1])
+
+    // Register live ClassOps -> UserClassProxy endpoint first so kernel driver quiesces cleanly
+    pname := "hwrng0-xudf"
+    proxy_idx := xudf.drv_proxy_register_live(drv_h, xudf.CLASS_CRYPTO_RNG, ep_kern, &pname)
+    _ := xudf.handle_close(ep_kern)
+    if proxy_idx < 0 {
+        _ := xudf.handle_close(ep_drv)
+        xudf.exit_driver(u64(13))
+        <<
+    }
+
+    $hw := VirtioRngHw{
+        is_pci: false, mmio_va: u64(0), mmio_len: u64(0),
+        common_va: u64(0), doorbell_va: u64(0), dma_va: u64(0), dma_iova: u64(0),
+        q_size: u16(0), avail_idx: u16(0), last_used: u16(0), irq_vec: u16(0)
+    }
+    $hw_ok := false
+    if info.pci_bdf != u32(0) {
+        hw_ok = init_pci_rng(drv_h, &info, $&hw)
+    } else {
+        hw_ok = init_mmio_rng(drv_h, &info, $&hw)
+    }
+    if !hw_ok {
+        _ := xudf.handle_close(ep_drv)
+        xudf.exit_driver(u64(14))
+        <<
+    }
+
+    ws_h := xudf.waitset_create()
+    if ws_h <= 0 {
+        _ := xudf.handle_close(ep_drv)
+        xudf.exit_driver(u64(15))
+        <<
+    }
+    _ := xudf.waitset_bind(ws_h, ep_drv, xudf.SIG_READABLE | xudf.SIG_PEER_CLOSED, KEY_PROXY_CHAN)
+    _ := xudf.waitset_bind(ws_h, ctrl_h, xudf.SIG_READABLE | xudf.SIG_PEER_CLOSED, KEY_CTRL_CHAN)
+    if info.irq_vec != u16(0) {
+        _ := xudf.drv_irq_bind(drv_h, ws_h, info.irq_vec, KEY_HW_IRQ)
+    }
+    _ := xudf.drv_heartbeat(drv_h)
+
+    $rdy := XuDrvReadyMsg{
+        magic: XUDRV_READY_MAGIC,
+        proxy_idx: i32(proxy_idx),
+        host_id: info.host_id,
+        dev_id: info.dev_id,
+        irq_vec: info.irq_vec,
+        q_size: hw.q_size
+    }
+    unsafe {
+        if xudf.chan_send_cap(ctrl_h, XUDRV_READY_TAG, ($&rdy) as *raw u8, 16, 0) != xudf.ERR_OK {
+            xudf.exit_driver(u64(16))
+            <<
+        }
+    }
+
+    $req_buf := xudf.empty_proxy_req()
+    $ctx := xudf.ProxyDispatchCtx{
+        op: u32(0), flags: u32(0), seq: u64(0), arg0: u64(0),
+        byte_len: 0, data_ptr: 0 as *raw u8,
+        vmo_h: 0, vmo_va: u64(0), vmo_map_bytes: u64(0), is_write: false
+    }
+    $running := true
+    while running {
+        $evs := [4]xudf.WaitEvent{}
+        $nev := 0
+        unsafe {
+            nev = xudf.waitset_poll(ws_h, ($&evs[0]) as *raw xudf.WaitEvent, 4, u64(1000000000))
+        }
+        if nev < 0 {
+            <-
+        }
+        // Drain control channel
+        while running {
+            $ctrl_cmd := u32(0)
+            $ctag := u32(0)
+            $clen := 0
+            $ccap := 0
+            crc := xudf.chan_recv_cap(ctrl_h, ($&ctrl_cmd) as *raw u8, 4, $&ctag, $&clen, $&ccap)
+            if ccap > 0 { _ := xudf.handle_close(ccap) }
+            if crc != xudf.ERR_OK {
+                if crc == xudf.ERR_PEER_CLOSED {
+                    running = false
+                }
+                <-
+            }
+            if ctag == XUDRV_CTRL_TAG && clen >= 4 {
+                if ctrl_cmd == XUDRV_CTRL_CRASH {
+                    // Simulate abrupt driver process death (drops ep_drv -> kernel ClassOps auto-rebinds!)
+                    xudf.exit_driver(u64(99))
+                    <<
+                }
+                if ctrl_cmd == XUDRV_CTRL_STOP {
+                    running = false
+                    <-
+                }
+            }
+        }
+        // Drain live ClassOps proxy channel
+        while running {
+            brc := xudf.proxy_try_begin(ep_drv, $&req_buf, $&ctx)
+            if brc == xudf.ERR_WOULD_BLOCK {
+                <-
+            }
+            if brc == xudf.ERR_PEER_CLOSED {
+                running = false
+                <-
+            }
+            if brc != xudf.ERR_OK {
+                <-
+            }
+            if ctx.op == xudf.PROXY_OP_RNG_READ {
+                got := rng_hw_read(drv_h, ws_h, $&hw, ctx.data_ptr, ctx.byte_len)
+                if got < 0 {
+                    _ := xudf.proxy_finish(ep_drv, $&ctx, got, 0)
+                } else {
+                    _ := xudf.proxy_finish(ep_drv, $&ctx, 0, got)
+                }
+            } else if ctx.op == xudf.PROXY_OP_PING {
+                _ := xudf.proxy_finish(ep_drv, $&ctx, 0, 0)
+            } else if ctx.op == xudf.PROXY_OP_SHUTDOWN {
+                _ := xudf.proxy_finish(ep_drv, $&ctx, 0, 0)
+                running = false
+            } else {
+                _ := xudf.proxy_finish(ep_drv, $&ctx, xudf.ERR_NOT_SUPPORTED, 0)
+            }
+        }
+    }
+
+    $dma_sz := u64(12288)
+    if hw.is_pci {
+        dma_sz = RNG_DMA_BYTES
+    }
+    _ := xudf.drv_free_dma(drv_h, hw.dma_va, dma_sz)
+    _ := xudf.drv_unmap_mmio(drv_h, hw.mmio_va, hw.mmio_len)
+    _ := xudf.handle_close(ws_h)
+    _ := xudf.handle_close(ep_drv)
+    xudf.exit_driver(u64(0))
+}

@@ -1,0 +1,921 @@
+@xuos/hal
+$freestanding
+
+// Cross-Architecture PCI/PCIe Host Bridge (`HalPciHostConfig`) and DMA Coherency /
+// Physical-Virtual Translation Contract (`HalDmaOps`).
+// Unifies x86_64 (`0xCF8` + ACPI `MCFG` ECAM + dynamic LAPIC MSI-X), ARM64 (ACPI/UEFI/FDT
+// ECAM + `CTR_EL0` cache-line maintenance + firmwareless BAR32 allocator), and RISC-V 64
+// (FDT `pci-host-ecam-generic` `0x3000_0000` + `0x4000_0000` Sv39 MMIO32 BAR allocator).
+
+#core/arch
+#core/mem
+#core/pci
+#core/sync
+
+pub const HAL_DMA_TO_DEVICE   = 0
+pub const HAL_DMA_FROM_DEVICE = 1
+pub const HAL_DMA_BIDIR       = 2
+
+pub struct HalDmaOps {
+    pub coherent bool
+    pub cache_line_bytes u32
+    pub op_clean_range fn(u64, usize)
+    pub op_inval_range fn(u64, usize)
+    pub op_clean_inval_range fn(u64, usize)
+}
+
+pub struct HalPciHostConfig {
+    pub ecam_pa u64
+    pub ecam_va u64
+    pub bus_start u8
+    pub bus_end u8
+    pub has_legacy_io bool
+    pub pad0 u8
+    pub mmio32_alloc_base u64
+    pub mmio32_alloc_limit u64
+    pub msix_vec_base u16
+    pub msix_vec_limit u16
+    pub msix_doorbell_pa u64
+    pub op_map_mmio fn(u64, u64, bool) u64
+    pub op_program_msix_msg fn(u16, *raw u64, *raw u32) bool
+}
+
+static $g_hal_dma_ops HalDmaOps
+static $g_hal_dma_ready u8 = u8(0)
+static $g_hal_dma_alloc_fn fn(int) u64
+static $g_hal_dma_free_fn fn(u64, int)
+static $g_hal_dma_alloc_set u8 = u8(0)
+static $g_hal_dma_sync_cnt u64 = u64(0)
+
+static $g_hal_pci_cfg HalPciHostConfig
+static $g_hal_pci_ready u8 = u8(0)
+static $g_hal_pci_lock sync.IrqSpinlock
+static $g_hal_pci_lock_inited u8 = u8(0)
+static $g_hal_pci_mmio32_cursor u64 = u64(0)
+static $g_hal_pci_msix_bmap [4]u64
+
+fn hal_pci_ensure_lock() {
+    unsafe {
+        if g_hal_pci_lock_inited == u8(0) {
+            g_hal_pci_lock = sync.irq_spinlock_new()
+            g_hal_pci_lock_inited = u8(1)
+        }
+    }
+}
+
+// ===== Cross-Arch DMA Coherency & Contiguous Page Allocator =====
+
+pub fn hal_register_dma_allocator(alloc_fn fn(int) u64, free_fn fn(u64, int)) {
+    unsafe {
+        g_hal_dma_alloc_fn = alloc_fn
+        g_hal_dma_free_fn = free_fn
+        g_hal_dma_alloc_set = u8(1)
+    }
+}
+
+pub fn hal_register_dma_ops(ops HalDmaOps) {
+    unsafe {
+        g_hal_dma_ops = ops
+        if g_hal_dma_ops.cache_line_bytes == u32(0) {
+            g_hal_dma_ops.cache_line_bytes = u32(64)
+        }
+        g_hal_dma_ready = u8(1)
+    }
+}
+
+pub fn hal_dma_set_coherent(coherent bool) {
+    unsafe {
+        if g_hal_dma_ready == u8(0) {
+            g_hal_dma_ops.cache_line_bytes = u32(64)
+            g_hal_dma_ready = u8(1)
+        }
+        g_hal_dma_ops.coherent = coherent
+    }
+}
+
+pub fn hal_dma_is_coherent() bool {
+    unsafe {
+        if g_hal_dma_ready == u8(0) {
+            << true
+        }
+        << g_hal_dma_ops.coherent
+    }
+}
+
+pub fn hal_dma_cache_line_bytes() u32 {
+    unsafe {
+        if g_hal_dma_ready == u8(0) || g_hal_dma_ops.cache_line_bytes == u32(0) {
+            << u32(64)
+        }
+        << g_hal_dma_ops.cache_line_bytes
+    }
+}
+
+pub fn hal_dma_cache_sync_count() u64 {
+    unsafe {
+        << arch.atomic_load_u64(($&g_hal_dma_sync_cnt) as *raw u64)
+    }
+}
+
+pub fn hal_dma_kva_to_pa(kva u64) u64 {
+    << arch_kva_to_pa(kva)
+}
+
+pub fn hal_dma_pa_to_kva(pa u64) u64 {
+    << arch_pa_to_kva(pa)
+}
+
+pub fn hal_dma_sync_for_device(kva u64, len usize, dir int) {
+    if kva == u64(0) || len == usize(0) {
+        <<
+    }
+    if hal_dma_is_coherent() {
+        if dir == HAL_DMA_TO_DEVICE {
+            arch.wmb()
+        } else if dir == HAL_DMA_FROM_DEVICE {
+            arch.rmb()
+        } else {
+            arch.mb()
+        }
+        <<
+    }
+    unsafe {
+        _ := arch.atomic_fetch_add_u64(($&g_hal_dma_sync_cnt) as *raw u64, u64(1))
+        if dir == HAL_DMA_TO_DEVICE {
+            if (g_hal_dma_ops.op_clean_range as *raw u8) != 0 as *raw u8 {
+                f := g_hal_dma_ops.op_clean_range
+                f(kva, len)
+            } else {
+                arch.dcache_clean_range(kva, len)
+            }
+        } else {
+            if (g_hal_dma_ops.op_clean_inval_range as *raw u8) != 0 as *raw u8 {
+                f := g_hal_dma_ops.op_clean_inval_range
+                f(kva, len)
+            } else {
+                arch.dcache_clean_invalidate_range(kva, len)
+            }
+        }
+    }
+}
+
+pub fn hal_dma_sync_for_cpu(kva u64, len usize, dir int) {
+    if kva == u64(0) || len == usize(0) {
+        <<
+    }
+    if hal_dma_is_coherent() {
+        if dir == HAL_DMA_TO_DEVICE {
+            arch.wmb()
+        } else {
+            arch.rmb()
+        }
+        <<
+    }
+    unsafe {
+        _ := arch.atomic_fetch_add_u64(($&g_hal_dma_sync_cnt) as *raw u64, u64(1))
+        if dir == HAL_DMA_TO_DEVICE {
+            arch.rmb()
+        } else if dir == HAL_DMA_FROM_DEVICE {
+            if (g_hal_dma_ops.op_inval_range as *raw u8) != 0 as *raw u8 {
+                f := g_hal_dma_ops.op_inval_range
+                f(kva, len)
+            } else {
+                arch.dcache_clean_invalidate_range(kva, len)
+            }
+        } else {
+            if (g_hal_dma_ops.op_clean_inval_range as *raw u8) != 0 as *raw u8 {
+                f := g_hal_dma_ops.op_clean_inval_range
+                f(kva, len)
+            } else {
+                arch.dcache_clean_invalidate_range(kva, len)
+            }
+        }
+    }
+}
+
+pub fn hal_dma_alloc_pages(pages int, out_pa *raw u64) u64 {
+    if pages <= 0 {
+        if (out_pa as usize) != usize(0) {
+            unsafe { *out_pa = u64(0) }
+        }
+        << u64(0)
+    }
+    $raw := u64(0)
+    unsafe {
+        if g_hal_dma_alloc_set == u8(0) {
+            if (out_pa as usize) != usize(0) { *out_pa = u64(0) }
+            << u64(0)
+        }
+        afn := g_hal_dma_alloc_fn
+        raw = afn(pages)
+    }
+    if raw == u64(0) {
+        if (out_pa as usize) != usize(0) {
+            unsafe { *out_pa = u64(0) }
+        }
+        << u64(0)
+    }
+    pa := arch_kva_to_pa(raw)
+    kva := arch_pa_to_kva(pa)
+    nbytes := usize(pages * 4096)
+    unsafe {
+        mem.memset(usize(kva) as *raw u8, u8(0), pages * 4096)
+        if (out_pa as usize) != usize(0) {
+            *out_pa = pa
+        }
+    }
+    hal_dma_sync_for_device(kva, nbytes, HAL_DMA_BIDIR)
+    << kva
+}
+
+pub fn hal_dma_free_pages(kva u64, pages int) {
+    if kva == u64(0) || pages <= 0 {
+        <<
+    }
+    unsafe {
+        if g_hal_dma_alloc_set == u8(0) {
+            <<
+        }
+        ffn := g_hal_dma_free_fn
+        ffn(kva, pages)
+    }
+}
+
+// ===== Cross-Arch PCI / PCIe Host Bridge & Dynamic MSI-X =====
+
+pub fn hal_register_pci_host(cfg HalPciHostConfig) {
+    hal_pci_ensure_lock()
+    unsafe {
+        _g := g_hal_pci_lock.acquire()
+        g_hal_pci_cfg = cfg
+        g_hal_pci_mmio32_cursor = cfg.mmio32_alloc_base
+        g_hal_pci_msix_bmap[0] = u64(0)
+        g_hal_pci_msix_bmap[1] = u64(0)
+        g_hal_pci_msix_bmap[2] = u64(0)
+        g_hal_pci_msix_bmap[3] = u64(0)
+        if cfg.ecam_va != u64(0) || cfg.has_legacy_io {
+            g_hal_pci_ready = u8(1)
+        } else {
+            g_hal_pci_ready = u8(0)
+        }
+    }
+}
+
+pub fn hal_pci_is_available() bool {
+    unsafe { << g_hal_pci_ready != u8(0) }
+}
+
+pub fn hal_pci_has_ecam() bool {
+    unsafe { << g_hal_pci_ready != u8(0) && g_hal_pci_cfg.ecam_va != u64(0) }
+}
+
+pub fn hal_pci_ecam_pa() u64 {
+    unsafe { << g_hal_pci_cfg.ecam_pa }
+}
+
+pub fn hal_pci_ecam_va() u64 {
+    unsafe { << g_hal_pci_cfg.ecam_va }
+}
+
+fn hal_pci_bus_uses_ecam(bus u8) bool {
+    unsafe {
+        if g_hal_pci_ready == u8(0) || g_hal_pci_cfg.ecam_va == u64(0) {
+            << false
+        }
+        << bus >= g_hal_pci_cfg.bus_start && bus <= g_hal_pci_cfg.bus_end
+    }
+}
+
+fn hal_pci_ecam_slot_va(bus u8, dev u8, func u8, reg u16) u64 {
+    unsafe {
+        rel_bus := u64(bus - g_hal_pci_cfg.bus_start)
+        << g_hal_pci_cfg.ecam_va +
+           (rel_bus << u64(20)) +
+           ((u64(dev) & u64(0x1F)) << u64(15)) +
+           ((u64(func) & u64(0x07)) << u64(12)) +
+           u64(reg & u16(0x0FFC))
+    }
+}
+
+pub fn hal_pci_cfg_r32(bus u8, dev u8, func u8, reg u16) u32 {
+    if dev >= u8(32) || func >= u8(8) || reg > u16(0x0FFC) {
+        << u32(0xFFFFFFFF)
+    }
+    if hal_pci_bus_uses_ecam(bus) {
+        addr := hal_pci_ecam_slot_va(bus, dev, func, reg)
+        unsafe { << volatile_read(usize(addr) as *raw u32) }
+    }
+    unsafe {
+        if g_hal_pci_ready != u8(0) && g_hal_pci_cfg.has_legacy_io && reg <= u16(0xFC) {
+            << pci.pci_read32(bus, dev, func, u8(reg & u16(0xFC)))
+        }
+    }
+    << u32(0xFFFFFFFF)
+}
+
+pub fn hal_pci_cfg_r16(bus u8, dev u8, func u8, reg u16) u16 {
+    dw := hal_pci_cfg_r32(bus, dev, func, reg & u16(0x0FFC))
+    sh := u32(reg & u16(2)) * u32(8)
+    << u16((dw >> sh) & u32(0xFFFF))
+}
+
+pub fn hal_pci_cfg_r8(bus u8, dev u8, func u8, reg u16) u8 {
+    dw := hal_pci_cfg_r32(bus, dev, func, reg & u16(0x0FFC))
+    sh := u32(reg & u16(3)) * u32(8)
+    << u8((dw >> sh) & u32(0xFF))
+}
+
+pub fn hal_pci_cfg_w32(bus u8, dev u8, func u8, reg u16, val u32) {
+    if dev >= u8(32) || func >= u8(8) || reg > u16(0x0FFC) {
+        <<
+    }
+    if hal_pci_bus_uses_ecam(bus) {
+        addr := hal_pci_ecam_slot_va(bus, dev, func, reg)
+        unsafe { volatile_write(usize(addr) as *raw u32, val) }
+        <<
+    }
+    unsafe {
+        if g_hal_pci_ready != u8(0) && g_hal_pci_cfg.has_legacy_io && reg <= u16(0xFC) {
+            pci.pci_write32(bus, dev, func, u8(reg & u16(0xFC)), val)
+        }
+    }
+}
+
+pub fn hal_pci_cfg_w16(bus u8, dev u8, func u8, reg u16, val u16) {
+    if dev >= u8(32) || func >= u8(8) || reg > u16(0x0FFE) {
+        <<
+    }
+    if hal_pci_bus_uses_ecam(bus) {
+        addr := hal_pci_ecam_slot_va(bus, dev, func, reg) + u64(reg & u16(2))
+        unsafe { volatile_write(usize(addr) as *raw u16, val) }
+        <<
+    }
+    unsafe {
+        if g_hal_pci_ready != u8(0) && g_hal_pci_cfg.has_legacy_io && reg <= u16(0xFE) {
+            pci.pci_write16(bus, dev, func, u8(reg), val)
+        }
+    }
+}
+
+pub fn hal_pci_cfg_w8(bus u8, dev u8, func u8, reg u16, val u8) {
+    if dev >= u8(32) || func >= u8(8) || reg > u16(0x0FFF) {
+        <<
+    }
+    if hal_pci_bus_uses_ecam(bus) {
+        addr := hal_pci_ecam_slot_va(bus, dev, func, reg) + u64(reg & u16(3))
+        unsafe { volatile_write(usize(addr) as *raw u8, val) }
+        <<
+    }
+    aligned := reg & u16(0x0FFC)
+    old := hal_pci_cfg_r32(bus, dev, func, aligned)
+    sh := u32(reg & u16(3)) * u32(8)
+    mask := u32(0xFF) << sh
+    nv := (old & (u32(0xFFFFFFFF) ^ mask)) | (u32(val) << sh)
+    hal_pci_cfg_w32(bus, dev, func, aligned, nv)
+}
+
+pub fn hal_pci_enable_bus_master(bus u8, dev u8, func u8) {
+    cmd := hal_pci_cfg_r16(bus, dev, func, u16(pci.PCI_CMD_OFFSET))
+    $bits := u16(pci.PCI_CMD_MEM_SPACE | pci.PCI_CMD_BUS_MASTER)
+    unsafe {
+        if g_hal_pci_cfg.has_legacy_io {
+            bits = bits | u16(pci.PCI_CMD_IO_SPACE)
+        }
+    }
+    hal_pci_cfg_w16(bus, dev, func, u16(pci.PCI_CMD_OFFSET), cmd | bits)
+}
+
+pub fn hal_pci_disable_intx(bus u8, dev u8, func u8) {
+    cmd := hal_pci_cfg_r16(bus, dev, func, u16(pci.PCI_CMD_OFFSET))
+    hal_pci_cfg_w16(bus, dev, func, u16(pci.PCI_CMD_OFFSET), cmd | u16(pci.PCI_CMD_INTX_DISABLE))
+}
+
+pub fn hal_pci_probe_bdf(bus u8, dev u8, func u8, out *raw pci.PciDevice) bool {
+    if !hal_pci_is_available() {
+        << false
+    }
+    id := hal_pci_cfg_r32(bus, dev, func, u16(0x00))
+    vendor := u16(id & u32(0xFFFF))
+    if vendor == u16(pci.PCI_VENDOR_INVALID) || vendor == u16(0) {
+        << false
+    }
+    dev_id := u16((id >> u32(16)) & u32(0xFFFF))
+    cls := hal_pci_cfg_r32(bus, dev, func, u16(0x08))
+    hdr := hal_pci_cfg_r8(bus, dev, func, u16(0x0E))
+    bar0 := hal_pci_cfg_r32(bus, dev, func, u16(0x10))
+    bar1 := hal_pci_cfg_r32(bus, dev, func, u16(0x14))
+    irq_line := hal_pci_cfg_r8(bus, dev, func, u16(0x3C))
+    unsafe {
+        if (out as usize) != usize(0) {
+            *out = pci.PciDevice{
+                bus: bus,
+                dev: dev,
+                func: func,
+                header_type: hdr,
+                vendor_id: vendor,
+                device_id: dev_id,
+                class_code: u8((cls >> u32(24)) & u32(0xFF)),
+                subclass: u8((cls >> u32(16)) & u32(0xFF)),
+                prog_if: u8((cls >> u32(8)) & u32(0xFF)),
+                irq_line: irq_line,
+                bar0: bar0,
+                bar1: bar1
+            }
+        }
+    }
+    << true
+}
+
+pub fn hal_pci_scan_all(out *raw pci.PciDevice, max_devs int) int {
+    if !hal_pci_is_available() {
+        << 0
+    }
+    $visited := [256]bool{}
+    $queue := [256]u8{}
+    $qhead := 0
+    $qtail := 0
+    $bstart := 0
+    $bend := 255
+    unsafe {
+        if g_hal_pci_cfg.ecam_va != u64(0) && !g_hal_pci_cfg.has_legacy_io {
+            bstart = int(g_hal_pci_cfg.bus_start)
+            bend = int(g_hal_pci_cfg.bus_end)
+        }
+    }
+    visited[bstart] = true
+    queue[0] = u8(bstart)
+    qtail = 1
+
+    // Seed additional root buses up to 31 (e.g. QEMU pxb-pcie expander bridges)
+    $rb := bstart + 1
+    while rb <= bend && rb < 32 && qtail < 256 {
+        v0 := hal_pci_cfg_r16(u8(rb), u8(0), u8(0), u16(0x00))
+        if v0 != u16(0xFFFF) && v0 != u16(0) && !visited[rb] {
+            visited[rb] = true
+            queue[qtail] = u8(rb)
+            qtail += 1
+        }
+        rb += 1
+    }
+
+    $total := 0
+    while qhead < qtail {
+        bus := queue[qhead]
+        qhead += 1
+        $d := 0
+        while d < 32 {
+            $probe0 := pci.PciDevice{
+                bus: u8(0), dev: u8(0), func: u8(0), header_type: u8(0),
+                vendor_id: u16(0), device_id: u16(0), class_code: u8(0),
+                subclass: u8(0), prog_if: u8(0), irq_line: u8(0), bar0: u32(0), bar1: u32(0)
+            }
+            unsafe {
+                if hal_pci_probe_bdf(bus, u8(d), u8(0), ($&probe0) as *raw pci.PciDevice) {
+                    $nfuncs := 1
+                    if (probe0.header_type & u8(0x80)) != u8(0) {
+                        nfuncs = 8
+                    }
+                    $f := 0
+                    while f < nfuncs {
+                        $cur := pci.PciDevice{
+                            bus: u8(0), dev: u8(0), func: u8(0), header_type: u8(0),
+                            vendor_id: u16(0), device_id: u16(0), class_code: u8(0),
+                            subclass: u8(0), prog_if: u8(0), irq_line: u8(0), bar0: u32(0), bar1: u32(0)
+                        }
+                        if hal_pci_probe_bdf(bus, u8(d), u8(f), ($&cur) as *raw pci.PciDevice) {
+                            if (out as usize) != usize(0) && total < max_devs {
+                                slot := ((out as usize) + usize(total * sizeof(pci.PciDevice))) as *raw pci.PciDevice
+                                *slot = cur
+                            }
+                            total += 1
+                            if (cur.header_type & u8(0x7F)) == u8(1) || (cur.class_code == u8(0x06) && cur.subclass == u8(0x04)) {
+                                sec_bus := int(hal_pci_cfg_r8(cur.bus, cur.dev, cur.func, u16(0x19)))
+                                $sub_bus := int(hal_pci_cfg_r8(cur.bus, cur.dev, cur.func, u16(0x1A)))
+                                if sub_bus < sec_bus { sub_bus = sec_bus }
+                                if sec_bus > 0 && sec_bus <= bend {
+                                    $sb := sec_bus
+                                    while sb <= sub_bus && sb <= bend && qtail < 256 {
+                                        if !visited[sb] {
+                                            visited[sb] = true
+                                            queue[qtail] = u8(sb)
+                                            qtail += 1
+                                        }
+                                        sb += 1
+                                    }
+                                }
+                            }
+                        }
+                        f += 1
+                    }
+                }
+            }
+            d += 1
+        }
+    }
+    << total
+}
+
+pub fn hal_pci_find_device(vendor u16, device u16, out *raw pci.PciDevice) bool {
+    $devs := [64]pci.PciDevice{}
+    unsafe {
+        cnt := hal_pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 64)
+        $lim := cnt
+        if lim > 64 { lim = 64 }
+        $i := 0
+        while i < lim {
+            if devs[i].vendor_id == vendor && devs[i].device_id == device {
+                if (out as usize) != usize(0) {
+                    *out = devs[i]
+                }
+                << true
+            }
+            i += 1
+        }
+    }
+    << false
+}
+
+pub fn hal_pci_find_class(class_code u8, subclass u8, prog_if u8, out *raw pci.PciDevice) bool {
+    $devs := [64]pci.PciDevice{}
+    unsafe {
+        cnt := hal_pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 64)
+        $lim := cnt
+        if lim > 64 { lim = 64 }
+        $i := 0
+        while i < lim {
+            d := devs[i]
+            if d.class_code == class_code && d.subclass == subclass && d.prog_if == prog_if {
+                if (out as usize) != usize(0) {
+                    *out = d
+                }
+                << true
+            }
+            i += 1
+        }
+    }
+    << false
+}
+
+pub fn hal_pci_find_capability(bus u8, dev u8, func u8, cap_id u8) u8 {
+    status := hal_pci_cfg_r16(bus, dev, func, u16(0x06))
+    if (status & u16(0x0010)) == u16(0) {
+        << u8(0)
+    }
+    $ptr := hal_pci_cfg_r8(bus, dev, func, u16(0x34)) & u8(0xFC)
+    $steps := 0
+    while ptr >= u8(0x40) && int(ptr) + 1 <= 255 && steps < 48 {
+        cid := hal_pci_cfg_r8(bus, dev, func, u16(ptr))
+        if cid == cap_id {
+            << ptr
+        }
+        nxt := hal_pci_cfg_r8(bus, dev, func, u16(int(ptr) + 1)) & u8(0xFC)
+        if nxt == u8(0) || nxt == ptr {
+            <-
+        }
+        ptr = nxt
+        steps += 1
+    }
+    << u8(0)
+}
+
+pub fn hal_pci_find_ext_capability(bus u8, dev u8, func u8, ext_cap_id u16) u16 {
+    if !hal_pci_bus_uses_ecam(bus) {
+        << u16(0)
+    }
+    $off := u16(0x100)
+    $steps := 0
+    while off >= u16(0x100) && off <= u16(0xFFC) && steps < 64 {
+        hdr := hal_pci_cfg_r32(bus, dev, func, off)
+        if hdr == u32(0) || hdr == u32(0xFFFFFFFF) {
+            << u16(0)
+        }
+        if u16(hdr & u32(0xFFFF)) == ext_cap_id {
+            << off
+        }
+        nxt := u16((hdr >> u32(20)) & u32(0xFFC))
+        if nxt < u16(0x100) || nxt == off {
+            <-
+        }
+        off = nxt
+        steps += 1
+    }
+    << u16(0)
+}
+
+fn hal_pci_probe_bar_locked(bus u8, dev u8, func u8, bar_idx u8, out_pa *raw u64, out_size *raw u64, out_is_io *raw bool, out_is_64 *raw bool) bool {
+    if bar_idx >= u8(6) {
+        << false
+    }
+    reg := u16(0x10 + int(bar_idx) * 4)
+    orig_cmd := hal_pci_cfg_r16(bus, dev, func, u16(pci.PCI_CMD_OFFSET))
+    orig_lo := hal_pci_cfg_r32(bus, dev, func, reg)
+    if orig_lo == u32(0xFFFFFFFF) {
+        << false
+    }
+    is_io := (orig_lo & u32(1)) != u32(0)
+    is_64 := !is_io && (orig_lo & u32(6)) == u32(4) && bar_idx < u8(5)
+    $orig_hi := u32(0)
+    if is_64 {
+        orig_hi = hal_pci_cfg_r32(bus, dev, func, reg + u16(4))
+    }
+
+    // Temporarily disable IO/MEM decode while probing size mask
+    hal_pci_cfg_w16(bus, dev, func, u16(pci.PCI_CMD_OFFSET), orig_cmd & u16(0xFFFC))
+    $sz := u64(0)
+    if is_64 {
+        hal_pci_cfg_w32(bus, dev, func, reg, u32(0xFFFFFFFF))
+        hal_pci_cfg_w32(bus, dev, func, reg + u16(4), u32(0xFFFFFFFF))
+        mask_lo := hal_pci_cfg_r32(bus, dev, func, reg)
+        mask_hi := hal_pci_cfg_r32(bus, dev, func, reg + u16(4))
+        hal_pci_cfg_w32(bus, dev, func, reg, orig_lo)
+        hal_pci_cfg_w32(bus, dev, func, reg + u16(4), orig_hi)
+        mask := (u64(mask_hi) << u64(32)) | u64(mask_lo & u32(0xFFFFFFF0))
+        if mask != u64(0) {
+            sz = (0xFFFFFFFFFFFFFFFFu64 ^ mask) + u64(1)
+        }
+    } else {
+        hal_pci_cfg_w32(bus, dev, func, reg, u32(0xFFFFFFFF))
+        mask_lo := hal_pci_cfg_r32(bus, dev, func, reg)
+        hal_pci_cfg_w32(bus, dev, func, reg, orig_lo)
+        if is_io {
+            am := mask_lo & u32(0xFFFFFFFC)
+            if am != u32(0) {
+                if (am >> u32(16)) == u32(0) {
+                    sz = u64(u32(0xFFFF) ^ (am & u32(0xFFFF))) + u64(1)
+                } else {
+                    sz = u64(u32(0xFFFFFFFF) ^ am) + u64(1)
+                }
+            }
+        } else {
+            am := mask_lo & u32(0xFFFFFFF0)
+            if am != u32(0) {
+                sz = u64(u32(0xFFFFFFFF) ^ am) + u64(1)
+            }
+        }
+    }
+    hal_pci_cfg_w16(bus, dev, func, u16(pci.PCI_CMD_OFFSET), orig_cmd)
+
+    $pa := u64(0)
+    if is_io {
+        pa = u64(orig_lo & u32(0xFFFFFFFC))
+    } else if is_64 {
+        pa = (u64(orig_hi) << u64(32)) | u64(orig_lo & u32(0xFFFFFFF0))
+    } else {
+        pa = u64(orig_lo & u32(0xFFFFFFF0))
+    }
+
+    unsafe {
+        if (out_pa as usize) != usize(0) { *out_pa = pa }
+        if (out_size as usize) != usize(0) { *out_size = sz }
+        if (out_is_io as usize) != usize(0) { *out_is_io = is_io }
+        if (out_is_64 as usize) != usize(0) { *out_is_64 = is_64 }
+    }
+    << sz > u64(0) || pa > u64(0)
+}
+
+pub fn hal_pci_bar_info(bus u8, dev u8, func u8, bar_idx u8, out_pa *raw u64, out_size *raw u64, out_is_io *raw bool, out_is_64 *raw bool) bool {
+    if !hal_pci_is_available() {
+        << false
+    }
+    hal_pci_ensure_lock()
+    unsafe {
+        _g := g_hal_pci_lock.acquire()
+        << hal_pci_probe_bar_locked(bus, dev, func, bar_idx, out_pa, out_size, out_is_io, out_is_64)
+    }
+}
+
+pub fn hal_pci_map_mmio(phys_base u64, span u64, wc bool) u64 {
+    if phys_base == u64(0) || span == u64(0) {
+        << u64(0)
+    }
+    unsafe {
+        if g_hal_pci_ready != u8(0) && (g_hal_pci_cfg.op_map_mmio as *raw u8) != 0 as *raw u8 {
+            mfn := g_hal_pci_cfg.op_map_mmio
+            va := mfn(phys_base, span, wc)
+            if va != u64(0) {
+                << va
+            }
+        }
+    }
+    << arch_map_mmio_kva(phys_base, span)
+}
+
+pub fn hal_pci_ensure_bar_mapped(
+    bus u8,
+    dev u8,
+    func u8,
+    bar_idx u8,
+    min_span u64,
+    max_span u64,
+    wc bool,
+    out_pa *raw u64,
+    out_span *raw u64
+) u64 {
+    if !hal_pci_is_available() || bar_idx >= u8(6) {
+        << u64(0)
+    }
+    hal_pci_ensure_lock()
+    $pa := u64(0)
+    $sz := u64(0)
+    $is_io := false
+    $is_64 := false
+    unsafe {
+        _g := g_hal_pci_lock.acquire()
+        if !hal_pci_probe_bar_locked(bus, dev, func, bar_idx, ($&pa) as *raw u64, ($&sz) as *raw u64, ($&is_io) as *raw bool, ($&is_64) as *raw bool) {
+            << u64(0)
+        }
+        if is_io {
+            << u64(0)
+        }
+        if pa == u64(0) {
+            if g_hal_pci_cfg.mmio32_alloc_limit <= g_hal_pci_cfg.mmio32_alloc_base {
+                << u64(0)
+            }
+            $alloc_sz := sz
+            if alloc_sz < min_span { alloc_sz = min_span }
+            if alloc_sz < u64(0x10000) { alloc_sz = u64(0x10000) }
+            if alloc_sz == u64(0) {
+                << u64(0)
+            }
+            aligned := ((g_hal_pci_mmio32_cursor + alloc_sz - u64(1)) / alloc_sz) * alloc_sz
+            if aligned < g_hal_pci_cfg.mmio32_alloc_base || aligned + alloc_sz > g_hal_pci_cfg.mmio32_alloc_limit {
+                << u64(0)
+            }
+            g_hal_pci_mmio32_cursor = aligned + alloc_sz
+            reg := u16(0x10 + int(bar_idx) * 4)
+            orig_cmd := hal_pci_cfg_r16(bus, dev, func, u16(pci.PCI_CMD_OFFSET))
+            orig_lo := hal_pci_cfg_r32(bus, dev, func, reg)
+            hal_pci_cfg_w16(bus, dev, func, u16(pci.PCI_CMD_OFFSET), orig_cmd & u16(0xFFFD))
+            hal_pci_cfg_w32(bus, dev, func, reg, u32(aligned & u64(0xFFFFFFFF)) | (orig_lo & u32(0x0F)))
+            if is_64 {
+                hal_pci_cfg_w32(bus, dev, func, reg + u16(4), u32(0))
+            }
+            hal_pci_cfg_w16(bus, dev, func, u16(pci.PCI_CMD_OFFSET), orig_cmd | u16(pci.PCI_CMD_MEM_SPACE | pci.PCI_CMD_BUS_MASTER))
+            pa = aligned
+            if sz == u64(0) { sz = alloc_sz }
+        }
+    }
+    hal_pci_enable_bus_master(bus, dev, func)
+    $span := sz
+    if span < min_span { span = min_span }
+    if span < u64(4096) { span = u64(4096) }
+    if max_span >= u64(4096) && span > max_span {
+        span = max_span
+    }
+    unsafe {
+        if (out_pa as usize) != usize(0) { *out_pa = pa }
+        if (out_span as usize) != usize(0) { *out_span = span }
+    }
+    << hal_pci_map_mmio(pa, span, wc)
+}
+
+fn hal_pci_msix_test_bit(idx int) bool {
+    unsafe {
+        w := idx >> 6
+        b := idx & 63
+        << (g_hal_pci_msix_bmap[w] & (u64(1) << u64(b))) != u64(0)
+    }
+}
+
+fn hal_pci_msix_set_bit(idx int, used bool) {
+    unsafe {
+        w := idx >> 6
+        b := idx & 63
+        mask := u64(1) << u64(b)
+        if used {
+            g_hal_pci_msix_bmap[w] = g_hal_pci_msix_bmap[w] | mask
+        } else {
+            g_hal_pci_msix_bmap[w] = g_hal_pci_msix_bmap[w] & (0xFFFFFFFFFFFFFFFFu64 ^ mask)
+        }
+    }
+}
+
+pub fn hal_pci_alloc_msix_vectors(count int) u16 {
+    if count <= 0 || count > 32 || !hal_pci_is_available() {
+        << u16(0)
+    }
+    hal_pci_ensure_lock()
+    unsafe {
+        _g := g_hal_pci_lock.acquire()
+        base := int(g_hal_pci_cfg.msix_vec_base)
+        lim := int(g_hal_pci_cfg.msix_vec_limit)
+        if lim <= base || lim - base > 256 {
+            << u16(0)
+        }
+        span := lim - base
+        $run_start := 0
+        $run_len := 0
+        $i := 0
+        while i < span {
+            if !hal_pci_msix_test_bit(i) {
+                if run_len == 0 { run_start = i }
+                run_len += 1
+                if run_len == count {
+                    $k := 0
+                    while k < count {
+                        hal_pci_msix_set_bit(run_start + k, true)
+                        k += 1
+                    }
+                    << u16(base + run_start)
+                }
+            } else {
+                run_len = 0
+            }
+            i += 1
+        }
+    }
+    << u16(0)
+}
+
+pub fn hal_pci_free_msix_vectors(base_vec u16, count int) {
+    if count <= 0 || base_vec == u16(0) || !hal_pci_is_available() {
+        <<
+    }
+    hal_pci_ensure_lock()
+    unsafe {
+        _g := g_hal_pci_lock.acquire()
+        base := int(g_hal_pci_cfg.msix_vec_base)
+        lim := int(g_hal_pci_cfg.msix_vec_limit)
+        start := int(base_vec) - base
+        if start < 0 || start + count > lim - base || lim - base > 256 {
+            <<
+        }
+        $k := 0
+        while k < count {
+            hal_pci_msix_set_bit(start + k, false)
+            k += 1
+        }
+    }
+}
+
+pub fn hal_pci_msix_info(bus u8, dev u8, func u8, out_bir *raw u8, out_tbl_off *raw u32, out_entries *raw u16) bool {
+    cap := hal_pci_find_capability(bus, dev, func, u8(pci.PCI_CAP_MSIX))
+    if cap == u8(0) {
+        << false
+    }
+    ctrl := hal_pci_cfg_r16(bus, dev, func, u16(int(cap) + 2))
+    tbl := hal_pci_cfg_r32(bus, dev, func, u16(int(cap) + 4))
+    bir := u8(tbl & u32(0x7))
+    off := tbl & u32(0xFFFFFFF8)
+    entries := (ctrl & u16(0x07FF)) + u16(1)
+    unsafe {
+        if (out_bir as usize) != usize(0) { *out_bir = bir }
+        if (out_tbl_off as usize) != usize(0) { *out_tbl_off = off }
+        if (out_entries as usize) != usize(0) { *out_entries = entries }
+    }
+    << true
+}
+
+pub fn hal_pci_enable_msix_entry(bus u8, dev u8, func u8, entry_idx u16, vec u16) bool {
+    cap := hal_pci_find_capability(bus, dev, func, u8(pci.PCI_CAP_MSIX))
+    if cap == u8(0) || vec == u16(0) {
+        << false
+    }
+    ctrl := hal_pci_cfg_r16(bus, dev, func, u16(int(cap) + 2))
+    tbl := hal_pci_cfg_r32(bus, dev, func, u16(int(cap) + 4))
+    max_entries := (ctrl & u16(0x07FF)) + u16(1)
+    if entry_idx >= max_entries {
+        << false
+    }
+    bir := u8(tbl & u32(0x7))
+    tbl_off := u64(tbl & u32(0xFFFFFFF8))
+    if bir >= u8(6) || tbl_off > u64(0x10000000) {
+        << false
+    }
+    $bar_pa := u64(0)
+    $bar_span := u64(0)
+    need_span := tbl_off + u64(entry_idx + u16(1)) * u64(16)
+    unsafe {
+        bar_va := hal_pci_ensure_bar_mapped(bus, dev, func, bir, need_span, u64(0x04000000), false, ($&bar_pa) as *raw u64, ($&bar_span) as *raw u64)
+        if bar_va == u64(0) || bar_pa == u64(0) {
+            << false
+        }
+        $msg_addr := u64(0xFEE00000)
+        $msg_data := u32(vec)
+        if (g_hal_pci_cfg.op_program_msix_msg as *raw u8) != 0 as *raw u8 {
+            pfn := g_hal_pci_cfg.op_program_msix_msg
+            if !pfn(vec, ($&msg_addr) as *raw u64, ($&msg_data) as *raw u32) {
+                << false
+            }
+        } else if g_hal_pci_cfg.msix_doorbell_pa != u64(0) {
+            msg_addr = g_hal_pci_cfg.msix_doorbell_pa
+        }
+        entry_va := bar_va + tbl_off + u64(entry_idx) * u64(16)
+        pci.ecam_msix_set_entry_raw(entry_va, u16(0), msg_addr, msg_data)
+        arch.wmb()
+    }
+    new_ctrl := (ctrl & u16(0xBFFF)) | u16(0x8000)
+    hal_pci_cfg_w16(bus, dev, func, u16(int(cap) + 2), new_ctrl)
+    hal_pci_disable_intx(bus, dev, func)
+    << true
+}
+
+pub fn hal_pci_disable_msix(bus u8, dev u8, func u8) bool {
+    cap := hal_pci_find_capability(bus, dev, func, u8(pci.PCI_CAP_MSIX))
+    if cap == u8(0) {
+        << false
+    }
+    ctrl := hal_pci_cfg_r16(bus, dev, func, u16(int(cap) + 2))
+    hal_pci_cfg_w16(bus, dev, func, u16(int(cap) + 2), ctrl & u16(0x7FFF))
+    << true
+}

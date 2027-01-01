@@ -9,6 +9,7 @@ $!cfg(release)
 #core/arch
 #core/mem
 #xuos/drivers
+drvsim #xuos/drivers/sim
 #xuos/embedded
 #xuos/surfaces
 #xuos/surfaces/desktop_ui
@@ -83,7 +84,7 @@ fn run_kernel_and_sched_tests() int {
     if !xkernel.net_master_self_test() { << 33 }
     if !xkernel.input_master_self_test() { << 34 }
     if !xkernel.audio_master_self_test() { << 35 }
-    if !drivers.self_test() { << 25 }
+    if !drvsim.self_test() { << 25 }
     if !surfaces.self_test() { << 26 }
     if !embedded_ui.self_test() || !mobile_ui.self_test() || !desktop_ui.self_test() || !server_ui.self_test() { << 27 }
 
@@ -2784,7 +2785,7 @@ pub fn arm64_shell_try_diag_cmd(lp *raw u8, n int) bool {
                     }
                 }
             } else if is_tst {
-                core_ok := drivers.class_ops_self_test() && drivers.devmgr_self_test() && drivers.drvhost_self_test()
+                core_ok := drvsim.class_ops_self_test() && drvsim.devmgr_self_test() && drvsim.drvhost_self_test()
                 $blk_ok := true
                 if drivers.global_class_blk_count() > 0 {
                     $sec0 := [512]u8{}

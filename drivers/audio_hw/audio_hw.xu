@@ -1,0 +1,809 @@
+@xuos/drivers/audio_hw
+$freestanding
+
+// Unified Cross-Architecture Hardware Audio Drivers (`@xuos/drivers/audio_hw`):
+// 1. VirtIO-Snd 1.2 (`VIRTIO_DEV_SND = 25`, PCI Modern `0x1AF4:0x1059` & VirtIO-MMIO `ID=25`):
+//    `controlq(0)` + `txq(2)` 48 kHz stereo S16_LE PCM stream (`SET_PARAMS` -> `PREPARE` -> `START`).
+// 2. Intel High Definition Audio (`Intel HDA`, PCI `04:03:00`):
+//    GCTL controller reset, CORB/RIRB codec discovery (AFG -> DAC -> Output Pin + EAPD),
+//    and 16-entry BDL DMA ring on Output Stream Descriptor 0 at 48 kHz stereo S16_LE (`0x0011`).
+
+#core/arch
+#core/mem
+#core/mmio
+#core/pci
+#core/sync
+#core/virtio
+#xuos/hal
+pmm #xuos/hal/pmm
+#xuos/xkernel
+vt #xuos/drivers/virtio
+
+pub const AUDIO_HW_CTL_STATUS      = 0
+pub const AUDIO_HW_CTL_SET_VOLUME  = 1
+pub const AUDIO_HW_CTL_PAUSE       = 2
+pub const AUDIO_HW_CTL_FLUSH       = 3
+pub const AUDIO_HW_CTL_SAMPLE_RATE = 4
+
+// VirtIO-Snd 1.2 wire constants
+const VSND_R_PCM_INFO       = u32(0x0100)
+const VSND_R_PCM_SET_PARAMS = u32(0x0101)
+const VSND_R_PCM_PREPARE    = u32(0x0102)
+const VSND_R_PCM_RELEASE    = u32(0x0103)
+const VSND_R_PCM_START      = u32(0x0104)
+const VSND_R_PCM_STOP       = u32(0x0105)
+const VSND_S_OK             = u32(0x8000)
+
+const VSND_PCM_FMT_S16      = u8(0x05)
+const VSND_PCM_RATE_48000   = u8(0x07)
+
+// Intel HDA MMIO registers
+const HDA_REG_GCAP      = u64(0x00)
+const HDA_REG_GCTL      = u64(0x08)
+const HDA_REG_STATESTS  = u64(0x0E)
+const HDA_REG_INTCTL    = u64(0x20)
+const HDA_REG_CORBLBASE = u64(0x40)
+const HDA_REG_CORBUBASE = u64(0x44)
+const HDA_REG_CORBWP    = u64(0x48)
+const HDA_REG_CORBRP    = u64(0x4A)
+const HDA_REG_CORBCTL   = u64(0x4C)
+const HDA_REG_RIRBLBASE = u64(0x50)
+const HDA_REG_RIRBUBASE = u64(0x54)
+const HDA_REG_RIRBWP    = u64(0x58)
+const HDA_REG_RINTCNT   = u64(0x5A)
+const HDA_REG_RIRBCTL   = u64(0x5C)
+const HDA_REG_RIRBSTS   = u64(0x5D)
+
+const HDA_SD_CTL  = u64(0x00)
+const HDA_SD_STS  = u64(0x03)
+const HDA_SD_LPIB = u64(0x04)
+const HDA_SD_CBL  = u64(0x08)
+const HDA_SD_LVI  = u64(0x0C)
+const HDA_SD_FMT  = u64(0x12)
+const HDA_SD_BDPL = u64(0x18)
+const HDA_SD_BDPU = u64(0x1C)
+
+const HDA_BDL_SLOTS = 16
+const HDA_BUF_BYTES = 4096
+const HDA_FMT_48K_S16_2CH = u16(0x0011)
+
+struct AudioHwState {
+    ready u8
+    backend u32
+    paused u8
+    started u8
+    bus u8
+    dev u8
+    func u8
+    volume_pct int
+    sample_rate int
+    // VirtIO-Snd transport & queues
+    vtr vt.VirtioTransport
+    vq_ctrl vt.VirtQueue
+    vq_event vt.VirtQueue
+    vq_tx vt.VirtQueue
+    vq_rx vt.VirtQueue
+    vsnd_dma_raw u64
+    vsnd_ctrl_kva u64
+    vsnd_ctrl_pa u64
+    vsnd_tx_kva u64
+    vsnd_tx_pa u64
+    // Intel HDA state
+    hda_bar0_va u64
+    hda_osd_va u64
+    hda_dma_raw u64
+    hda_corb_kva u64
+    hda_corb_pa u64
+    hda_rirb_kva u64
+    hda_rirb_pa u64
+    hda_bdl_kva u64
+    hda_bdl_pa u64
+    hda_pcm_kva u64
+    hda_pcm_pa u64
+    hda_corb_wp u16
+    hda_rirb_rp u16
+    hda_write_pos u32
+    hda_cad u8
+    hda_dac_nid u8
+    hda_pin_nid u8
+    lock sync.IrqSpinlock
+}
+
+static $g_aud_hw AudioHwState
+static $g_aud_hw_lock_init u8 = u8(0)
+
+fn aud_hw_ensure_lock() {
+    unsafe {
+        if g_aud_hw_lock_init == u8(0) {
+            g_aud_hw.lock = sync.irq_spinlock_new()
+            g_aud_hw.volume_pct = 90
+            g_aud_hw.sample_rate = 48000
+            g_aud_hw_lock_init = u8(1)
+        }
+    }
+}
+
+fn aud_copy_scaled_pcm16(dst_kva u64, src_kva u64, byte_len int, vol_pct int) {
+    if vol_pct >= 100 {
+        unsafe { mem.memcpy(usize(dst_kva) as *raw u8, usize(src_kva) as *raw u8, byte_len) }
+        <<
+    }
+    if vol_pct <= 0 {
+        unsafe { mem.memset(usize(dst_kva) as *raw u8, u8(0), byte_len) }
+        <<
+    }
+    nsamp := byte_len / 2
+    unsafe {
+        $i := 0
+        while i < nsamp {
+            s := int(*(usize(src_kva + u64(i * 2)) as *raw i16))
+            scaled := (s * vol_pct) / 100
+            *(usize(dst_kva + u64(i * 2)) as *raw i16) = i16(scaled)
+            i += 1
+        }
+    }
+}
+
+// ===== 1. VirtIO-Snd 1.2 Hardware Backend =====
+
+fn vsnd_ctrl_cmd_locked(req_bytes int, resp_bytes int) u32 {
+    unsafe {
+        req_kva := g_aud_hw.vsnd_ctrl_kva
+        resp_kva := g_aud_hw.vsnd_ctrl_kva + u64(512)
+        req_pa := g_aud_hw.vsnd_ctrl_pa
+        resp_pa := g_aud_hw.vsnd_ctrl_pa + u64(512)
+        mem.memset(usize(resp_kva) as *raw u8, u8(0), resp_bytes)
+        hal.hal_dma_sync_for_device(req_kva, usize(req_bytes), hal.HAL_DMA_TO_DEVICE)
+        hal.hal_dma_sync_for_device(resp_kva, usize(resp_bytes), hal.HAL_DMA_FROM_DEVICE)
+
+        vt.vq_write_desc(($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue, u16(0), req_pa, u32(req_bytes), u16(virtio.VIRTQ_DESC_F_NEXT), u16(1))
+        vt.vq_write_desc(($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue, u16(1), resp_pa, u32(resp_bytes), u16(virtio.VIRTQ_DESC_F_WRITE), u16(0))
+        vt.vq_kick(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, ($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue, u16(0))
+
+        $uid := u32(0)
+        $ulen := u32(0)
+        if !vt.vq_poll_used(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, ($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue, 5000000, ($&uid) as *raw u32, ($&ulen) as *raw u32) {
+            << u32(0)
+        }
+        hal.hal_dma_sync_for_cpu(resp_kva, usize(resp_bytes), hal.HAL_DMA_FROM_DEVICE)
+        << volatile_read(usize(resp_kva) as *raw u32)
+    }
+}
+
+fn vsnd_stream_simple_cmd_locked(code u32, stream_id u32) bool {
+    unsafe {
+        req_kva := g_aud_hw.vsnd_ctrl_kva
+        *(usize(req_kva) as *raw u32) = code
+        *(usize(req_kva + u64(4)) as *raw u32) = stream_id
+        << vsnd_ctrl_cmd_locked(8, 8) == VSND_S_OK
+    }
+}
+
+fn vsnd_configure_stream0_locked() bool {
+    unsafe {
+        req_kva := g_aud_hw.vsnd_ctrl_kva
+        // Query PCM stream 0 info (`VIRTIO_SND_R_PCM_INFO`: start_id=0, count=1)
+        mem.memset(usize(req_kva) as *raw u8, u8(0), 32)
+        *(usize(req_kva) as *raw u32) = VSND_R_PCM_INFO
+        *(usize(req_kva + u64(4)) as *raw u32) = u32(0)
+        *(usize(req_kva + u64(8)) as *raw u32) = u32(1)
+        _ := vsnd_ctrl_cmd_locked(12, 64)
+
+        // Set Params (`VIRTIO_SND_R_PCM_SET_PARAMS`: 24 bytes)
+        mem.memset(usize(req_kva) as *raw u8, u8(0), 32)
+        *(usize(req_kva + u64(0)) as *raw u32) = VSND_R_PCM_SET_PARAMS
+        *(usize(req_kva + u64(4)) as *raw u32) = u32(0)     // stream_id = 0
+        *(usize(req_kva + u64(8)) as *raw u32) = u32(32768) // buffer_bytes
+        *(usize(req_kva + u64(12)) as *raw u32) = u32(4096) // period_bytes
+        *(usize(req_kva + u64(16)) as *raw u32) = u32(0)    // features
+        *(usize(req_kva + u64(20)) as *raw u8) = u8(2)      // channels = 2
+        *(usize(req_kva + u64(21)) as *raw u8) = VSND_PCM_FMT_S16
+        *(usize(req_kva + u64(22)) as *raw u8) = VSND_PCM_RATE_48000
+        *(usize(req_kva + u64(23)) as *raw u8) = u8(0)
+        if vsnd_ctrl_cmd_locked(24, 8) != VSND_S_OK {
+            << false
+        }
+        if !vsnd_stream_simple_cmd_locked(VSND_R_PCM_PREPARE, u32(0)) {
+            << false
+        }
+        if !vsnd_stream_simple_cmd_locked(VSND_R_PCM_START, u32(0)) {
+            << false
+        }
+        g_aud_hw.started = u8(1)
+        << true
+    }
+}
+
+fn vsnd_bringup_from_transport_locked() bool {
+    unsafe {
+        if !vt.vtrans_setup_queue(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, u16(0), u16(8), ($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue) {
+            vt.vtrans_reset(($&g_aud_hw.vtr) as *raw vt.VirtioTransport)
+            << false
+        }
+        // Optional eventq(1) and rxq(3); mandatory txq(2)
+        _ := vt.vtrans_setup_queue(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, u16(1), u16(8), ($&g_aud_hw.vq_event) as *raw vt.VirtQueue)
+        if !vt.vtrans_setup_queue(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, u16(2), u16(16), ($&g_aud_hw.vq_tx) as *raw vt.VirtQueue) {
+            vt.vq_free(($&g_aud_hw.vq_event) as *raw vt.VirtQueue)
+            vt.vq_free(($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue)
+            vt.vtrans_reset(($&g_aud_hw.vtr) as *raw vt.VirtioTransport)
+            << false
+        }
+        _ := vt.vtrans_setup_queue(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, u16(3), u16(8), ($&g_aud_hw.vq_rx) as *raw vt.VirtQueue)
+
+        raw_dma := pmm.pmm_alloc_contiguous(3)
+        if raw_dma == u64(0) {
+            vt.vq_free(($&g_aud_hw.vq_rx) as *raw vt.VirtQueue)
+            vt.vq_free(($&g_aud_hw.vq_tx) as *raw vt.VirtQueue)
+            vt.vq_free(($&g_aud_hw.vq_event) as *raw vt.VirtQueue)
+            vt.vq_free(($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue)
+            vt.vtrans_reset(($&g_aud_hw.vtr) as *raw vt.VirtioTransport)
+            << false
+        }
+        dma_pa := hal.hal_dma_kva_to_pa(raw_dma)
+        dma_kva := hal.hal_dma_pa_to_kva(dma_pa)
+        mem.memset(usize(dma_kva) as *raw u8, u8(0), 3 * 4096)
+        hal.hal_dma_sync_for_device(dma_kva, usize(3 * 4096), hal.HAL_DMA_BIDIR)
+
+        g_aud_hw.vsnd_dma_raw = raw_dma
+        g_aud_hw.vsnd_ctrl_kva = dma_kva
+        g_aud_hw.vsnd_ctrl_pa = dma_pa
+        g_aud_hw.vsnd_tx_kva = dma_kva + u64(4096)
+        g_aud_hw.vsnd_tx_pa = dma_pa + u64(4096)
+
+        vt.vtrans_driver_ok(($&g_aud_hw.vtr) as *raw vt.VirtioTransport)
+        if !vsnd_configure_stream0_locked() {
+            pmm.pmm_free_contiguous(raw_dma, 3)
+            g_aud_hw.vsnd_dma_raw = u64(0)
+            vt.vq_free(($&g_aud_hw.vq_rx) as *raw vt.VirtQueue)
+            vt.vq_free(($&g_aud_hw.vq_tx) as *raw vt.VirtQueue)
+            vt.vq_free(($&g_aud_hw.vq_event) as *raw vt.VirtQueue)
+            vt.vq_free(($&g_aud_hw.vq_ctrl) as *raw vt.VirtQueue)
+            vt.vtrans_reset(($&g_aud_hw.vtr) as *raw vt.VirtioTransport)
+            << false
+        }
+
+        g_aud_hw.backend = xkernel.AUDIO_BACKEND_VIRTIO_SND
+        g_aud_hw.sample_rate = 48000
+        g_aud_hw.volume_pct = 90
+        g_aud_hw.paused = u8(0)
+        g_aud_hw.ready = u8(1)
+        << true
+    }
+}
+
+fn vsnd_write_pcm16_locked(src_kva u64, byte_len int) int {
+    unsafe {
+        if g_aud_hw.paused != u8(0) {
+            << 0
+        }
+        if g_aud_hw.started == u8(0) {
+            if !vsnd_stream_simple_cmd_locked(VSND_R_PCM_PREPARE, u32(0)) ||
+               !vsnd_stream_simple_cmd_locked(VSND_R_PCM_START, u32(0)) {
+                << 0
+            }
+            g_aud_hw.started = u8(1)
+        }
+        total := byte_len & -4
+        $written := 0
+        hdr_kva := g_aud_hw.vsnd_tx_kva
+        st_kva := g_aud_hw.vsnd_tx_kva + u64(64)
+        pcm_kva := g_aud_hw.vsnd_tx_kva + u64(128)
+        hdr_pa := g_aud_hw.vsnd_tx_pa
+        st_pa := g_aud_hw.vsnd_tx_pa + u64(64)
+        pcm_pa := g_aud_hw.vsnd_tx_pa + u64(128)
+
+        while written < total {
+            $chunk := total - written
+            if chunk > 4096 { chunk = 4096 }
+            chunk = chunk & -4
+            if chunk <= 0 { <- }
+
+            *(usize(hdr_kva) as *raw u32) = u32(0) // stream_id = 0
+            *(usize(st_kva) as *raw u32) = u32(0)
+            *(usize(st_kva + u64(4)) as *raw u32) = u32(0)
+            aud_copy_scaled_pcm16(pcm_kva, src_kva + u64(written), chunk, g_aud_hw.volume_pct)
+
+            hal.hal_dma_sync_for_device(hdr_kva, usize(128 + chunk), hal.HAL_DMA_BIDIR)
+            vt.vq_write_desc(($&g_aud_hw.vq_tx) as *raw vt.VirtQueue, u16(0), hdr_pa, u32(4), u16(virtio.VIRTQ_DESC_F_NEXT), u16(1))
+            vt.vq_write_desc(($&g_aud_hw.vq_tx) as *raw vt.VirtQueue, u16(1), pcm_pa, u32(chunk), u16(virtio.VIRTQ_DESC_F_NEXT), u16(2))
+            vt.vq_write_desc(($&g_aud_hw.vq_tx) as *raw vt.VirtQueue, u16(2), st_pa, u32(8), u16(virtio.VIRTQ_DESC_F_WRITE), u16(0))
+            vt.vq_kick(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, ($&g_aud_hw.vq_tx) as *raw vt.VirtQueue, u16(0))
+
+            $uid := u32(0)
+            $ulen := u32(0)
+            if !vt.vq_poll_used(($&g_aud_hw.vtr) as *raw vt.VirtioTransport, ($&g_aud_hw.vq_tx) as *raw vt.VirtQueue, 5000000, ($&uid) as *raw u32, ($&ulen) as *raw u32) {
+                <-
+            }
+            hal.hal_dma_sync_for_cpu(st_kva, usize(8), hal.HAL_DMA_FROM_DEVICE)
+            if volatile_read(usize(st_kva) as *raw u32) != VSND_S_OK {
+                <-
+            }
+            written += chunk
+        }
+        << written
+    }
+}
+
+// ===== 2. Intel High Definition Audio (HDA) PCIe Backend =====
+
+fn hda_r8(base u64, off u64) u8 {
+    unsafe { << volatile_read(usize(base + off) as *raw u8) }
+}
+
+fn hda_w8(base u64, off u64, val u8) {
+    unsafe { volatile_write(usize(base + off) as *raw u8, val) }
+}
+
+fn hda_r16(base u64, off u64) u16 {
+    unsafe { << volatile_read(usize(base + off) as *raw u16) }
+}
+
+fn hda_w16(base u64, off u64, val u16) {
+    unsafe { volatile_write(usize(base + off) as *raw u16, val) }
+}
+
+fn hda_verb_locked(cad u8, nid u8, payload u32, out_resp *raw u32) bool {
+    unsafe {
+        bar0 := g_aud_hw.hda_bar0_va
+        cmd := ((u32(cad) & u32(0xF)) << u32(28)) | ((u32(nid) & u32(0x7F)) << u32(20)) | (payload & u32(0xFFFFF))
+        next_wp := (g_aud_hw.hda_corb_wp + u16(1)) & u16(0xFF)
+        slot_va := g_aud_hw.hda_corb_kva + u64(next_wp) * u64(4)
+        volatile_write(usize(slot_va) as *raw u32, cmd)
+        hal.hal_dma_sync_for_device(slot_va, usize(4), hal.HAL_DMA_TO_DEVICE)
+        g_aud_hw.hda_corb_wp = next_wp
+        hda_w16(bar0, HDA_REG_CORBWP, next_wp)
+
+        $spins := 0
+        while spins < 1000000 {
+            rirb_wp := hda_r16(bar0, HDA_REG_RIRBWP) & u16(0xFF)
+            if rirb_wp != g_aud_hw.hda_rirb_rp {
+                next_rp := (g_aud_hw.hda_rirb_rp + u16(1)) & u16(0xFF)
+                rslot_va := g_aud_hw.hda_rirb_kva + u64(next_rp) * u64(8)
+                hal.hal_dma_sync_for_cpu(rslot_va, usize(8), hal.HAL_DMA_FROM_DEVICE)
+                resp := volatile_read(usize(rslot_va) as *raw u32)
+                g_aud_hw.hda_rirb_rp = next_rp
+                hda_w8(bar0, HDA_REG_RIRBSTS, u8(0x05))
+                if (out_resp as usize) != usize(0) { *out_resp = resp }
+                << true
+            }
+            arch.pause()
+            spins += 1
+        }
+    }
+    << false
+}
+
+fn hda_reset_stream_locked() {
+    unsafe {
+        osd := g_aud_hw.hda_osd_va
+        if osd == u64(0) { << }
+        // Stop RUN (bit 1)
+        ctl0 := mmio.read32(osd, HDA_SD_CTL)
+        mmio.write32(osd, HDA_SD_CTL, ctl0 & u32(0xFFFFFFFD))
+        // Enter SRST (bit 0 = 1)
+        mmio.write32(osd, HDA_SD_CTL, u32(1))
+        $s := 0
+        while s < 500000 && (mmio.read32(osd, HDA_SD_CTL) & u32(1)) == u32(0) {
+            arch.pause()
+            s += 1
+        }
+        // Leave SRST (bit 0 = 0)
+        mmio.write32(osd, HDA_SD_CTL, u32(0))
+        s = 0
+        while s < 500000 && (mmio.read32(osd, HDA_SD_CTL) & u32(1)) != u32(0) {
+            arch.pause()
+            s += 1
+        }
+        hda_w8(osd, HDA_SD_STS, u8(0x1C))
+
+        // Program 16-slot BDL (64 KiB circular PCM16 buffer)
+        bdl_kva := g_aud_hw.hda_bdl_kva
+        pcm_pa := g_aud_hw.hda_pcm_pa
+        for i in 0:HDA_BDL_SLOTS {
+            ent := bdl_kva + u64(i * 16)
+            volatile_write(usize(ent) as *raw u64, pcm_pa + u64(i * HDA_BUF_BYTES))
+            volatile_write(usize(ent + u64(8)) as *raw u32, u32(HDA_BUF_BYTES))
+            volatile_write(usize(ent + u64(12)) as *raw u32, u32(0))
+        }
+        hal.hal_dma_sync_for_device(bdl_kva, usize(HDA_BDL_SLOTS * 16), hal.HAL_DMA_TO_DEVICE)
+
+        mmio.write32(osd, HDA_SD_CBL, u32(HDA_BDL_SLOTS * HDA_BUF_BYTES))
+        hda_w16(osd, HDA_SD_LVI, u16(HDA_BDL_SLOTS - 1))
+        hda_w16(osd, HDA_SD_FMT, HDA_FMT_48K_S16_2CH)
+        mmio.write32(osd, HDA_SD_BDPL, u32(g_aud_hw.hda_bdl_pa & u64(0xFFFFFFFF)))
+        mmio.write32(osd, HDA_SD_BDPU, u32(g_aud_hw.hda_bdl_pa >> u64(32)))
+        // Assign Stream ID 1 (bits 23:20)
+        mmio.write32(osd, HDA_SD_CTL, u32(0x00100000))
+        g_aud_hw.hda_write_pos = u32(0)
+        g_aud_hw.started = u8(0)
+    }
+}
+
+fn hda_apply_codec_volume_locked(vol_pct int) {
+    unsafe {
+        if g_aud_hw.hda_dac_nid == u8(0) { << }
+        $amp := u32(0x3B080) // mute bit 7
+        if vol_pct > 0 {
+            gain := u32((vol_pct * 127) / 100) & u32(0x7F)
+            amp = u32(0x3B000) | gain
+        }
+        $r := u32(0)
+        _ := hda_verb_locked(g_aud_hw.hda_cad, g_aud_hw.hda_dac_nid, amp, ($&r) as *raw u32)
+        if g_aud_hw.hda_pin_nid != u8(0) {
+            _ := hda_verb_locked(g_aud_hw.hda_cad, g_aud_hw.hda_pin_nid, amp, ($&r) as *raw u32)
+        }
+    }
+}
+
+fn hda_init_pci_bdf_locked(bus u8, dev u8, func u8) bool {
+    $bar0_pa := u64(0)
+    $bar0_span := u64(0)
+    $bar0_va := u64(0)
+    unsafe {
+        bar0_va = hal.hal_pci_ensure_bar_mapped(
+            bus, dev, func, u8(0), u64(0x4000), u64(0x40000), false,
+            ($&bar0_pa) as *raw u64, ($&bar0_span) as *raw u64
+        )
+    }
+    if bar0_va == u64(0) { << false }
+    hal.hal_pci_disable_intx(bus, dev, func)
+
+    // Controller Reset: GCTL.CRST -> 0 -> 1
+    mmio.write32(bar0_va, HDA_REG_GCTL, u32(0))
+    $spins := 0
+    while spins < 1000000 && (mmio.read32(bar0_va, HDA_REG_GCTL) & u32(1)) != u32(0) {
+        arch.pause()
+        spins += 1
+    }
+    mmio.write32(bar0_va, HDA_REG_GCTL, u32(1))
+    spins = 0
+    while spins < 1000000 && (mmio.read32(bar0_va, HDA_REG_GCTL) & u32(1)) == u32(0) {
+        arch.pause()
+        spins += 1
+    }
+    // Wait for codec presence in STATESTS
+    $statests := u16(0)
+    spins = 0
+    while spins < 500000 {
+        statests = hda_r16(bar0_va, HDA_REG_STATESTS) & u16(0x7FFF)
+        if statests != u16(0) { <- }
+        arch.pause()
+        spins += 1
+    }
+    if statests == u16(0) { << false }
+
+    $cad := u8(0)
+    while cad < u8(15) {
+        if (statests & (u16(1) << u16(cad))) != u16(0) { <- }
+        cad += u8(1)
+    }
+
+    // 18 pages: [0] CORB(0..1K)+RIRB(2K..4K), [1] BDL, [2..17] 64 KiB PCM ring
+    raw_dma := pmm.pmm_alloc_contiguous(2 + HDA_BDL_SLOTS)
+    if raw_dma == u64(0) { << false }
+    dma_pa := hal.hal_dma_kva_to_pa(raw_dma)
+    dma_kva := hal.hal_dma_pa_to_kva(dma_pa)
+    unsafe { mem.memset(usize(dma_kva) as *raw u8, u8(0), (2 + HDA_BDL_SLOTS) * 4096) }
+    hal.hal_dma_sync_for_device(dma_kva, usize((2 + HDA_BDL_SLOTS) * 4096), hal.HAL_DMA_BIDIR)
+
+    gcap := hda_r16(bar0_va, HDA_REG_GCAP)
+    iss := u64((gcap >> u16(8)) & u16(0x0F))
+    osd_va := bar0_va + u64(0x80) + iss * u64(0x20)
+
+    unsafe {
+        g_aud_hw.bus = bus
+        g_aud_hw.dev = dev
+        g_aud_hw.func = func
+        g_aud_hw.hda_bar0_va = bar0_va
+        g_aud_hw.hda_osd_va = osd_va
+        g_aud_hw.hda_dma_raw = raw_dma
+        g_aud_hw.hda_corb_kva = dma_kva
+        g_aud_hw.hda_corb_pa = dma_pa
+        g_aud_hw.hda_rirb_kva = dma_kva + u64(2048)
+        g_aud_hw.hda_rirb_pa = dma_pa + u64(2048)
+        g_aud_hw.hda_bdl_kva = dma_kva + u64(4096)
+        g_aud_hw.hda_bdl_pa = dma_pa + u64(4096)
+        g_aud_hw.hda_pcm_kva = dma_kva + u64(8192)
+        g_aud_hw.hda_pcm_pa = dma_pa + u64(8192)
+        g_aud_hw.hda_corb_wp = u16(0)
+        g_aud_hw.hda_rirb_rp = u16(0)
+        g_aud_hw.hda_cad = cad
+
+        // Stop CORB & RIRB DMA before programming base addresses
+        hda_w8(bar0_va, HDA_REG_CORBCTL, u8(0))
+        hda_w8(bar0_va, HDA_REG_RIRBCTL, u8(0))
+        mmio.write32(bar0_va, HDA_REG_INTCTL, u32(0))
+
+        mmio.write32(bar0_va, HDA_REG_CORBLBASE, u32(g_aud_hw.hda_corb_pa & u64(0xFFFFFFFF)))
+        mmio.write32(bar0_va, HDA_REG_CORBUBASE, u32(g_aud_hw.hda_corb_pa >> u64(32)))
+        hda_w16(bar0_va, HDA_REG_CORBRP, u16(0x8000))
+        hda_w16(bar0_va, HDA_REG_CORBRP, u16(0))
+        hda_w16(bar0_va, HDA_REG_CORBWP, u16(0))
+
+        mmio.write32(bar0_va, HDA_REG_RIRBLBASE, u32(g_aud_hw.hda_rirb_pa & u64(0xFFFFFFFF)))
+        mmio.write32(bar0_va, HDA_REG_RIRBUBASE, u32(g_aud_hw.hda_rirb_pa >> u64(32)))
+        hda_w16(bar0_va, HDA_REG_RIRBWP, u16(0x8000))
+        hda_w16(bar0_va, HDA_REG_RINTCNT, u16(1))
+
+        hda_w8(bar0_va, HDA_REG_CORBCTL, u8(0x02))
+        hda_w8(bar0_va, HDA_REG_RIRBCTL, u8(0x02))
+
+        // Discover AFG -> Audio Output DAC & Output Pin Complex
+        $sub_root := u32(0)
+        $dac_nid := u8(2)
+        $pin_nid := u8(3)
+        if hda_verb_locked(cad, u8(0), u32(0xF0004), ($&sub_root) as *raw u32) {
+            fg_start := int((sub_root >> u32(16)) & u32(0x7F))
+            fg_cnt := int(sub_root & u32(0x7F))
+            $afg_nid := u8(1)
+            $fi := 0
+            while fi < fg_cnt && fi < 8 {
+                nid := u8(fg_start + fi)
+                $fgt := u32(0)
+                if hda_verb_locked(cad, nid, u32(0xF0005), ($&fgt) as *raw u32) && (fgt & u32(0xFF)) == u32(1) {
+                    afg_nid = nid
+                    <-
+                }
+                fi += 1
+            }
+            $dummy := u32(0)
+            _ := hda_verb_locked(cad, afg_nid, u32(0x70500), ($&dummy) as *raw u32)
+            $sub_afg := u32(0)
+            if hda_verb_locked(cad, afg_nid, u32(0xF0004), ($&sub_afg) as *raw u32) {
+                w_start := int((sub_afg >> u32(16)) & u32(0x7F))
+                w_cnt := int(sub_afg & u32(0x7F))
+                $got_dac := false
+                $got_pin := false
+                $wi := 0
+                while wi < w_cnt && wi < 32 {
+                    wnid := u8(w_start + wi)
+                    $wcap := u32(0)
+                    if hda_verb_locked(cad, wnid, u32(0xF0009), ($&wcap) as *raw u32) {
+                        wtype := (wcap >> u32(20)) & u32(0x0F)
+                        if wtype == u32(0x0) && !got_dac {
+                            dac_nid = wnid
+                            got_dac = true
+                        } else if wtype == u32(0x4) && !got_pin {
+                            pin_nid = wnid
+                            got_pin = true
+                        }
+                    }
+                    wi += 1
+                }
+            }
+        }
+        g_aud_hw.hda_dac_nid = dac_nid
+        g_aud_hw.hda_pin_nid = pin_nid
+
+        $r := u32(0)
+        // Configure DAC: Power D0, Stream 1 Channel 0, Format 48kHz 16-bit 2ch
+        _ := hda_verb_locked(cad, dac_nid, u32(0x70500), ($&r) as *raw u32)
+        _ := hda_verb_locked(cad, dac_nid, u32(0x70610), ($&r) as *raw u32)
+        _ := hda_verb_locked(cad, dac_nid, u32(0x20000) | u32(HDA_FMT_48K_S16_2CH), ($&r) as *raw u32)
+        // Configure Output Pin: Power D0, Conn 0, Out+HP Enable, EAPD Enable
+        _ := hda_verb_locked(cad, pin_nid, u32(0x70500), ($&r) as *raw u32)
+        _ := hda_verb_locked(cad, pin_nid, u32(0x70100), ($&r) as *raw u32)
+        _ := hda_verb_locked(cad, pin_nid, u32(0x707C0), ($&r) as *raw u32)
+        _ := hda_verb_locked(cad, pin_nid, u32(0x70C02), ($&r) as *raw u32)
+        hda_apply_codec_volume_locked(90)
+        hda_reset_stream_locked()
+
+        g_aud_hw.backend = xkernel.AUDIO_BACKEND_HDA_PCI
+        g_aud_hw.sample_rate = 48000
+        g_aud_hw.volume_pct = 90
+        g_aud_hw.paused = u8(0)
+        g_aud_hw.ready = u8(1)
+    }
+    << true
+}
+
+fn hda_write_pcm16_locked(src_kva u64, byte_len int) int {
+    unsafe {
+        osd := g_aud_hw.hda_osd_va
+        if osd == u64(0) { << 0 }
+        ring_bytes := HDA_BDL_SLOTS * HDA_BUF_BYTES
+        total := byte_len & -4
+        $to_write := total
+        if to_write > ring_bytes - HDA_BUF_BYTES {
+            to_write = ring_bytes - HDA_BUF_BYTES
+        }
+        if to_write <= 0 { << 0 }
+
+        wpos := int(g_aud_hw.hda_write_pos) % ring_bytes
+        first := ring_bytes - wpos
+        if to_write <= first {
+            dst0 := g_aud_hw.hda_pcm_kva + u64(wpos)
+            aud_copy_scaled_pcm16(dst0, src_kva, to_write, g_aud_hw.volume_pct)
+            hal.hal_dma_sync_for_device(dst0, usize(to_write), hal.HAL_DMA_TO_DEVICE)
+        } else {
+            dst0 := g_aud_hw.hda_pcm_kva + u64(wpos)
+            aud_copy_scaled_pcm16(dst0, src_kva, first, g_aud_hw.volume_pct)
+            hal.hal_dma_sync_for_device(dst0, usize(first), hal.HAL_DMA_TO_DEVICE)
+            rem := to_write - first
+            aud_copy_scaled_pcm16(g_aud_hw.hda_pcm_kva, src_kva + u64(first), rem, g_aud_hw.volume_pct)
+            hal.hal_dma_sync_for_device(g_aud_hw.hda_pcm_kva, usize(rem), hal.HAL_DMA_TO_DEVICE)
+        }
+        g_aud_hw.hda_write_pos = u32((wpos + to_write) % ring_bytes)
+        g_aud_hw.started = u8(1)
+        if g_aud_hw.paused == u8(0) {
+            ctl := mmio.read32(osd, HDA_SD_CTL)
+            if (ctl & u32(0x02)) == u32(0) {
+                mmio.write32(osd, HDA_SD_CTL, (ctl & u32(0x00FFFFFF)) | u32(0x00100002))
+            }
+        }
+        << to_write
+    }
+}
+
+// ===== 3. Unified Public Discovery & Playback API =====
+
+pub fn audio_hw_probe_mmio(mmio_base u64) bool {
+    aud_hw_ensure_lock()
+    unsafe {
+        _g := g_aud_hw.lock.acquire()
+        if g_aud_hw.ready != u8(0) { << true }
+        g_aud_hw.vtr = vt.vtrans_empty()
+        if !vt.vtrans_probe_mmio(mmio_base, vt.VIRTIO_DEV_SND, u32(0), ($&g_aud_hw.vtr) as *raw vt.VirtioTransport) {
+            << false
+        }
+        << vsnd_bringup_from_transport_locked()
+    }
+}
+
+pub fn audio_hw_probe_pci_bdf(bus u8, dev u8, func u8) bool {
+    if !hal.hal_pci_is_available() { << false }
+    aud_hw_ensure_lock()
+    vid := hal.hal_pci_cfg_r16(bus, dev, func, u16(0x00))
+    did := hal.hal_pci_cfg_r16(bus, dev, func, u16(0x02))
+    cls := hal.hal_pci_cfg_r32(bus, dev, func, u16(0x08))
+    cc := u8((cls >> u32(24)) & u32(0xFF))
+    sc := u8((cls >> u32(16)) & u32(0xFF))
+
+    unsafe {
+        _g := g_aud_hw.lock.acquire()
+        if g_aud_hw.ready != u8(0) { << true }
+        if vid == u16(virtio.VIRTIO_PCI_VENDOR) && did == vt.VIRTIO_PCI_MODERN_SND {
+            g_aud_hw.vtr = vt.vtrans_empty()
+            if vt.vtrans_probe_pci_bdf(bus, dev, func, u32(0), false, ($&g_aud_hw.vtr) as *raw vt.VirtioTransport) {
+                g_aud_hw.bus = bus
+                g_aud_hw.dev = dev
+                g_aud_hw.func = func
+                if vsnd_bringup_from_transport_locked() {
+                    << true
+                }
+            }
+        }
+        if cc == u8(0x04) && sc == u8(0x03) {
+            << hda_init_pci_bdf_locked(bus, dev, func)
+        }
+    }
+    << false
+}
+
+pub fn audio_hw_probe_pci() bool {
+    if !hal.hal_pci_is_available() { << false }
+    aud_hw_ensure_lock()
+    unsafe {
+        if g_aud_hw.ready != u8(0) { << true }
+    }
+    $devs := [64]pci.PciDevice{}
+    $cnt := 0
+    unsafe { cnt = hal.hal_pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 64) }
+    $lim := cnt
+    if lim > 64 { lim = 64 }
+    // Pass 1: Prefer VirtIO-Snd 1.2 PCI
+    $i := 0
+    while i < lim {
+        d := devs[i]
+        if d.vendor_id == u16(virtio.VIRTIO_PCI_VENDOR) && d.device_id == vt.VIRTIO_PCI_MODERN_SND {
+            if audio_hw_probe_pci_bdf(d.bus, d.dev, d.func) {
+                << true
+            }
+        }
+        i += 1
+    }
+    // Pass 2: Intel HDA PCIe (`04:03`)
+    i = 0
+    while i < lim {
+        d := devs[i]
+        if d.class_code == u8(0x04) && d.subclass == u8(0x03) {
+            if audio_hw_probe_pci_bdf(d.bus, d.dev, d.func) {
+                << true
+            }
+        }
+        i += 1
+    }
+    << false
+}
+
+pub fn audio_hw_is_ready() bool {
+    unsafe { << g_aud_hw.ready != u8(0) }
+}
+
+pub fn audio_hw_backend() u32 {
+    unsafe {
+        if g_aud_hw.ready == u8(0) { << xkernel.AUDIO_BACKEND_NONE }
+        << g_aud_hw.backend
+    }
+}
+
+pub fn audio_hw_write_pcm16(buf_ptr u64, byte_len int) int {
+    if buf_ptr == u64(0) || byte_len < 4 { << 0 }
+    aud_hw_ensure_lock()
+    unsafe {
+        _g := g_aud_hw.lock.acquire()
+        if g_aud_hw.ready == u8(0) { << 0 }
+        if g_aud_hw.backend == xkernel.AUDIO_BACKEND_VIRTIO_SND {
+            << vsnd_write_pcm16_locked(buf_ptr, byte_len)
+        }
+        if g_aud_hw.backend == xkernel.AUDIO_BACKEND_HDA_PCI {
+            << hda_write_pcm16_locked(buf_ptr, byte_len)
+        }
+    }
+    << 0
+}
+
+pub fn audio_hw_ctl(cmd int, arg int) int {
+    aud_hw_ensure_lock()
+    unsafe {
+        _g := g_aud_hw.lock.acquire()
+        if g_aud_hw.ready == u8(0) {
+            << -19 // -ENODEV
+        }
+        if cmd == AUDIO_HW_CTL_STATUS {
+            << g_aud_hw.volume_pct
+        }
+        if cmd == AUDIO_HW_CTL_SET_VOLUME {
+            $v := arg
+            if v < 0 { v = 0 }
+            if v > 100 { v = 100 }
+            g_aud_hw.volume_pct = v
+            if g_aud_hw.backend == xkernel.AUDIO_BACKEND_HDA_PCI {
+                hda_apply_codec_volume_locked(v)
+            }
+            << v
+        }
+        if cmd == AUDIO_HW_CTL_PAUSE {
+            if arg != 0 { g_aud_hw.paused = u8(1) } else { g_aud_hw.paused = u8(0) }
+            if g_aud_hw.backend == xkernel.AUDIO_BACKEND_VIRTIO_SND {
+                if g_aud_hw.paused != u8(0) && g_aud_hw.started != u8(0) {
+                    _ := vsnd_stream_simple_cmd_locked(VSND_R_PCM_STOP, u32(0))
+                    g_aud_hw.started = u8(0)
+                } else if g_aud_hw.paused == u8(0) && g_aud_hw.started == u8(0) {
+                    if vsnd_stream_simple_cmd_locked(VSND_R_PCM_START, u32(0)) {
+                        g_aud_hw.started = u8(1)
+                    }
+                }
+            } else if g_aud_hw.backend == xkernel.AUDIO_BACKEND_HDA_PCI && g_aud_hw.hda_osd_va != u64(0) {
+                ctl := mmio.read32(g_aud_hw.hda_osd_va, HDA_SD_CTL)
+                if g_aud_hw.paused != u8(0) {
+                    mmio.write32(g_aud_hw.hda_osd_va, HDA_SD_CTL, ctl & u32(0xFFFFFFFD))
+                } else if g_aud_hw.started != u8(0) {
+                    mmio.write32(g_aud_hw.hda_osd_va, HDA_SD_CTL, ctl | u32(0x02))
+                }
+            }
+            << 0
+        }
+        if cmd == AUDIO_HW_CTL_FLUSH {
+            g_aud_hw.paused = u8(0)
+            if g_aud_hw.backend == xkernel.AUDIO_BACKEND_VIRTIO_SND {
+                if g_aud_hw.started != u8(0) {
+                    _ := vsnd_stream_simple_cmd_locked(VSND_R_PCM_STOP, u32(0))
+                }
+                _ := vsnd_stream_simple_cmd_locked(VSND_R_PCM_RELEASE, u32(0))
+                g_aud_hw.started = u8(0)
+                _ := vsnd_stream_simple_cmd_locked(VSND_R_PCM_PREPARE, u32(0))
+                if vsnd_stream_simple_cmd_locked(VSND_R_PCM_START, u32(0)) {
+                    g_aud_hw.started = u8(1)
+                }
+            } else if g_aud_hw.backend == xkernel.AUDIO_BACKEND_HDA_PCI {
+                hda_reset_stream_locked()
+            }
+            << 0
+        }
+        if cmd == AUDIO_HW_CTL_SAMPLE_RATE {
+            << g_aud_hw.sample_rate
+        }
+    }
+    << -22 // -EINVAL
+}

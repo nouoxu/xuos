@@ -1,0 +1,19 @@
+@xuos/drivers/sim
+$freestanding
+$cfg(release)
+
+// Release-Build Driver Simulation Stubs (stripped simulation modules and self-tests).
+
+pub fn drivers_sim_arena_bytes() usize {
+    << usize(0)
+}
+
+pub fn drivers_bind_sim_arena(ptr *raw u8, bytes usize) bool {
+    _ := ptr
+    _ := bytes
+    << true
+}
+
+pub fn self_test() bool {
+    << true
+}

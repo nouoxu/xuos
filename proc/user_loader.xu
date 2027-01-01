@@ -3020,9 +3020,33 @@ pub fn user_spawn_drvhost_async(
         }
     }
     child_ht_id := child_ht.into_raw()
+    $init_a0 := u64(drv_h)
+    $init_a1 := u64(srv_h)
+    $init_a2 := init_mode
+    if abi == u64(4) {
+        init_a0 = USER_XEX_STARTINFO_VA
+        init_a1 = u64(drv_h)
+        init_a2 = u64(srv_h)
+        unsafe {
+            si_pa := x64.vmm_translate(user_pml4, USER_XEX_STARTINFO_VA)
+            if si_pa != u64(0) {
+                si := x64.vmm_phys_to_hhdm(si_pa) as *raw xkernel.XexStartInfo
+                $caps := [16]u64{}
+                caps[0] = u64(drv_h)
+                (*si).bootstrap_chan_h = u64(srv_h)
+                if srv_h > 0 {
+                    caps[1] = u64(srv_h)
+                    (*si).cap_count = u32(2)
+                } else {
+                    (*si).cap_count = u32(1)
+                }
+                (*si).cap_handles = caps
+            }
+        }
+    }
     tid := sched_spawn_user_async(
         path, path_len, user_pml4, entry, user_rsp,
-        u64(drv_h), u64(srv_h), init_mode, u64(4), xkernel.PERSONALITY_XUCORE,
+        init_a0, init_a1, init_a2, u64(4), xkernel.PERSONALITY_XUCORE,
         u32(0), child_ht_id, u32(0), u32(srv_h),
         app_id_ptr, app_id_len, xkernel.CORE_ANY, xkernel.PRIO_NORMAL, true,
         out_pid

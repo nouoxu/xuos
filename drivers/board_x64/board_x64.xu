@@ -72,44 +72,57 @@ fn bx64_vblk_read(priv u32, sector u64, count int, buf *raw u8) int {
 
 fn bx64_vblk_write(priv u32, sector u64, count int, buf *raw u8) int {
     _ := priv
-    if count <= 0 || (buf as usize) == usize(0) {
-        << -1
+    if storage.blk_write_sectors(sector, count, buf) {
+        << count * 512
     }
-    for i in 0:count {
-        src := ((buf as usize) + usize(i * 512)) as *raw u8
-        if !storage.blk_write_sector(sector + u64(i), src) {
-            << -1
-        }
-    }
-    << count * 512
+    << -1
 }
 
 fn bx64_nvme_read(priv u32, sector u64, count int, buf *raw u8) int {
     _ := priv
-    if count <= 0 || (buf as usize) == usize(0) {
-        << -1
+    if storage.nvme_read_sectors(sector, count, buf) {
+        << count * 512
     }
-    for i in 0:count {
-        dst := ((buf as usize) + usize(i * 512)) as *raw u8
-        if !storage.nvme_read_sector(sector + u64(i), dst) {
-            << -1
-        }
-    }
-    << count * 512
+    << -1
 }
 
 fn bx64_nvme_write(priv u32, sector u64, count int, buf *raw u8) int {
     _ := priv
-    if count <= 0 || (buf as usize) == usize(0) {
-        << -1
+    if storage.nvme_write_sectors(sector, count, buf) {
+        << count * 512
     }
-    for i in 0:count {
-        src := ((buf as usize) + usize(i * 512)) as *raw u8
-        if !storage.nvme_write_sector(sector + u64(i), src) {
-            << -1
-        }
+    << -1
+}
+
+fn bx64_nvme_flush(priv u32) bool {
+    _ := priv
+    << storage.nvme_flush()
+}
+
+fn bx64_nvme_rw_sg_pa(req *raw drivers.ClassBlkSgReq) bool {
+    unsafe {
+        << storage.nvme_rw_sg_pa((*req).is_write, (*req).sector, (*req).count, (*req).pa_list, (*req).npages)
     }
-    << count * 512
+}
+
+fn bx64_nvme_unbind_user(dev_id u16) bool {
+    _ := dev_id
+    << storage.nvme_quiesce_for_user_host()
+}
+
+fn bx64_nvme_rebind_kernel(dev_id u16) bool {
+    _ := dev_id
+    << storage.nvme_reclaim_kernel()
+}
+
+fn bx64_rng_unbind_user(dev_id u16) bool {
+    _ := dev_id
+    << entropy.rng_quiesce_for_user_host()
+}
+
+fn bx64_rng_rebind_kernel(dev_id u16) bool {
+    _ := dev_id
+    << entropy.rng_reclaim_kernel()
 }
 
 fn bx64_ahci_read(priv u32, sector u64, count int, buf *raw u8) int {
@@ -330,7 +343,11 @@ fn bx64_probe_nvme(dev *raw drivers.DeviceNode) int {
     }
     n := "nvme0n1"
     unsafe {
-        _ := drivers.global_class_register_blk((*dev).id, &n, u32(512), storage.nvme_capacity_sectors(), drivers.BLK_FLAG_NVME, u32(0), (bx64_nvme_read) as *raw u8, (bx64_nvme_write) as *raw u8, 0 as *raw u8)
+        bidx := drivers.global_class_register_blk((*dev).id, &n, u32(512), storage.nvme_capacity_sectors(), drivers.BLK_FLAG_NVME, u32(0), (bx64_nvme_read) as *raw u8, (bx64_nvme_write) as *raw u8, (bx64_nvme_flush) as *raw u8)
+        if bidx >= 0 {
+            _ := drivers.global_class_bind_blk_sg(bidx, (bx64_nvme_rw_sg_pa) as *raw u8)
+        }
+        _ := drivers.global_devmgr_register_handover_hooks((*dev).id, (bx64_nvme_unbind_user) as *raw u8, (bx64_nvme_rebind_kernel) as *raw u8)
     }
     << 0
 }
@@ -386,6 +403,7 @@ fn bx64_probe_virtio_rng(dev *raw drivers.DeviceNode) int {
     n := "hwrng0"
     unsafe {
         _ := drivers.global_class_register_rng((*dev).id, &n, u32(0), (bx64_rng_read) as *raw u8)
+        _ := drivers.global_devmgr_register_handover_hooks((*dev).id, (bx64_rng_unbind_user) as *raw u8, (bx64_rng_rebind_kernel) as *raw u8)
     }
     << 0
 }
@@ -449,12 +467,14 @@ fn bx64_pci_node_name(d &pci.PciDevice) string {
         if d.device_id == u16(0x1000) || d.device_id == u16(0x1041) { << "virtio-net-pci" }
         if d.device_id == u16(0x1050) { << "virtio-gpu-pci" }
         if d.device_id == u16(0x1052) { << "virtio-tablet-pci" }
+        if d.device_id == u16(0x1059) { << "virtio-snd-pci" }
         if d.device_id == u16(0x1009) || d.device_id == u16(0x1049) { << "virtio-9p-share" }
         if d.device_id == u16(0x1005) || d.device_id == u16(0x1044) { << "virtio-rng-pci" }
     }
     if d.class_code == u8(0x01) && d.subclass == u8(0x08) { << "nvme-pcie" }
     if d.class_code == u8(0x01) && d.subclass == u8(0x06) { << "ahci-sata" }
     if d.class_code == u8(0x04) && d.subclass == u8(0x01) { << "intel-ac97-pcm" }
+    if d.class_code == u8(0x04) && d.subclass == u8(0x03) { << "intel-hda-pci" }
     if d.class_code == u8(0x0C) && d.subclass == u8(0x03) && d.prog_if == u8(0x30) { << "pci-xhci-usb3" }
     if d.class_code == u8(0x06) && d.subclass == u8(0x00) { << "pci-host-dev" }
     if d.class_code == u8(0x06) && d.subclass == u8(0x01) { << "pci-isa-bridge" }
@@ -771,6 +791,10 @@ pub fn board_x64_discover_and_probe(pd_root u8, pd_pcie u8, pd_disp u8, pd_vio u
 
     n_ac97 := "intel-ac97-pcm"
     bx64_reg_pci_class(&n_ac97, drivers.DRV_CLASS_AUDIO, u8(0x04), u8(0x01), u8(0x00), false, drivers.DRV_CAP_DMA | drivers.DRV_CAP_LOW_POWER, drivers.DRV_MOD_FLAG_LOW_POWER, u8(60), u16(110), (bx64_probe_ac97) as *raw u8)
+    n_vsnd := "virtio-snd-pci"
+    bx64_reg_pci_id(&n_vsnd, drivers.BUS_VIRTIO, drivers.DRV_CLASS_AUDIO, u16(0x1AF4), u16(0x1059), drivers.DRV_CAP_DMA | drivers.DRV_CAP_LOW_POWER, drivers.DRV_MOD_FLAG_LOW_POWER, u8(70), u16(110), (bx64_probe_ac97) as *raw u8)
+    n_hda := "intel-hda-pci"
+    bx64_reg_pci_class(&n_hda, drivers.DRV_CLASS_AUDIO, u8(0x04), u8(0x03), u8(0x00), false, drivers.DRV_CAP_DMA | drivers.DRV_CAP_LOW_POWER, drivers.DRV_MOD_FLAG_LOW_POWER, u8(65), u16(110), (bx64_probe_ac97) as *raw u8)
 
     n_v9p := "virtio-9p-share"
     bx64_reg_pci_id(&n_v9p, drivers.BUS_VIRTIO, drivers.DRV_CLASS_STORAGE, u16(0x1AF4), u16(0x1009), drivers.DRV_CAP_DMA, u8(0), u8(65), u16(111), (bx64_probe_virtio_9p) as *raw u8)
@@ -822,7 +846,7 @@ pub fn board_x64_discover_and_probe(pd_root u8, pd_pcie u8, pd_disp u8, pd_vio u
         out.id_net = int(tmp_dn.reg_drv_id)
         out.net_ok = true
     }
-    if bx64_find_active(&n_ac97, $&tmp_dn) {
+    if bx64_find_active(&n_ac97, $&tmp_dn) || bx64_find_active(&n_vsnd, $&tmp_dn) || bx64_find_active(&n_hda, $&tmp_dn) {
         out.dev_aud = tmp_dn.id
         out.id_aud = int(tmp_dn.reg_drv_id)
         out.aud_ok = true

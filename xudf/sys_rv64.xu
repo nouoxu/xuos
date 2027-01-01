@@ -1,0 +1,56 @@
+@xuos/xudf
+$riscv64
+$freestanding
+
+#core/arch
+
+@naked
+@export("xudf_rv64_syscall5_asm")
+pub fn xudf_rv64_syscall5_asm() {
+    unsafe {
+        // mv a7,a0 ; mv a0,a1 ; mv a1,a2 ; mv a2,a3 ; mv a3,a4 ; mv a4,a5 ; ecall ; ret
+        asm(".u32 0x00050893; .u32 0x00058513; .u32 0x00060593; .u32 0x00068613; .u32 0x00070693; .u32 0x00078713; .u32 0x00000073; .u32 0x00008067")
+    }
+}
+
+extern "C" fn xudf_rv64_ecall5(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 = "xudf_rv64_syscall5_asm"
+
+fn xudf_sys0(nr u64) u64 {
+    unsafe { << xudf_rv64_ecall5(nr, u64(0), u64(0), u64(0), u64(0), u64(0)) }
+}
+
+fn xudf_sys1(nr u64, a0 u64) u64 {
+    unsafe { << xudf_rv64_ecall5(nr, a0, u64(0), u64(0), u64(0), u64(0)) }
+}
+
+fn xudf_sys2(nr u64, a0 u64, a1 u64) u64 {
+    unsafe { << xudf_rv64_ecall5(nr, a0, a1, u64(0), u64(0), u64(0)) }
+}
+
+fn xudf_sys3(nr u64, a0 u64, a1 u64, a2 u64) u64 {
+    unsafe { << xudf_rv64_ecall5(nr, a0, a1, a2, u64(0), u64(0)) }
+}
+
+fn xudf_sys4(nr u64, a0 u64, a1 u64, a2 u64, a3 u64) u64 {
+    unsafe { << xudf_rv64_ecall5(nr, a0, a1, a2, a3, u64(0)) }
+}
+
+fn xudf_sys5(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
+    unsafe { << xudf_rv64_ecall5(nr, a0, a1, a2, a3, a4) }
+}
+
+pub fn fence_mb() {
+    arch.mb()
+}
+
+pub fn fence_rmb() {
+    arch.rmb()
+}
+
+pub fn fence_wmb() {
+    arch.wmb()
+}
+
+pub fn cpu_pause() {
+    arch.pause()
+}
