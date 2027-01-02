@@ -8,22 +8,22 @@
   "license": "Xu Commercial License 1.0",
   "accent_dark": "#FF385C",
   "short_title": {
-    "en": "Multi-Arch Capability Microkernel in Xu",
-    "zh": "基于 Xu 的多架构能力微内核操作系统"
+    "en": "Lightweight, Security-First OS for Desktop, Mobile & Embedded",
+    "zh": "面向桌面、移动、服务器与嵌入式的轻量安全操作系统"
   },
   "eyebrow": {
-    "en": "v{{version}} · Xu SDK v{{xu_sdk}} · Multi-Arch Capability Microkernel · Zero GC",
-    "zh": "v{{version}} · Xu SDK v{{xu_sdk}} · 多架构能力微内核 · 零 GC"
+    "en": "v{{version}} · Strict Isolation · Built-In Desktop · Multi-Device",
+    "zh": "v{{version}} · 严格隔离 · 自带桌面套件 · 跨多类硬件"
   },
   "headline_html": {
     "en": "XU<span class=\"accent\">OS</span>",
     "zh": "XU<span class=\"accent\">OS</span>"
   },
   "tagline": {
-    "en": "Freestanding Zero-GC capability microkernel OS in Xu across x86_64, ARM64, and RISC-V/MCU.",
-    "zh": "基于 Xu 独立编译的零 GC 能力微内核操作系统，覆盖 x86_64、ARM64 与 RISC-V/MCU。"
+    "en": "A lightweight, security-first operating system spanning desktops, phones, servers, and embedded boards — with strict app isolation and cross-OS app compatibility.",
+    "zh": "轻量、安全优先的操作系统，覆盖桌面、手机、服务器与嵌入式设备 —— 严格隔离更稳定，并兼容多平台软件。"
   },
-  "og_badges": ["x86_64 / ARM64 / RV64", "ESP32-P4 / RV32", "11 Daemons", "Zero GC"],
+  "og_badges": ["Security First", "Built-In Desktop", "6 Device Types", "Cross-OS Apps"],
   "mark_path": "/assets/xu_classic.svg",
   "favicon_path": "/assets/favicon.svg",
   "nav": [
@@ -40,109 +40,109 @@
   "showcase": {
     "type": "gallery",
     "title": {
-      "en": "XUOS Studio · QEMU 1280×800 Live Captures",
-      "zh": "XUOS Studio · QEMU 1280×800 实机画面"
+      "en": "XUOS Desktop Preview",
+      "zh": "XUOS 桌面实机画面"
     },
     "items": [
       {
         "label": { "en": "Desktop & Left Dock", "zh": "桌面与左侧 Dock" },
         "image": "/assets/showcase-desktop.webp",
         "alt": {
-          "en": "XUOS v0.83.2 1280×800 Ring 3 desktop compositor with auto-hide Left Dock",
-          "zh": "QEMU 中实机运行的 XUOS v0.83.2 1280×800 Ring 3 桌面与左侧 Dock"
+          "en": "XUOS v0.83.2 1280×800 desktop with auto-hide Left Dock",
+          "zh": "XUOS v0.83.2 1280×800 桌面与自动隐藏左侧 Dock"
         },
         "caption": {
-          "en": "Adaptive Ring 3 compositor with custom XU Folio icon, auto-hide & drag-reorder Left Dock, and XU Dot-Grid wallpaper.",
-          "zh": "自适应分辨率 Ring 3 桌面合成器：原创 XU 归藏图标、左侧自动隐藏与拖拽重排 Dock、XU 点阵曜石壁纸。"
+          "en": "Clean desktop with an auto-hiding, drag-to-reorder Left Dock and crisp visual layout.",
+          "zh": "清爽自适应桌面，配备左侧自动隐藏、可拖拽排序 Dock 与精致壁纸。"
         },
-        "tags": ["1280×800", "Left Auto-Hide Dock", "XU Dot-Grid"]
+        "tags": ["Clean Desktop", "Auto-Hide Dock", "Drag to Reorder"]
       },
       {
-        "label": { "en": "Workspaces & /bin/xu", "zh": "工作区与原生编译" },
+        "label": { "en": "Workspaces & Apps", "zh": "工作区与日常应用" },
         "image": "/assets/showcase-workspaces.webp",
         "alt": {
-          "en": "XUOS v0.83.2 Dev workspace with Prompt running /bin/xu and bottom workspace switcher",
-          "zh": "XUOS v0.83.2 Dev 工作区：Prompt 运行原生 /bin/xu 与底部三工作区切换栏"
+          "en": "XUOS v0.83.2 workspace running terminal and code editor",
+          "zh": "XUOS v0.83.2 开发工作区：终端与编辑器协同工作"
         },
         "caption": {
-          "en": "Auto-hide 3-workspace switcher paired with Prompt and Forge IDE compiling & running native Xu programs via /bin/xu.",
-          "zh": "底部自动隐藏三工作区切换栏，联动令台终端与天工 IDE 直接调用内置 /bin/xu 编译运行。"
+          "en": "Switch smoothly between 3 workspaces with built-in terminal and code editor ready for development.",
+          "zh": "底部三工作区快捷切换，内置终端与编辑器，开机即可写代码和运行程序。"
         },
-        "tags": ["3 Workspaces", "Prompt + Forge", "Native /bin/xu"]
+        "tags": ["3 Workspaces", "Prompt + Forge", "Dev Ready"]
       },
       {
         "label": { "en": "System Settings", "zh": "六分类系统设置" },
         "image": "/assets/showcase-settings.webp",
         "alt": {
-          "en": "XUOS v0.83.2 6-tab System Settings panel configuring Left Dock and desktop behavior",
-          "zh": "XUOS v0.83.2 六分类系统设置面板配置左侧 Dock 与桌面行为"
+          "en": "XUOS v0.83.2 6-tab System Settings panel",
+          "zh": "XUOS v0.83.2 六分类系统设置面板"
         },
         "caption": {
-          "en": "Categorized 6-tab System Settings configuring Left Dock Auto-Hide/Smart Dodge, Workspaces, Aero Snap, and Shortcuts.",
-          "zh": "六分类系统设置中心，一站式配置左侧 Dock 自动隐藏/智能避让、工作区、窗口贴靠与图标布局。"
+          "en": "Organized 6-tab System Settings for Dock behavior, workspaces, window snapping, and shortcuts.",
+          "zh": "六分类系统设置中心，一站管理左侧 Dock、工作区、窗口贴靠与快捷键。"
         },
-        "tags": ["6-Tab Settings", "Drag-to-Reorder", "Aero Snap"]
+        "tags": ["6-Tab Settings", "Window Snap", "Easy Control"]
       },
       {
-        "label": { "en": "XuInstaller", "zh": "图形磁盘安装器" },
+        "label": { "en": "Graphical Installer", "zh": "图形磁盘安装器" },
         "image": "/assets/showcase-installer.webp",
         "alt": {
-          "en": "XUOS v0.83.2 XuInstaller graphical disk installer for GPT and XuFS v5",
-          "zh": "XUOS v0.83.2 XuInstaller 图形化磁盘安装器（GPT 与 XuFS v5）"
+          "en": "XUOS v0.83.2 graphical disk installer",
+          "zh": "XUOS v0.83.2 图形化磁盘安装器"
         },
         "caption": {
-          "en": "Graphical EL0/Ring-3 XuInstaller handling GPT partitioning, FAT32 EFI shim, XuFS v5 formatting, and cold-boot setup.",
-          "zh": "原生图形化 XuInstaller 安装向导，支持一键完成 GPT 分区、FAT32 引导区与 XuFS v5 系统盘部署。"
+          "en": "Friendly step-by-step graphical installer for setting up disks and booting XUOS easily.",
+          "zh": "直观的图形化安装向导，轻松完成磁盘准备与系统安装。"
         },
-        "tags": ["GPT + XuFS v5", "UEFI / BIOS", "Live ISO"]
+        "tags": ["Guided Setup", "Bootable ISO", "Simple Install"]
       }
     ]
   },
   "metrics": [
-    { "value": "6-Layer", "label": { "en": "Acyclic Microkernel", "zh": "6 层隔离内核" } },
-    { "value": "11 Daemons", "label": { "en": "Userspace Governance", "zh": "守护进程" } },
-    { "value": "6 Arches", "label": { "en": "x64 · ARM64 · RV64 · P4 · RV32 · M4", "zh": "6 大硬件架构" } },
-    { "value": "3 Bridges", "label": { "en": "Linux · macOS · Windows", "zh": "三大兼容 ABI 桥" } }
+    { "value": "Isolated", "label": { "en": "Safer Apps & Auto-Recovery", "zh": "隔离运行更稳更安全" } },
+    { "value": "11 Services", "label": { "en": "Separated System Services", "zh": "独立监管系统服务" } },
+    { "value": "6 Targets", "label": { "en": "Desktop · Mobile · Embedded", "zh": "桌面 / 移动 / 嵌入式" } },
+    { "value": "3 OSes", "label": { "en": "Linux · macOS · Windows Apps", "zh": "兼容三大系统软件" } }
   ],
   "cards": [
     {
-      "kicker": { "en": "Microkernel", "zh": "能力微内核" },
-      "title": { "en": "XuCore 6-Layer Core", "zh": "HandleTable 与零拷贝 IPC" },
+      "kicker": { "en": "Reliability", "zh": "稳定可靠" },
+      "title": { "en": "Faults Stay Contained", "zh": "单一故障不拖垮整机" },
       "body_html": {
-        "en": "Explicit capability handles, Vmo memory objects, SQPOLL XuRing, and XuDF driver isolation.",
-        "zh": "基于 HandleTable 能力模型、Vmo 内存对象、XuRing 与 XuDF 驱动隔离。"
+        "en": "Drivers and apps run with strict least-privilege permissions so crashes stay isolated instead of taking down the whole OS.",
+        "zh": "驱动与应用按最小权限运行，即使某个组件出错也不会波及整个系统。"
       },
-      "tags": ["HandleTable", "SQPOLL XuRing", "XuDF"],
+      "tags": ["Least Privilege", "Isolated Drivers", "Fast"],
       "href": "/docs/kernel/"
     },
     {
-      "kicker": { "en": "Ring 3 Daemons", "zh": "用户态治理" },
-      "title": { "en": "11 Supervised Daemons", "zh": "XuHerald 与后量子守护" },
+      "kicker": { "en": "Self-Healing", "zh": "安全守护" },
+      "title": { "en": "Independent System Services", "zh": "11 项服务独立监管与加密" },
       "body_html": {
-        "en": "PID-1 XuHerald oversees Display, Net, ML-KEM-768 XuXunpD, Audio, Power, and Portal.",
-        "zh": "PID-1 XuHerald 统一监管显示、网络、ML-KEM-768 加密与电源服务。"
+        "en": "Display, networking, audio, power, updates, and credentials run separately with automatic restart and encrypted cross-device links.",
+        "zh": "显示、网络、音频、电源、应用更新与凭据彼此独立，异常自动恢复并支持加密跨端连接。"
       },
-      "tags": ["XuHerald", "ML-KEM-768", "XuDisplayD"],
+      "tags": ["Auto-Restart", "Encrypted", "Signed Apps"],
       "href": "/docs/driver-management/"
     },
     {
-      "kicker": { "en": "Cross-OS ABI", "zh": "跨系统兼容" },
-      "title": { "en": "ELF64, Mach-O & PE32+", "zh": "Linux / macOS / Windows 桥" },
+      "kicker": { "en": "Compatibility", "zh": "软件兼容" },
+      "title": { "en": "Run Linux, macOS & Windows Apps", "zh": "兼容 Linux / macOS / Windows 软件" },
       "body_html": {
-        "en": "Runs Static-PIE Linux ELF64, macOS Mach-O / XNU Darwin core, and Windows <code>.sys</code> drivers.",
-        "zh": "兼容 Static-PIE ELF64、Mach-O / XNU 核心与 Windows PE32+ / <code>.sys</code> 驱动。"
+        "en": "Keep using familiar apps and drivers alongside native XUOS software under consistent permission controls.",
+        "zh": "在统一权限保护下运行原有 Linux、macOS 与 Windows 应用，降低切换成本。"
       },
-      "tags": ["ELF64", "Mach-O", ".xex SHA-256"],
+      "tags": ["Linux Apps", "macOS Apps", "Windows Apps"],
       "href": "/docs/foreign-drivers/"
     },
     {
-      "kicker": { "en": "Desktop & MCU", "zh": "全端目标" },
-      "title": { "en": "Bootable ISOs, XuInstaller & 6 Arches", "zh": "双架构 ISO、安装器与 6 架构" },
+      "kicker": { "en": "Ready to Use", "zh": "开箱即用" },
+      "title": { "en": "Bootable ISO, Installer & Desktop", "zh": "可启动镜像、安装器与全端覆盖" },
       "body_html": {
-        "en": "Hybrid BIOS/UEFI x86_64 &amp; UEFI AArch64 ISOs, XuFS v5 native boot, <code>XuInstaller.xapp</code>, and 6-arch QEMU tests.",
-        "zh": "支持 BIOS/UEFI 双架构可启动 ISO、XuFS v5 原生启动、<code>XuInstaller.xapp</code> 与 6 架构 QEMU 验证。"
+        "en": "Includes bootable ISOs, a friendly graphical installer, everyday desktop apps, and support from PCs to tiny embedded boards.",
+        "zh": "提供可启动 ISO 镜像、图形安装向导与日常桌面应用套件，从电脑到小型开发板全覆盖。"
       },
-      "tags": ["XuFS v5 ISO", "XuInstaller", "6 Arches"],
+      "tags": ["Live ISO", "Graphical Setup", "6 Targets"],
       "href": "/targets/"
     }
   ],

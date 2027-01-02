@@ -5,8 +5,8 @@
 <h1 align="center">XUOS</h1>
 
 <p align="center">
-  <b>Freestanding Zero-GC Capability Microkernel Operating System Written in Xu</b><br>
-  <sub>One 6-layer codebase targeting Desktop, Mobile, Server, and Embedded hardware — x86_64, AArch64, RISC-V 64, ESP32-P4, RISC-V 32, and Cortex-M4.</sub>
+  <b>Lightweight, Security-First Operating System for Desktop, Mobile, Server &amp; Embedded Devices</b><br>
+  <sub>Strict app and driver isolation, a clean built-in desktop with everyday apps, and compatibility with Linux, macOS, and Windows software — built with Xu.</sub>
 </p>
 
 <p align="center">
@@ -23,7 +23,17 @@
 
 ---
 
-**XUOS** (`xuos`, `v0.83.2`) is a multi-architecture capability microkernel operating system built in **Xu (`Xu v0.21.12+`, `--profile=freestanding`)** with no garbage collector, no external kernel runtime dependencies, and strict compiler-enforced package boundaries across 319 `.xu` source files and 51 physical packages.
+**XUOS** (`xuos`, `v0.83.2`) is a lightweight, security-first operating system designed to run from desktop PCs and phones to servers and tiny microcontrollers — keeping drivers and apps strictly isolated so a single fault cannot crash or compromise the whole machine.
+
+## What XUOS Is For & Key Advantages
+
+- **Strong isolation & better reliability**: Graphics, networking, audio, packaging, and drivers run as separate restricted services that recover automatically if one fails — keeping the system responsive and safer by default.
+- **Ready-to-use desktop & everyday apps**: Boots straight into a clean desktop with workspaces, an auto-hiding dock, window snapping, unified Settings, a graphical disk installer, browser, file manager, code editor, and terminal.
+- **Run software you already rely on**: Compatible with Linux, macOS, and Windows programs alongside native apps, all protected by the same permission controls.
+- **One system from PCs to microcontrollers**: Runs across desktop/server CPUs (`x86_64`, `AArch64`, `RISC-V 64`) and small embedded boards (`ESP32-P4`, `RISC-V 32`, `Cortex-M4`).
+- **Lightweight & predictable**: Built with **Xu (`Xu v0.21.12+`, `--profile=freestanding`)** with no garbage collector pauses and minimal system overhead across 358 `.xu` source files and 56 physical packages.
+
+> Technical architecture details below are provided for contributors and system builders.
 
 The kernel (`@xuos/xkernel`, `@xuos/proc`, `@xuos/hal`, `@xuos/drivers`) provides capability-scoped objects (`HandleTable`, 3-tier `256 MiB` Radix `Vmo`, `XuChannel`, `WaitSet`, `XuRing` SQPOLL, `DmaFence`, `IommuDomain`), while 11 isolated userspace `.xapp` system daemons governed by **PID-1 `XuHerald`** host compositing, networking, cross-device XUNP transport, hybrid-signed package lifecycle, keychain/security agent services, audio mixing, power, and portal policy enforcement outside Ring 0 / EL1.
 
