@@ -1,0 +1,520 @@
+@xuos/drivers/usb
+$freestanding
+
+// xHCI USB3 Debug Capability (DbC, Extended Cap ID = 10, xHCI Specification Rev 1.2 §7.6).
+// Enables zero-dongle SuperSpeed serial console & boot-log replay directly to a host debugger
+// when armed AFTER initial root-port scan (so DbC never steals the boot USB flash drive port).
+// Zero DMA frames are allocated when hardware lacks Extended Cap ID 10 (e.g. QEMU qemu-xhci).
+
+#core/arch
+#core/mem
+#core/sync
+#xuos/hal
+pmm #xuos/hal/pmm
+
+const XHCI_EXT_CAP_DBC = u32(10)
+
+// Register offsets relative to DbC capability base (xHCI §7.6.8)
+const DBC_REG_DCID     = u64(0x00)
+const DBC_REG_DCDB     = u64(0x04)
+const DBC_REG_DCERSTSZ = u64(0x08)
+const DBC_REG_DCERSTBA = u64(0x10)
+const DBC_REG_DCERDP   = u64(0x18)
+const DBC_REG_DCCTRL   = u64(0x20)
+const DBC_REG_DCST     = u64(0x24)
+const DBC_REG_DCPORTSC = u64(0x28)
+const DBC_REG_DCCP     = u64(0x30)
+const DBC_REG_DCDD1    = u64(0x38)
+const DBC_REG_DCDD2    = u64(0x3C)
+
+const DBC_CTRL_DCR = u32(1)          // Debug Capability Run (Configured by Host)
+const DBC_CTRL_LSE = u32(1 << 1)     // Link Status Event Enable
+const DBC_CTRL_DRC = u32(1 << 4)     // DbC Reset Change (RW1C)
+const DBC_CTRL_DCE = u32(0x80000000) // Debug Capability Enable
+
+const DBC_DB_OUT_EP = u32(0x0000)    // Target 0: Bulk OUT (Host -> Target)
+const DBC_DB_IN_EP  = u32(0x0100)    // Target 1: Bulk IN  (Target -> Host)
+
+const DBC_TX_RING_CAP = 8192
+const DBC_RX_RING_CAP = 1024
+
+struct UsbDbcProbe {
+    has_dbc u8
+    pad0 u8
+    pad1 u16
+    cap_off u32
+    dcid u32
+    dcctrl u32
+    dcst u32
+    dcportsc u32
+}
+
+struct UsbDbcState {
+    armed u8
+    configured u8
+    out_primed u8
+    tx_inflight u8
+    ci int
+    dbc_va u64
+    dma_raw u64
+    ctx_kva u64
+    evt_kva u64
+    out_ring_kva u64
+    in_ring_kva u64
+    rx_buf_kva u64
+    tx_buf_kva u64
+    evt_idx u32
+    evt_ccs u32
+    out_idx u32
+    out_pcs u32
+    in_idx u32
+    in_pcs u32
+    out_trb_pa u64
+    in_trb_pa u64
+    replay_ptr *raw u8
+    replay_len int
+    replay_off int
+    replay_pending u8
+}
+
+static $g_dbc_probes [MAX_XHCI_CTRLS]UsbDbcProbe
+static $g_dbc UsbDbcState
+static $g_dbc_tx_ring [DBC_TX_RING_CAP]u8
+static $g_dbc_tx_head u32 = u32(0)
+static $g_dbc_tx_tail u32 = u32(0)
+static $g_dbc_rx_ring [DBC_RX_RING_CAP]u8
+static $g_dbc_rx_head u32 = u32(0)
+static $g_dbc_rx_tail u32 = u32(0)
+static $g_dbc_io_lock sync.IrqSpinlock
+static $g_dbc_io_lock_init u8 = u8(0)
+static $g_dbc_poll_busy u32 = u32(0)
+
+fn dbc_ensure_lock() {
+    unsafe {
+        if g_dbc_io_lock_init == u8(0) {
+            g_dbc_io_lock = sync.irq_spinlock_new()
+            g_dbc_io_lock_init = u8(1)
+        }
+    }
+}
+
+fn dbc_record_cap(ci int, bar0_va u64, hcc1 u32) {
+    if ci < 0 || ci >= MAX_XHCI_CTRLS || bar0_va == u64(0) { << }
+    unsafe {
+        g_dbc_probes[ci] = UsbDbcProbe{
+            has_dbc: u8(0), pad0: u8(0), pad1: u16(0),
+            cap_off: u32(0), dcid: u32(0), dcctrl: u32(0), dcst: u32(0), dcportsc: u32(0)
+        }
+        xecp := u64((hcc1 >> u32(16)) & u32(0xFFFF)) * u64(4)
+        if xecp == u64(0) { << }
+        $off := xecp
+        $hops := 0
+        while hops < 64 {
+            cap := xhci_r32(bar0_va, off)
+            if cap == u32(0xFFFFFFFF) || cap == u32(0) { <- }
+            cid := cap & u32(0xFF)
+            nxt := u64((cap >> u32(8)) & u32(0xFF)) * u64(4)
+            if cid == XHCI_EXT_CAP_DBC {
+                dva := bar0_va + off
+                g_dbc_probes[ci] = UsbDbcProbe{
+                    has_dbc: u8(1), pad0: u8(0), pad1: u16(0),
+                    cap_off: u32(off),
+                    dcid: xhci_r32(dva, DBC_REG_DCID),
+                    dcctrl: xhci_r32(dva, DBC_REG_DCCTRL),
+                    dcst: xhci_r32(dva, DBC_REG_DCST),
+                    dcportsc: xhci_r32(dva, DBC_REG_DCPORTSC)
+                }
+                <<
+            }
+            if nxt == u64(0) { <- }
+            off += nxt
+            hops += 1
+        }
+    }
+}
+
+pub fn xhci_dbc_probe_info(
+    ci int,
+    out_off *raw u32,
+    out_dcid *raw u32,
+    out_ctrl *raw u32,
+    out_st *raw u32,
+    out_portsc *raw u32
+) bool {
+    if ci < 0 || ci >= MAX_XHCI_CTRLS { << false }
+    unsafe {
+        if g_dbc_probes[ci].has_dbc == u8(0) { << false }
+        $ctrl := g_dbc_probes[ci].dcctrl
+        $st := g_dbc_probes[ci].dcst
+        $psc := g_dbc_probes[ci].dcportsc
+        if ci < g_xhci_cnt && g_xhcis[ci].ready != 0 {
+            dva := g_xhcis[ci].bar0_va + u64(g_dbc_probes[ci].cap_off)
+            ctrl = xhci_r32(dva, DBC_REG_DCCTRL)
+            st = xhci_r32(dva, DBC_REG_DCST)
+            psc = xhci_r32(dva, DBC_REG_DCPORTSC)
+        }
+        if (out_off as usize) != usize(0) { *out_off = g_dbc_probes[ci].cap_off }
+        if (out_dcid as usize) != usize(0) { *out_dcid = g_dbc_probes[ci].dcid }
+        if (out_ctrl as usize) != usize(0) { *out_ctrl = ctrl }
+        if (out_st as usize) != usize(0) { *out_st = st }
+        if (out_portsc as usize) != usize(0) { *out_portsc = psc }
+    }
+    << true
+}
+
+pub fn xhci_dbc_is_armed() bool {
+    unsafe { << g_dbc.armed != u8(0) }
+}
+
+pub fn xhci_dbc_is_configured() bool {
+    unsafe { << g_dbc.armed != u8(0) && g_dbc.configured != u8(0) }
+}
+
+pub fn xhci_dbc_set_boot_log(ptr *raw u8, len int) {
+    dbc_ensure_lock()
+    unsafe {
+        _g := g_dbc_io_lock.acquire()
+        g_dbc.replay_ptr = ptr
+        g_dbc.replay_len = len
+        g_dbc.replay_off = 0
+        if (ptr as usize) != usize(0) && len > 0 {
+            g_dbc.replay_pending = u8(1)
+        }
+    }
+}
+
+fn dbc_write_utf16_str(dst_kva u64, ascii string) u32 {
+    total := 2 + ascii.len * 2
+    unsafe {
+        *(usize(dst_kva) as *raw u8) = u8(total & 0xFF)
+        *(usize(dst_kva + u64(1)) as *raw u8) = u8(3) // USB_DT_STRING
+        for i in 0:ascii.len {
+            *(usize(dst_kva + u64(2 + i * 2)) as *raw u8) = u8(ascii[i] & 255)
+            *(usize(dst_kva + u64(3 + i * 2)) as *raw u8) = u8(0)
+        }
+    }
+    << u32(total)
+}
+
+fn dbc_reset_rings_locked() {
+    unsafe {
+        mem.memset(usize(g_dbc.evt_kva) as *raw u8, u8(0), 4096)
+        g_dbc.evt_idx = u32(0)
+        g_dbc.evt_ccs = u32(1)
+        g_dbc.out_idx = u32(0)
+        g_dbc.out_pcs = u32(1)
+        g_dbc.in_idx = u32(0)
+        g_dbc.in_pcs = u32(1)
+        g_dbc.out_trb_pa = u64(0)
+        g_dbc.in_trb_pa = u64(0)
+        g_dbc.out_primed = u8(0)
+        g_dbc.tx_inflight = u8(0)
+        hal.hal_dma_sync_for_device(g_dbc.evt_kva, usize(4096), hal.HAL_DMA_BIDIR)
+        xhci_w64(g_dbc.dbc_va, DBC_REG_DCERDP, hal.hal_dma_kva_to_pa(g_dbc.evt_kva))
+    }
+}
+
+fn dbc_prime_out_locked() {
+    unsafe {
+        if g_dbc.out_primed != u8(0) { << }
+        rx_pa := hal.hal_dma_kva_to_pa(g_dbc.rx_buf_kva)
+        hal.hal_dma_sync_for_device(g_dbc.rx_buf_kva, usize(1024), hal.HAL_DMA_FROM_DEVICE)
+        $idx := g_dbc.out_idx
+        $pcs := g_dbc.out_pcs
+        trb_pa := xhci_ring_enq(
+            g_dbc.out_ring_kva,
+            ($&idx) as *raw u32,
+            ($&pcs) as *raw u32,
+            u32(rx_pa & u64(0xFFFFFFFF)),
+            u32(rx_pa >> u64(32)),
+            u32(1024),
+            (XHCI_TRB_TYPE_NORMAL << u32(10)) | XHCI_TRB_ISP | XHCI_TRB_IOC
+        )
+        g_dbc.out_idx = idx
+        g_dbc.out_pcs = pcs
+        g_dbc.out_trb_pa = trb_pa
+        g_dbc.out_primed = u8(1)
+        arch.mb()
+        xhci_w32(g_dbc.dbc_va, DBC_REG_DCDB, DBC_DB_OUT_EP)
+    }
+}
+
+pub fn xhci_dbc_arm_all() bool {
+    dbc_ensure_lock()
+    unsafe {
+        if g_dbc.armed != u8(0) { << true }
+        $target_ci := -1
+        for ci in 0:g_xhci_cnt {
+            if g_xhcis[ci].ready != 0 && g_dbc_probes[ci].has_dbc != u8(0) {
+                target_ci = ci
+                <-
+            }
+        }
+        if target_ci < 0 {
+            << false
+        }
+        // Page 0: ERST[0..64), DbC Context[256..448), UTF-16LE strings[512..768)
+        // Page 1: Event Ring[0..1024), OUT Ring[1024..2048), IN Ring[2048..3072)
+        // Page 2: Bulk OUT RX buffer (4 KiB)
+        // Page 3: Bulk IN TX buffer (4 KiB)
+        raw_dma := pmm.pmm_alloc_contiguous(4)
+        if raw_dma == u64(0) { << false }
+        dma_pa := hal.hal_dma_kva_to_pa(raw_dma)
+        dma_kva := hal.hal_dma_pa_to_kva(dma_pa)
+        mem.memset(usize(dma_kva) as *raw u8, u8(0), 4 * 4096)
+
+        erst_kva := dma_kva
+        erst_pa := dma_pa
+        ctx_kva := dma_kva + u64(256)
+        ctx_pa := dma_pa + u64(256)
+        str_kva := dma_kva + u64(512)
+        str_pa := dma_pa + u64(512)
+
+        evt_kva := dma_kva + u64(4096)
+        evt_pa := dma_pa + u64(4096)
+        out_ring_kva := evt_kva + u64(1024)
+        out_ring_pa := evt_pa + u64(1024)
+        in_ring_kva := evt_kva + u64(2048)
+        in_ring_pa := evt_pa + u64(2048)
+        rx_buf_kva := dma_kva + u64(2 * 4096)
+        tx_buf_kva := dma_kva + u64(3 * 4096)
+
+        // String0 (en-US LANGID 0x0409)
+        *(usize(str_kva + u64(0)) as *raw u8) = u8(4)
+        *(usize(str_kva + u64(1)) as *raw u8) = u8(3)
+        *(usize(str_kva + u64(2)) as *raw u8) = u8(0x09)
+        *(usize(str_kva + u64(3)) as *raw u8) = u8(0x04)
+        len0 := u32(4)
+        len_m := dbc_write_utf16_str(str_kva + u64(64), "NOUOXU")
+        len_p := dbc_write_utf16_str(str_kva + u64(128), "XUOS Surface DbC")
+        len_s := dbc_write_utf16_str(str_kva + u64(192), "1901")
+
+        // ERST entry 0 -> Event Ring (64 TRBs)
+        volatile_write(usize(erst_kva) as *raw u64, evt_pa)
+        volatile_write(usize(erst_kva + u64(8)) as *raw u32, u32(XHCI_RING_TRBS))
+
+        // DbC Info Context (offset 0x00, 64B)
+        volatile_write(usize(ctx_kva + u64(0)) as *raw u64, str_pa)
+        volatile_write(usize(ctx_kva + u64(8)) as *raw u64, str_pa + u64(64))
+        volatile_write(usize(ctx_kva + u64(16)) as *raw u64, str_pa + u64(128))
+        volatile_write(usize(ctx_kva + u64(24)) as *raw u64, str_pa + u64(192))
+        volatile_write(usize(ctx_kva + u64(32)) as *raw u32, len0 | (len_m << u32(8)) | (len_p << u32(16)) | (len_s << u32(24)))
+
+        // Bulk OUT EP Context (offset 0x40, 64B: EP Type=2, CErr=3, MPS=1024)
+        out_ctx := ctx_kva + u64(0x40)
+        volatile_write(usize(out_ctx + u64(4)) as *raw u32, (u32(1024) << u32(16)) | (u32(2) << u32(3)) | (u32(3) << u32(1)))
+        volatile_write(usize(out_ctx + u64(8)) as *raw u32, u32(out_ring_pa & u64(0xFFFFFFFF)) | u32(1))
+        volatile_write(usize(out_ctx + u64(12)) as *raw u32, u32(out_ring_pa >> u64(32)))
+        volatile_write(usize(out_ctx + u64(16)) as *raw u32, u32(1024))
+
+        // Bulk IN EP Context (offset 0x80, 64B: EP Type=6, CErr=3, MPS=1024)
+        in_ctx := ctx_kva + u64(0x80)
+        volatile_write(usize(in_ctx + u64(4)) as *raw u32, (u32(1024) << u32(16)) | (u32(6) << u32(3)) | (u32(3) << u32(1)))
+        volatile_write(usize(in_ctx + u64(8)) as *raw u32, u32(in_ring_pa & u64(0xFFFFFFFF)) | u32(1))
+        volatile_write(usize(in_ctx + u64(12)) as *raw u32, u32(in_ring_pa >> u64(32)))
+        volatile_write(usize(in_ctx + u64(16)) as *raw u32, u32(1024))
+
+        hal.hal_dma_sync_for_device(dma_kva, usize(4 * 4096), hal.HAL_DMA_BIDIR)
+
+        dva := g_xhcis[target_ci].bar0_va + u64(g_dbc_probes[target_ci].cap_off)
+        // Clear any stale DCE before programming pointers
+        xhci_w32(dva, DBC_REG_DCCTRL, u32(0))
+        xhci_w32(dva, DBC_REG_DCERSTSZ, u32(1))
+        xhci_w64(dva, DBC_REG_DCERSTBA, erst_pa)
+        xhci_w64(dva, DBC_REG_DCERDP, evt_pa)
+        xhci_w64(dva, DBC_REG_DCCP, ctx_pa)
+        // USB VID=0x1D6B (Linux Foundation Debug), PID=0x0010 (xHCI DbC Target), Rev=0x0010
+        xhci_w32(dva, DBC_REG_DCDD1, (u32(0x1D6B) << u32(16)) | u32(0x0000))
+        xhci_w32(dva, DBC_REG_DCDD2, (u32(0x0010) << u32(16)) | u32(0x0010))
+        arch.mb()
+        xhci_w32(dva, DBC_REG_DCCTRL, DBC_CTRL_DCE | DBC_CTRL_LSE)
+
+        g_dbc.armed = u8(1)
+        g_dbc.configured = u8(0)
+        g_dbc.out_primed = u8(0)
+        g_dbc.tx_inflight = u8(0)
+        g_dbc.ci = target_ci
+        g_dbc.dbc_va = dva
+        g_dbc.dma_raw = raw_dma
+        g_dbc.ctx_kva = ctx_kva
+        g_dbc.evt_kva = evt_kva
+        g_dbc.out_ring_kva = out_ring_kva
+        g_dbc.in_ring_kva = in_ring_kva
+        g_dbc.rx_buf_kva = rx_buf_kva
+        g_dbc.tx_buf_kva = tx_buf_kva
+        g_dbc.evt_idx = u32(0)
+        g_dbc.evt_ccs = u32(1)
+        g_dbc.out_idx = u32(0)
+        g_dbc.out_pcs = u32(1)
+        g_dbc.in_idx = u32(0)
+        g_dbc.in_pcs = u32(1)
+        g_dbc.out_trb_pa = u64(0)
+        g_dbc.in_trb_pa = u64(0)
+    }
+    << true
+}
+
+// Called from serial_putc_unlocked: MUST be a leaf function using only g_dbc_io_lock.
+pub fn xhci_dbc_putc(c u8) {
+    dbc_ensure_lock()
+    unsafe {
+        _g := g_dbc_io_lock.acquire()
+        next_h := (g_dbc_tx_head + u32(1)) & u32(DBC_TX_RING_CAP - 1)
+        if next_h != g_dbc_tx_tail {
+            g_dbc_tx_ring[int(g_dbc_tx_head)] = c
+            g_dbc_tx_head = next_h
+        }
+    }
+}
+
+fn dbc_push_rx_byte_locked(b u8) {
+    unsafe {
+        next_h := (g_dbc_rx_head + u32(1)) & u32(DBC_RX_RING_CAP - 1)
+        if next_h != g_dbc_rx_tail {
+            g_dbc_rx_ring[int(g_dbc_rx_head)] = b
+            g_dbc_rx_head = next_h
+        }
+    }
+}
+
+fn dbc_flush_tx_locked() {
+    unsafe {
+        if g_dbc.tx_inflight != u8(0) || g_dbc.configured == u8(0) { << }
+        $n := 0
+        if g_dbc.replay_pending != u8(0) && (g_dbc.replay_ptr as usize) != usize(0) {
+            rem := g_dbc.replay_len - g_dbc.replay_off
+            if rem > 0 {
+                $chunk := rem
+                if chunk > 4096 { chunk = 4096 }
+                src_p := ((g_dbc.replay_ptr as usize) + usize(g_dbc.replay_off)) as *raw u8
+                mem.memcpy(usize(g_dbc.tx_buf_kva) as *raw u8, src_p, chunk)
+                g_dbc.replay_off += chunk
+                n = chunk
+            }
+            if g_dbc.replay_off >= g_dbc.replay_len {
+                g_dbc.replay_pending = u8(0)
+            }
+        }
+        if n == 0 {
+            _g := g_dbc_io_lock.acquire()
+            while n < 4096 && g_dbc_tx_tail != g_dbc_tx_head {
+                *(usize(g_dbc.tx_buf_kva + u64(n)) as *raw u8) = g_dbc_tx_ring[int(g_dbc_tx_tail)]
+                g_dbc_tx_tail = (g_dbc_tx_tail + u32(1)) & u32(DBC_TX_RING_CAP - 1)
+                n += 1
+            }
+        }
+        if n <= 0 { << }
+        hal.hal_dma_sync_for_device(g_dbc.tx_buf_kva, usize(n), hal.HAL_DMA_TO_DEVICE)
+        tx_pa := hal.hal_dma_kva_to_pa(g_dbc.tx_buf_kva)
+        $idx := g_dbc.in_idx
+        $pcs := g_dbc.in_pcs
+        trb_pa := xhci_ring_enq(
+            g_dbc.in_ring_kva,
+            ($&idx) as *raw u32,
+            ($&pcs) as *raw u32,
+            u32(tx_pa & u64(0xFFFFFFFF)),
+            u32(tx_pa >> u64(32)),
+            u32(n),
+            (XHCI_TRB_TYPE_NORMAL << u32(10)) | XHCI_TRB_IOC
+        )
+        g_dbc.in_idx = idx
+        g_dbc.in_pcs = pcs
+        g_dbc.in_trb_pa = trb_pa
+        g_dbc.tx_inflight = u8(1)
+        arch.mb()
+        xhci_w32(g_dbc.dbc_va, DBC_REG_DCDB, DBC_DB_IN_EP)
+    }
+}
+
+pub fn xhci_dbc_poll() {
+    unsafe {
+        if g_dbc.armed == u8(0) { << }
+        if arch.atomic_cas_u32(($&g_dbc_poll_busy) as *raw u32, u32(0), u32(1)) != u32(0) {
+            <<
+        }
+        dva := g_dbc.dbc_va
+        dcctrl := xhci_r32(dva, DBC_REG_DCCTRL)
+        if (dcctrl & DBC_CTRL_DCR) == u32(0) {
+            g_dbc.configured = u8(0)
+            g_dbc.out_primed = u8(0)
+            g_dbc.tx_inflight = u8(0)
+            arch.atomic_store_u32(($&g_dbc_poll_busy) as *raw u32, u32(0))
+            <<
+        }
+        if g_dbc.configured == u8(0) || (dcctrl & DBC_CTRL_DRC) != u32(0) {
+            if (dcctrl & DBC_CTRL_DRC) != u32(0) {
+                xhci_w32(dva, DBC_REG_DCCTRL, DBC_CTRL_DCE | DBC_CTRL_LSE | DBC_CTRL_DRC)
+            }
+            dbc_reset_rings_locked()
+            g_dbc.configured = u8(1)
+            if (g_dbc.replay_ptr as usize) != usize(0) && g_dbc.replay_len > 0 {
+                g_dbc.replay_off = 0
+                g_dbc.replay_pending = u8(1)
+            }
+            dbc_prime_out_locked()
+        }
+
+        $guard := 0
+        while guard < 32 {
+            evt_kva := g_dbc.evt_kva + u64(g_dbc.evt_idx) * u64(XHCI_TRB_BYTES)
+            hal.hal_dma_sync_for_cpu(evt_kva, usize(XHCI_TRB_BYTES), hal.HAL_DMA_FROM_DEVICE)
+            ew3 := volatile_read(usize(evt_kva + u64(12)) as *raw u32)
+            if (ew3 & XHCI_TRB_CYCLE) != g_dbc.evt_ccs {
+                <-
+            }
+            arch.rmb()
+            ew0 := volatile_read(usize(evt_kva) as *raw u32)
+            ew1 := volatile_read(usize(evt_kva + u64(4)) as *raw u32)
+            ew2 := volatile_read(usize(evt_kva + u64(8)) as *raw u32)
+            $ni := g_dbc.evt_idx + u32(1)
+            if ni >= u32(XHCI_RING_TRBS) {
+                ni = u32(0)
+                g_dbc.evt_ccs = g_dbc.evt_ccs ^ u32(1)
+            }
+            g_dbc.evt_idx = ni
+            xhci_w64(dva, DBC_REG_DCERDP, hal.hal_dma_kva_to_pa(g_dbc.evt_kva + u64(ni) * u64(XHCI_TRB_BYTES)))
+
+            et := (ew3 >> u32(10)) & u32(0x3F)
+            if et == XHCI_TRB_TYPE_XFER_EVT {
+                ep := u64(ew0) | (u64(ew1) << u64(32))
+                cc := (ew2 >> u32(24)) & u32(0xFF)
+                rem := int(ew2 & u32(0xFFFFFF))
+                if ep == g_dbc.out_trb_pa {
+                    g_dbc.out_primed = u8(0)
+                    if cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT {
+                        $got := 1024 - rem
+                        if got > 0 {
+                            if got > 1024 { got = 1024 }
+                            hal.hal_dma_sync_for_cpu(g_dbc.rx_buf_kva, usize(got), hal.HAL_DMA_FROM_DEVICE)
+                            _g := g_dbc_io_lock.acquire()
+                            for bi in 0:got {
+                                dbc_push_rx_byte_locked(*(usize(g_dbc.rx_buf_kva + u64(bi)) as *raw u8))
+                            }
+                        }
+                    }
+                    dbc_prime_out_locked()
+                } else if ep == g_dbc.in_trb_pa {
+                    g_dbc.tx_inflight = u8(0)
+                }
+            }
+            guard += 1
+        }
+        dbc_prime_out_locked()
+        dbc_flush_tx_locked()
+        arch.atomic_store_u32(($&g_dbc_poll_busy) as *raw u32, u32(0))
+    }
+}
+
+pub fn xhci_dbc_try_getc() int {
+    dbc_ensure_lock()
+    xhci_dbc_poll()
+    unsafe {
+        _g := g_dbc_io_lock.acquire()
+        if g_dbc_rx_tail != g_dbc_rx_head {
+            b := int(g_dbc_rx_ring[int(g_dbc_rx_tail)])
+            g_dbc_rx_tail = (g_dbc_rx_tail + u32(1)) & u32(DBC_RX_RING_CAP - 1)
+            << b
+        }
+    }
+    << -1
+}

@@ -1103,7 +1103,7 @@ fn desktop_build_overview_tab(
         << false
     }
 
-    st_init_lbl := aq_sel_s(aq_is_arm64(), "Ready — XuOS v0.83.3 AArch64 EL0 .xex/.xapp active.", "Ready — XuOS v0.83.3 Dual-ABI ELF64 & Mach-O active.")
+    st_init_lbl := aq_sel_s(aq_is_arm64(), "Ready — XuOS v0.83.4 AArch64 EL0 .xex/.xapp active.", "Ready — XuOS v0.83.4 Dual-ABI ELF64 & Mach-O active.")
     lbl_status := s.label(st_init_lbl, 13.0, false) >>> (err) {
         println("[UI-DESKTOP] widget err: " + err.msg())
         << false

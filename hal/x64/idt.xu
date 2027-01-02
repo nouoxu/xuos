@@ -169,34 +169,213 @@ pub fn boot_fb_type() u64 {
 
 static $g_rsdp_mapped u8 = u8(0)
 
-/// Returns UEFI-supplied ACPI 2.0/1.0 RSDP (mapping its reclaim window if >= 1 GiB), else legacy scan.
+fn x64_map_phys_span_rw(pa u64, span u64) {
+    if pa == u64(0) || span == u64(0) || pa >= 0x8000000000u64 {
+        <<
+    }
+    pml4 := vmm_kernel_pml4()
+    if pml4 == u64(0) {
+        <<
+    }
+    start := pa & 0xFFFFFFFFFFFFF000u64
+    $end_pa := pa + span
+    if end_pa < pa || end_pa > 0x8000000000u64 {
+        end_pa = 0x8000000000u64
+    }
+    end_al := (end_pa + u64(4095)) & 0xFFFFFFFFFFFFF000u64
+    if start >= 0x40000000u64 {
+        flags := u64(VMM_PAGE_PRESENT | VMM_PAGE_WRITABLE) | vmm_nx_bit()
+        $cur := start
+        while cur < end_al {
+            if vmm_translate(pml4, cur) == u64(0) {
+                _ := vmm_map_page(pml4, cur, cur, flags)
+            }
+            cur += u64(4096)
+        }
+    } else if end_al > 0x40000000u64 {
+        flags := u64(VMM_PAGE_PRESENT | VMM_PAGE_WRITABLE) | vmm_nx_bit()
+        $cur := 0x40000000u64
+        while cur < end_al {
+            if vmm_translate(pml4, cur) == u64(0) {
+                _ := vmm_map_page(pml4, cur, cur, flags)
+            }
+            cur += u64(4096)
+        }
+    }
+}
+
+fn x64_map_acpi_tables_from_rsdp(rsdp u64) {
+    x64_map_phys_span_rw(rsdp, u64(4096))
+    unsafe {
+        rev := *((rsdp + u64(15)) as *raw u8)
+        if rev >= u8(2) {
+            xsdt_pa := *(usize(rsdp + u64(24)) as *raw u64)
+            if xsdt_pa != u64(0) && xsdt_pa < 0x8000000000u64 {
+                x64_map_phys_span_rw(xsdt_pa, u64(4096))
+                $xsdt_len := u64(*(usize(xsdt_pa + u64(4)) as *raw u32))
+                if xsdt_len >= u64(36) && xsdt_len <= u64(65536) {
+                    x64_map_phys_span_rw(xsdt_pa, xsdt_len)
+                    cnt := int((xsdt_len - u64(36)) / u64(8))
+                    $i := 0
+                    while i < cnt && i < 128 {
+                        tpa := *(usize(xsdt_pa + u64(36 + i * 8)) as *raw u64)
+                        if tpa != u64(0) && tpa < 0x8000000000u64 {
+                            x64_map_phys_span_rw(tpa, u64(4096))
+                            $tlen := u64(*(usize(tpa + u64(4)) as *raw u32))
+                            if tlen >= u64(36) && tlen <= u64(262144) {
+                                x64_map_phys_span_rw(tpa, tlen)
+                            }
+                        }
+                        i += 1
+                    }
+                }
+            }
+        }
+        rsdt_pa := u64(*(usize(rsdp + u64(16)) as *raw u32))
+        if rsdt_pa != u64(0) {
+            x64_map_phys_span_rw(rsdt_pa, u64(4096))
+            $rsdt_len := u64(*(usize(rsdt_pa + u64(4)) as *raw u32))
+            if rsdt_len >= u64(36) && rsdt_len <= u64(65536) {
+                x64_map_phys_span_rw(rsdt_pa, rsdt_len)
+                cnt := int((rsdt_len - u64(36)) / u64(4))
+                $i := 0
+                while i < cnt && i < 128 {
+                    tpa := u64(*(usize(rsdt_pa + u64(36 + i * 4)) as *raw u32))
+                    if tpa != u64(0) {
+                        x64_map_phys_span_rw(tpa, u64(4096))
+                        $tlen := u64(*(usize(tpa + u64(4)) as *raw u32))
+                        if tlen >= u64(36) && tlen <= u64(262144) {
+                            x64_map_phys_span_rw(tpa, tlen)
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+/// Returns UEFI-supplied ACPI 2.0/1.0 RSDP (mapping RSDP + XSDT/RSDT + all child SDTs), else legacy scan.
 pub fn x64_find_rsdp() u64 {
     unsafe {
         if os_boot_acpi_rsdp != u64(0) {
-            if g_rsdp_mapped == u8(0) {
+            if g_rsdp_mapped == u8(0) && vmm_kernel_pml4() != u64(0) {
                 g_rsdp_mapped = u8(1)
-                rsdp := os_boot_acpi_rsdp
-                if rsdp >= 0x40000000u64 {
-                    pml4 := vmm_kernel_pml4()
-                    if pml4 != u64(0) {
-                        $start := rsdp & 0xFFFFFFFFFFFFF000u64
-                        if start >= 0x00100000u64 { start -= 0x00100000u64 }
-                        end := start + 0x00400000u64
-                        flags := u64(VMM_PAGE_PRESENT | VMM_PAGE_WRITABLE) | vmm_nx_bit()
-                        $cur := start
-                        while cur < end {
-                            if vmm_translate(pml4, cur) == u64(0) {
-                                _ := vmm_map_page(pml4, cur, cur, flags)
-                            }
-                            cur += u64(4096)
-                        }
-                    }
-                }
+                x64_map_acpi_tables_from_rsdp(os_boot_acpi_rsdp)
             }
             << os_boot_acpi_rsdp
         }
     }
     << acpi.find_rsdp()
+}
+
+fn x64_acpi_find_s5_slp_typa(fadt_pa u64) u8 {
+    unsafe {
+        fadt_len := u64(*(usize(fadt_pa + u64(4)) as *raw u32))
+        $dsdt_pa := u64(0)
+        if fadt_len >= u64(148) {
+            dsdt_pa = *(usize(fadt_pa + u64(140)) as *raw u64)
+        }
+        if dsdt_pa == u64(0) {
+            dsdt_pa = u64(*(usize(fadt_pa + u64(40)) as *raw u32))
+        }
+        if dsdt_pa == u64(0) || dsdt_pa >= 0x8000000000u64 {
+            << u8(5)
+        }
+        x64_map_phys_span_rw(dsdt_pa, u64(4096))
+        $dsdt_len := int(*(usize(dsdt_pa + u64(4)) as *raw u32))
+        if dsdt_len < 44 {
+            << u8(5)
+        }
+        if dsdt_len > 524288 {
+            dsdt_len = 524288
+        }
+        x64_map_phys_span_rw(dsdt_pa, u64(dsdt_len))
+        $i := 36
+        while i + 12 < dsdt_len {
+            b0 := *(usize(dsdt_pa + u64(i)) as *raw u8)
+            b1 := *(usize(dsdt_pa + u64(i + 1)) as *raw u8)
+            b2 := *(usize(dsdt_pa + u64(i + 2)) as *raw u8)
+            b3 := *(usize(dsdt_pa + u64(i + 3)) as *raw u8)
+            if b0 == u8(0x5F) && b1 == u8(0x53) && b2 == u8(0x35) && b3 == u8(0x5F) {
+                $p := i + 4
+                $lim := i + 12
+                if lim > dsdt_len { lim = dsdt_len }
+                while p < lim {
+                    if *(usize(dsdt_pa + u64(p)) as *raw u8) == u8(0x12) {
+                        $q := p + 1
+                        if q < dsdt_len {
+                            pkgl := *(usize(dsdt_pa + u64(q)) as *raw u8)
+                            nbytes := 1 + int((pkgl >> u8(6)) & u8(3))
+                            q += nbytes + 1 // skip PkgLength + NumElements
+                            if q < dsdt_len {
+                                op := *(usize(dsdt_pa + u64(q)) as *raw u8)
+                                if op == u8(0x00) { << u8(0) }
+                                if op == u8(0x01) { << u8(1) }
+                                if op == u8(0x0A) && q + 1 < dsdt_len {
+                                    << *(usize(dsdt_pa + u64(q + 1)) as *raw u8) & u8(7)
+                                }
+                            }
+                        }
+                        <-
+                    }
+                    p += 1
+                }
+            }
+            i += 1
+        }
+    }
+    << u8(5)
+}
+
+pub fn x64_acpi_power_off() {
+    unsafe {
+        rsdp := x64_find_rsdp()
+        if rsdp != u64(0) {
+            fadt_pa := acpi.find_fadt(rsdp)
+            if fadt_pa != u64(0) {
+                $fadt := acpi.FadtInfo{
+                    sci_int: u16(0), smi_cmd: u32(0), pm1a_evt_blk: u32(0),
+                    pm1a_cnt_blk: u32(0), pm_tmr_blk: u32(0), flags: u32(0),
+                    reset_reg_addr: u64(0), reset_value: u8(0)
+                }
+                if acpi.parse_fadt(fadt_pa, ($&fadt) as *raw acpi.FadtInfo) && fadt.pm1a_cnt_blk != u32(0) {
+                    slp_typa := x64_acpi_find_s5_slp_typa(fadt_pa)
+                    val := (u16(slp_typa & u8(7)) << u16(10)) | u16(0x2000)
+                    arch.out16(u16(fadt.pm1a_cnt_blk), val)
+                    pm1b := *(usize(fadt_pa + u64(68)) as *raw u32)
+                    if pm1b != u32(0) {
+                        arch.out16(u16(pm1b), val)
+                    }
+                }
+            }
+        }
+        // QEMU / Bochs legacy fallbacks
+        arch.out16(u16(0x0604), u16(0x2000))
+        arch.out16(u16(0xB004), u16(0x2000))
+    }
+}
+
+pub fn x64_acpi_reboot() {
+    unsafe {
+        rsdp := x64_find_rsdp()
+        if rsdp != u64(0) {
+            fadt_pa := acpi.find_fadt(rsdp)
+            if fadt_pa != u64(0) {
+                fadt_len := u64(*(usize(fadt_pa + u64(4)) as *raw u32))
+                if fadt_len >= u64(129) {
+                    addr_sp := *(usize(fadt_pa + u64(116)) as *raw u8)
+                    reset_pa := *(usize(fadt_pa + u64(120)) as *raw u64)
+                    reset_val := *(usize(fadt_pa + u64(128)) as *raw u8)
+                    if addr_sp == u8(1) && reset_pa != u64(0) && reset_pa <= u64(0xFFFF) {
+                        arch.out8(u16(reset_pa), reset_val)
+                    }
+                }
+            }
+        }
+        arch.out8(u16(0x0CF9), u8(0x06))
+        arch.out8(u16(0x64), u8(0xFE))
+    }
 }
 
 pub fn boot_fb_red_pos() u64 {
@@ -506,7 +685,7 @@ pub fn mono_init_early() {
             <<
         }
         $khz := u64(0)
-        rsdp := acpi.find_rsdp()
+        rsdp := x64_find_rsdp()
         if rsdp != u64(0) {
             hpet_addr := acpi.find_hpet(rsdp)
             if hpet_addr != u64(0) {
@@ -544,6 +723,43 @@ pub fn mono_init_early() {
                             }
                         }
                     }
+                }
+            }
+        }
+        if khz == u64(0) {
+            // Intel CPUID.0x15 TSC/crystal ratio (with 24 MHz default for Skylake/Kaby Lake/Amber Lake-Y) & CPUID.0x16
+            $cp := arch.CpuidResult{eax: u32(0), ebx: u32(0), ecx: u32(0), edx: u32(0)}
+            arch.cpuid(u32(0), u32(0), ($&cp) as *raw arch.CpuidResult)
+            max_leaf := cp.eax
+            if max_leaf >= u32(0x15) {
+                arch.cpuid(u32(0x15), u32(0), ($&cp) as *raw arch.CpuidResult)
+                if cp.eax != u32(0) && cp.ebx != u32(0) {
+                    $hz := u64(cp.ecx)
+                    if hz == u64(0) {
+                        $cp1 := arch.CpuidResult{eax: u32(0), ebx: u32(0), ecx: u32(0), edx: u32(0)}
+                        arch.cpuid(u32(1), u32(0), ($&cp1) as *raw arch.CpuidResult)
+                        fam := ((cp1.eax >> u32(8)) & u32(0xF)) + ((cp1.eax >> u32(20)) & u32(0xFF))
+                        mdl := ((cp1.eax >> u32(4)) & u32(0xF)) | (((cp1.eax >> u32(16)) & u32(0xF)) << u32(4))
+                        if fam == u32(6) && (mdl == u32(0x4E) || mdl == u32(0x5E) || mdl == u32(0x8E) || mdl == u32(0x9E) || mdl == u32(0xA5) || mdl == u32(0xA6)) {
+                            hz = u64(24000000)
+                        }
+                    }
+                    if hz > u64(0) {
+                        denom := u64(cp.eax) * u64(1000)
+                        if denom > u64(0) {
+                            est := (hz * u64(cp.ebx)) / denom
+                            if est >= u64(100000) && est <= u64(10000000) {
+                                khz = est
+                            }
+                        }
+                    }
+                }
+            }
+            if khz == u64(0) && max_leaf >= u32(0x16) {
+                arch.cpuid(u32(0x16), u32(0), ($&cp) as *raw arch.CpuidResult)
+                base_mhz := u64(cp.eax & u32(0xFFFF))
+                if base_mhz >= u64(400) && base_mhz <= u64(10000) {
+                    khz = base_mhz * u64(1000)
                 }
             }
         }
@@ -1009,12 +1225,7 @@ pub fn idt_msix50_isr() {
     unsafe {
         g_msix50_count.fetch_add(u64(1))
         _ := xkernel.waitset_notify_irq(u32(0x50))
-        lapic := apic_lapic_base()
-        if lapic != u64(0) {
-            arch.lapic_eoi(lapic)
-        } else {
-            arch.lapic_eoi(arch.lapic_base())
-        }
+        apic_hw_eoi()
     }
 }
 

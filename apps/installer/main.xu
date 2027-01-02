@@ -226,7 +226,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "串口控制台 (Shell)" }
         if key == "live_lock" { << "[当前根盘 · 已锁定]" }
         if key == "footer" { << "Enter 下一步 · ↑↓ 选盘 · Esc / Cmd+Q 返回桌面 · 默认推荐自动 GPT 布局，高级模式可手动分区" }
-        if key == "w_hdr" { << "欢迎使用 XUOS v0.83.3 系统安装向导" }
+        if key == "w_hdr" { << "欢迎使用 XUOS v0.83.4 系统安装向导" }
         if key == "w_sub" { << "写入磁盘前请先确认目标架构、引导方式与安装包数据就绪状态。" }
         if key == "rescan" { << "重新扫描磁盘" }
         if key == "s1_hdr" { << "选择目标安装磁盘" }
@@ -308,7 +308,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "シリアルコンソール" }
         if key == "live_lock" { << "[稼働中ルート · 保護]" }
         if key == "footer" { << "Enter で次へ · ↑↓ で選択 · Esc / Cmd+Q でデスクトップへ戻る · 高度なモードで手動分割" }
-        if key == "w_hdr" { << "XUOS v0.83.3 インストールへようこそ" }
+        if key == "w_hdr" { << "XUOS v0.83.4 インストールへようこそ" }
         if key == "w_sub" { << "ディスク操作の前にファームウェア・ストレージ・ペイロード状態を確認します。" }
         if key == "rescan" { << "ディスク再スキャン" }
         if key == "s1_hdr" { << "インストール先ディスクを選択" }
@@ -390,7 +390,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "Serial Console (Shell)" }
         if key == "live_lock" { << "[LIVE ROOT · LOCKED]" }
         if key == "footer" { << "Enter: Continue · ↑↓: Disk · Esc / Cmd+Q: Exit · Switch to Custom / Advanced for manual GPT" }
-        if key == "w_hdr" { << "Welcome to XUOS v0.83.3 Installation" }
+        if key == "w_hdr" { << "Welcome to XUOS v0.83.4 Installation" }
         if key == "w_sub" { << "Inspect firmware, storage controllers, and installation payload readiness before touching disks." }
         if key == "rescan" { << "Rescan Disks" }
         if key == "s1_hdr" { << "Select Target Installation Disk" }

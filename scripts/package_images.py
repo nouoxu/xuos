@@ -823,9 +823,88 @@ def build_arm64_iso(ver: str, commit: str, build_dir: Path, out_dir: Path) -> in
     return 0
 
 
+def build_x86_64_usb_dir(ver: str, commit: str, build_dir: Path, out_dir: Path) -> int:
+    """Populate a FAT32-ready USB boot directory for Surface Go 2 (Model 1901) and bare-metal UEFI x86_64 PCs."""
+    _ = commit
+    os_elf = build_dir / "os.elf"
+    os_rel = build_dir / "os_release.elf"
+    efi_bin = build_dir / "BOOTX64.EFI"
+    bios_mbr = build_dir / "BIOS_MBR.BIN"
+    bios_st2 = build_dir / "BIOS_ST2.BIN"
+    disk_img = build_dir / "disk.img"
+    for req in (os_elf, os_rel, efi_bin, bios_mbr, bios_st2, disk_img):
+        if not req.is_file() or req.stat().st_size <= 0:
+            raise FileNotFoundError(f"missing or empty required build artifact: {req}")
+
+    os_bytes = os_elf.read_bytes()
+    rel_bytes = os_rel.read_bytes()
+    efi_bytes = efi_bin.read_bytes()
+    mbr_bytes = bios_mbr.read_bytes()
+    st2_bytes = bios_st2.read_bytes()
+    installer_disk = inject_xufs_files(
+        disk_img.read_bytes(),
+        [
+            ("/install/BOOTX64.EFI", efi_bytes, 1),
+            ("/install/OS.ELF", os_bytes, 1),
+            ("/install/OS_REL.ELF", rel_bytes, 1),
+            ("/install/BIOS_MBR.BIN", mbr_bytes, 1),
+            ("/install/BIOS_ST2.BIN", st2_bytes, 1),
+        ],
+    )
+    sparse_xus = encode_sparse_xus(installer_disk, block_size=4096)
+
+    usb_dir = out_dir / "surface1901-usb"
+    if usb_dir.exists():
+        shutil.rmtree(usb_dir)
+    (usb_dir / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
+    (usb_dir / "boot").mkdir(parents=True, exist_ok=True)
+
+    (usb_dir / "EFI" / "BOOT" / "BOOTX64.EFI").write_bytes(efi_bytes)
+    (usb_dir / "boot" / "OS.ELF").write_bytes(os_bytes)
+    (usb_dir / "boot" / "OS_REL.ELF").write_bytes(rel_bytes)
+    (usb_dir / "boot" / "DISK.XUS").write_bytes(sparse_xus)
+
+    readme = f"""XUOS {ver} - Surface Go 2 (Model 1901, 128GB NVMe, Single Type-C) USB Bundle
+============================================================================
+
+This bundle runs 100% in RAM (RAM-disk) and leaves the internal 128GB NVMe SSD
+STRICTLY READ-ONLY unless you explicitly run XuInstaller.
+
+1. Prepare a FAT32 USB flash drive (MBR or GPT, single FAT32 partition).
+   Copy ALL contents of this folder directly to the root of the USB drive:
+     EFI/BOOT/BOOTX64.EFI
+     boot/OS.ELF
+     boot/OS_REL.ELF
+     boot/DISK.XUS
+
+2. Surface Go 2 UEFI Settings:
+   - Power off Surface Go 2 completely.
+   - Hold Volume UP + press Power to enter Surface UEFI.
+   - Security -> Disable Secure Boot.
+   - Boot Configuration -> Enable "USB Storage" (or drag it above Internal Storage).
+
+3. Boot & Single-Port Hot-Swap Debugging:
+   - Plug the FAT32 USB drive into the Type-C port.
+   - Hold Volume DOWN + press Power to boot from USB.
+   - In BOOTX64.EFI menu: press 1 for Desktop (default in 5s) or 2 for Serial Console.
+   - Wait ~3-5 seconds after boot finishes:
+       XUOS automatically writes /XUOS_HW.TXT to this USB drive
+       (and /tmp/hwprobe.txt inside the RAM-disk), then arms xHCI USB3 DbC (1D6B:0010).
+   - Now you can SAFELY unplug the USB drive and either:
+       (a) Plug the full-featured USB3 C-to-C cable into your Mac running:
+             python3 scripts/dbc_console.py
+           to stream the full boot log and interactive xu-os> shell live, OR
+       (b) Plug the USB drive back into your Mac and inspect XUOS_HW.TXT.
+"""
+    (usb_dir / "README_SURFACE_1901.txt").write_text(readme, encoding="utf-8")
+    total_sz = sum(p.stat().st_size for p in usb_dir.rglob("*") if p.is_file())
+    print(f"PACKAGED USB DIR {usb_dir} ({total_sz} bytes; DISK.XUS={len(sparse_xus)} bytes)")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Package XuOS QEMU image release bundles and ISO.")
-    ap.add_argument("--arch", required=True, choices=("x86_64", "x86_64-iso", "arm64", "arm64-iso", "embedded"))
+    ap.add_argument("--arch", required=True, choices=("x86_64", "x86_64-iso", "x86_64-usb", "arm64", "arm64-iso", "embedded"))
     ap.add_argument("--version", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--build-dir", default="build")
@@ -839,6 +918,8 @@ def main() -> int:
 
     if args.arch == "x86_64-iso":
         return build_x86_64_iso(ver, args.commit, build_dir, out_dir)
+    if args.arch == "x86_64-usb":
+        return build_x86_64_usb_dir(ver, args.commit, build_dir, out_dir)
     if args.arch == "arm64-iso":
         return build_arm64_iso(ver, args.commit, build_dir, out_dir)
 

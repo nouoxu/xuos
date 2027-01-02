@@ -14,6 +14,8 @@ const IOAPIC_FLAG_LEVEL = u32(1 << 15)
 const IOAPIC_FLAG_MASKED = u32(1 << 16)
 
 static $g_apic_active u8 = u8(0)
+static $g_apic_x2_boot u8 = u8(0)
+static $g_apic_bsp_timer_armed u8 = u8(0)
 static $g_apic_lapic_base u64 = u64(0)
 static $g_apic_ioapic_base u64 = u64(0)
 static $g_apic_bsp_id u8 = u8(0)
@@ -25,6 +27,24 @@ static $g_apic_isos [APIC_MAX_ISOS]acpi.MadtIso
 static $g_msix51_count sync.AtomicU64
 static $g_msix51_hook *raw u8
 static $g_msix52_count sync.AtomicU64
+
+pub fn apic_hw_eoi() {
+    unsafe {
+        if (arch.rdmsr(u32(arch.MSR_IA32_APIC_BASE)) & u64(0x400)) != u64(0) {
+            arch.wrmsr(u32(0x80B), u64(0))
+            <<
+        }
+        if g_apic_lapic_base != u64(0) {
+            arch.lapic_eoi(g_apic_lapic_base)
+        } else {
+            arch.lapic_eoi(arch.lapic_base())
+        }
+    }
+}
+
+pub fn apic_is_x2_enabled() bool {
+    unsafe { << (arch.rdmsr(u32(arch.MSR_IA32_APIC_BASE)) & u64(0x400)) != u64(0) }
+}
 
 @interrupt
 pub fn apic_spurious_isr() {
@@ -40,11 +60,7 @@ pub fn apic_msix51_isr() {
             h := g_msix51_hook as fn()
             h()
         }
-        if g_apic_lapic_base != u64(0) {
-            arch.lapic_eoi(g_apic_lapic_base)
-        } else {
-            arch.lapic_eoi(arch.lapic_base())
-        }
+        apic_hw_eoi()
     }
 }
 
@@ -65,11 +81,7 @@ pub fn apic_msix52_isr() {
     unsafe {
         _ := g_msix52_count.fetch_add(u64(1))
         _ := xkernel.waitset_notify_irq(u32(0x52))
-        if g_apic_lapic_base != u64(0) {
-            arch.lapic_eoi(g_apic_lapic_base)
-        } else {
-            arch.lapic_eoi(arch.lapic_base())
-        }
+        apic_hw_eoi()
     }
 }
 
@@ -127,10 +139,24 @@ pub fn apic_ioapic_init() bool {
     idt_set_gate_pub(0x51, (apic_msix51_isr as *raw u8) as u64, u8(arch.IDT_ATTR_INT32))
     idt_set_gate_pub(0x52, (apic_msix52_isr as *raw u8) as u64, u8(arch.IDT_ATTR_INT32))
 
-    // Hand over from legacy 8259A PIC to LAPIC + IOAPIC
+    // Hand over from legacy 8259A PIC to LAPIC (or pre-enabled x2APIC) + IOAPIC
     arch.pic_disable()
-    arch.lapic_enable(madt.lapic_addr, u8(0xFF))
-    bsp_id := u8(arch.lapic_id(madt.lapic_addr) & u32(0xFF))
+    $x2_on := false
+    unsafe {
+        x2_on = (arch.rdmsr(u32(arch.MSR_IA32_APIC_BASE)) & u64(0x400)) != u64(0)
+    }
+    $bsp_id := u8(0)
+    if x2_on {
+        unsafe {
+            svr := arch.rdmsr(u32(0x80F))
+            arch.wrmsr(u32(0x80F), (svr & u64(0xFFFFFF00)) | u64(0x1FF))
+            bsp_id = u8(arch.rdmsr(u32(0x802)) & u64(0xFF))
+            g_apic_x2_boot = u8(1)
+        }
+    } else {
+        arch.lapic_enable(madt.lapic_addr, u8(0xFF))
+        bsp_id = u8(arch.lapic_id(madt.lapic_addr) & u32(0xFF))
+    }
 
     // Mask every IOAPIC redirection entry until explicitly routed
     $r := u32(0)
@@ -198,11 +224,72 @@ pub fn apic_route_isa_irq(irq u8, vector u8) {
 pub fn apic_eoi_if_active() bool {
     unsafe {
         if g_apic_active != u8(0) && g_apic_lapic_base != u64(0) {
-            arch.lapic_eoi(g_apic_lapic_base)
+            apic_hw_eoi()
             << true
         }
     }
     << false
+}
+
+// Fallback periodic BSP LAPIC timer (1000 Hz on vector 32) if 8254 PIT IRQ0 is gated on real UEFI hardware.
+pub fn apic_ensure_bsp_timer() {
+    unsafe {
+        if g_apic_active == u8(0) || g_apic_bsp_timer_armed != u8(0) {
+            <<
+        }
+        t0 := trap_ticks()
+        m0 := mono_ticks_ms()
+        $spins := 0
+        while trap_ticks() == t0 && (mono_ticks_ms() - m0) < u64(6) && spins < 5000000 {
+            arch.pause()
+            spins += 1
+        }
+        if trap_ticks() != t0 {
+            <<
+        }
+        lapic := g_apic_lapic_base
+        if lapic == u64(0) { << }
+        is_x2 := apic_is_x2_enabled()
+        if is_x2 {
+            arch.wrmsr(u32(0x83E), u64(0x3)) // divide by 16
+            arch.wrmsr(u32(0x832), u64(0x10000) | u64(32)) // masked
+            arch.wrmsr(u32(0x838), u64(0xFFFFFFFF))
+        } else {
+            arch.lapic_timer_init(lapic, u8(32), u32(0x3), u32(0xFFFFFFFF), false)
+        }
+        c0 := mono_ticks_ms()
+        $ws := 0
+        while (mono_ticks_ms() - c0) < u64(5) && ws < 10000000 {
+            arch.pause()
+            ws += 1
+        }
+        $cur_cnt := u32(0)
+        if is_x2 {
+            cur_cnt = u32(arch.rdmsr(u32(0x839)) & u64(0xFFFFFFFF))
+        } else {
+            cur_cnt = volatile_read(usize(lapic + u64(0x390)) as *raw u32)
+        }
+        elapsed_ms := mono_ticks_ms() - c0
+        $init_cnt := u32(0x100000)
+        if elapsed_ms > u64(0) && cur_cnt < u32(0xFFFFFFFF) {
+            delta := u64(u32(0xFFFFFFFF) - cur_cnt)
+            est := delta / elapsed_ms
+            if est >= u64(1000) && est <= u64(50000000) {
+                init_cnt = u32(est)
+            }
+        }
+        if is_x2 {
+            arch.wrmsr(u32(0x83E), u64(0x3))
+            arch.wrmsr(u32(0x832), u64(0x20000) | u64(32)) // periodic vector 32
+            arch.wrmsr(u32(0x838), u64(init_cnt))
+        } else {
+            arch.lapic_timer_init(lapic, u8(32), u32(0x3), init_cnt, true)
+        }
+        g_apic_bsp_timer_armed = u8(1)
+        serial_puts("[BOOT] BSP LAPIC periodic timer fallback armed on vec=32 init=")
+        serial_put_dec(int(init_cnt))
+        serial_puts("\n")
+    }
 }
 
 pub fn apic_ioapic_is_active() bool {

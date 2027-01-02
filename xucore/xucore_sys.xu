@@ -148,7 +148,7 @@ pub fn xucore_parse_xapp_bundle(bundle_ptr *raw u8, bundle_len int, out_epath *r
         << false
     }
     $drv_mask := drivers.global_class_mask()
-    if is_arm64 || is_rv64 {
+    if is_arm64 || is_rv64 || hal.arch_fb_is_ready() {
         drv_mask = drv_mask | (u32(1) << u32(drivers.DRV_CLASS_DISPLAY)) | (u32(1) << u32(drivers.DRV_CLASS_INPUT))
     }
     active_profile := xkernel.surface_negotiate_profile(kconfig.OS_PROFILE_ID, drv_mask, xkernel.SURFACE_INPUT_POINTER_MOUSE | xkernel.SURFACE_INPUT_KEYBOARD_FULL, u32(524288), u16(hal.arch_fb_width()), u16(hal.arch_fb_height()))

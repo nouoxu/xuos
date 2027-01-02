@@ -628,7 +628,7 @@ fn aq_push_xu_version_banner(out $&[]string, show_all bool) {
     tgt := aq_sel_s(aq_is_arm64(), "xuos-arm64", "xuos-x64")
     chip := aq_sel_s(aq_is_arm64(), "cortex-a76", "x86-64-v3")
     out.push("    __  __  _   _   ")
-    out.push("    \\ \\/ / | | | |   Xu Compiler Toolchain v0.21.13")
+    out.push("    \\ \\/ / | | | |   Xu Compiler Toolchain v0.21.15")
     out.push("     \\  /  | | | |   Rock-Solid Ownership - Zero GC - Supersonic AOT")
     out.push("     /  \\  | |_| |   Docs: https://xulang.org")
     out.push("    /_/\\_\\  \\___/    Target: " + tgt + " - 64-bit Native")
@@ -2806,7 +2806,7 @@ fn (d $&AqDesktop) exec_menu_action(menu_id int, idx int) {
             if app == 5 {
                 d.show_hud("Horizon 2.0 · Pure-XU HTML5/CSS + XUCORE TCP")
             } else if app == 4 {
-                d.show_hud("Forge 1.0 · Coupled to Xu v0.21.13 (" + aq_arch_name() + ")")
+                d.show_hud("Forge 1.0 · Coupled to Xu v0.21.15 (" + aq_arch_name() + ")")
             } else if app == 2 {
                 d.show_hud("Prompt · Native XuCore " + aq_arch_name() + " Shell")
             } else if app == 3 {

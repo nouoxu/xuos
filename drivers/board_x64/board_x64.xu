@@ -256,6 +256,17 @@ fn bx64_probe_bochs_vbe(dev *raw drivers.DeviceNode) int {
     << 0
 }
 
+fn bx64_probe_efi_gop_fb(dev *raw drivers.DeviceNode) int {
+    if !display.fb_is_ready() && !display.fb_init_multiboot() {
+        << -1
+    }
+    n := "fb0"
+    unsafe {
+        _ := drivers.global_class_register_disp((*dev).id, &n, u32(display.fb_hw_width()), u32(display.fb_hw_height()), u32(display.fb_hw_pitch()), u8(32), display.fb_phys_addr(), u32(0), (bx64_fb_flush) as *raw u8)
+    }
+    << 0
+}
+
 fn bx64_virtio_blk_msix_arm() {
     if !x64.apic_ioapic_is_active() || !storage.blk_is_modern() {
         <<
@@ -473,9 +484,15 @@ fn bx64_pci_node_name(d &pci.PciDevice) string {
     }
     if d.class_code == u8(0x01) && d.subclass == u8(0x08) { << "nvme-pcie" }
     if d.class_code == u8(0x01) && d.subclass == u8(0x06) { << "ahci-sata" }
+    if d.class_code == u8(0x02) && d.subclass == u8(0x80) { << "pci-wifi-net" }
+    if d.class_code == u8(0x03) && (d.subclass == u8(0x00) || d.subclass == u8(0x80)) { << "pci-vga-gpu" }
     if d.class_code == u8(0x04) && d.subclass == u8(0x01) { << "intel-ac97-pcm" }
     if d.class_code == u8(0x04) && d.subclass == u8(0x03) { << "intel-hda-pci" }
+    if d.class_code == u8(0x06) && d.subclass == u8(0x04) { << "pcie-root-port" }
+    if d.class_code == u8(0x08) && d.subclass == u8(0x05) { << "pci-sdhci-mmc" }
     if d.class_code == u8(0x0C) && d.subclass == u8(0x03) && d.prog_if == u8(0x30) { << "pci-xhci-usb3" }
+    if d.class_code == u8(0x0C) && d.subclass == u8(0x03) && d.prog_if == u8(0xFE) { << "intel-xdci-otg" }
+    if d.class_code == u8(0x0C) && d.subclass == u8(0x80) { << "intel-lpss-serial" }
     if d.class_code == u8(0x06) && d.subclass == u8(0x00) { << "pci-host-dev" }
     if d.class_code == u8(0x06) && d.subclass == u8(0x01) { << "pci-isa-bridge" }
     if d.class_code == u8(0x01) && d.subclass == u8(0x01) { << "pci-ide-legacy" }
@@ -637,13 +654,13 @@ pub fn board_x64_discover_and_probe(pd_root u8, pd_pcie u8, pd_disp u8, pd_vio u
     drivers.devmgr_set_node_name($&inp_nd, &n_inp)
     _ := drivers.global_devmgr_add_device(plat_bus_id, &inp_nd)
 
-    // 2. Single-pass PCI enumeration -> DeviceNodes under pci-host-bridge
-    $devs := [32]pci.PciDevice{}
+    // 2. Single-pass PCI enumeration -> DeviceNodes under pci-host-bridge (96 slots so Intel PCH never truncates Bus 01+)
+    $devs := [96]pci.PciDevice{}
     $pci_cnt := 0
     unsafe {
-        pci_cnt = pci.pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 32)
+        pci_cnt = pci.pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 96)
     }
-    if pci_cnt > 32 { pci_cnt = 32 }
+    if pci_cnt > 96 { pci_cnt = 96 }
     for i in 0:pci_cnt {
         d := devs[i]
         $nd := drivers.empty_device_node()
@@ -817,8 +834,25 @@ pub fn board_x64_discover_and_probe(pd_root u8, pd_pcie u8, pd_disp u8, pd_vio u
     // 4. Probe entire DeviceTree in parent-before-child order
     _ := drivers.global_devmgr_probe_all()
 
-    // 5. Populate output IDs & readiness flags
+    // Fallback to UEFI GOP / Multiboot LFB if bochs-vbe-fb did not bind (covers bare-metal GOP and QEMU bochs-display)
     $tmp_dn := drivers.empty_device_node()
+    n_gop_fb := "efi-gop-fb"
+    if !bx64_find_active(&n_fb, $&tmp_dn) && x64.boot_fb_addr() != u64(0) {
+        $gop_nd := drivers.empty_device_node()
+        gop_nd.bus = drivers.BUS_PLATFORM_MMIO
+        gop_nd.dev_class = drivers.DRV_CLASS_DISPLAY
+        gop_nd.is_io_port = false
+        gop_nd.res_base = x64.boot_fb_addr()
+        gop_nd.res_size = u64(x64.boot_fb_pitch()) * u64(x64.boot_fb_height())
+        gop_nd.power_dom = pd_disp
+        gop_nd.caps = drivers.DRV_CAP_ZERO_COPY_VMO | drivers.DRV_CAP_LOW_POWER
+        drivers.devmgr_set_node_name($&gop_nd, &n_gop_fb)
+        _ := drivers.global_devmgr_add_device(plat_bus_id, &gop_nd)
+        bx64_reg_plat(&n_gop_fb, drivers.BUS_PLATFORM_MMIO, drivers.DRV_CLASS_DISPLAY, drivers.MATCH_PLATFORM_NAME, &s_empty, drivers.DRV_CAP_ZERO_COPY_VMO | drivers.DRV_CAP_LOW_POWER, drivers.DRV_MOD_FLAG_LOW_POWER, u8(60), u16(102), (bx64_probe_efi_gop_fb) as *raw u8, 0 as *raw u8)
+        _ := drivers.global_devmgr_probe_all()
+    }
+
+    // 5. Populate output IDs & readiness flags
     if bx64_find_active(&n_uart, $&tmp_dn) {
         out.dev_uart = tmp_dn.id
         out.id_uart = int(tmp_dn.reg_drv_id)
@@ -831,7 +865,7 @@ pub fn board_x64_discover_and_probe(pd_root u8, pd_pcie u8, pd_disp u8, pd_vio u
         out.dev_inp = tmp_dn.id
         out.id_inp = int(tmp_dn.reg_drv_id)
     }
-    if bx64_find_active(&n_fb, $&tmp_dn) {
+    if bx64_find_active(&n_fb, $&tmp_dn) || bx64_find_active(&n_gop_fb, $&tmp_dn) {
         out.dev_fb = tmp_dn.id
         out.id_fb = int(tmp_dn.reg_drv_id)
         out.fb_ok = true

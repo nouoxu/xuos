@@ -7,6 +7,7 @@ $x64
 // Composite HID, Relative Mouse, and Absolute Tablet support on x86_64 alongside Boot Keyboard.
 
 #xuos/hal/x64
+#xuos/xkernel
 xusb #xuos/drivers/usb
 
 pub fn xhci_register_evdev_hook(cb fn(int, int, int)) {
@@ -18,12 +19,125 @@ pub fn xhci_hid_init() bool {
     << xusb.xhci_has_hid_ready()
 }
 
+pub fn xhci_msc_count() int {
+    << xusb.xhci_msc_count()
+}
+
+pub fn xhci_msc_active_index(nth int) int {
+    << xusb.xhci_msc_active_index(nth)
+}
+
+pub fn xhci_msc_info(idx int, out_secs *raw u64, out_bsize *raw u32, out_vid *raw u16, out_pid *raw u16) bool {
+    << xusb.xhci_msc_info(idx, out_secs, out_bsize, out_vid, out_pid)
+}
+
+pub fn xhci_msc_copy_model(idx int, out_vendor *raw u8, vcap int, out_product *raw u8, pcap int) bool {
+    << xusb.xhci_msc_copy_model(idx, out_vendor, vcap, out_product, pcap)
+}
+
+pub fn xhci_msc_rw_sectors(idx int, is_write bool, lba u64, count int, buf *raw u8) bool {
+    << xusb.xhci_msc_rw_sectors(idx, is_write, lba, count, buf)
+}
+
+pub fn xhci_msc_blk_ops(idx int) xkernel.BlkDevOps {
+    << xusb.xhci_msc_blk_ops(idx)
+}
+
+pub fn xhci_ctrl_count() int {
+    << xusb.xhci_ctrl_count()
+}
+
+pub fn xhci_ctrl_info(ci int, out_bus *raw u8, out_dev *raw u8, out_func *raw u8, out_ver *raw u16, out_hids *raw int) bool {
+    << xusb.xhci_ctrl_info(ci, out_bus, out_dev, out_func, out_ver, out_hids)
+}
+
+pub fn xhci_ctrl_port_status(ci int, out_ports *raw u32, out_portsc *raw u32, max_ports int) bool {
+    << xusb.xhci_ctrl_port_status(ci, out_ports, out_portsc, max_ports)
+}
+
+pub fn xhci_hid_info_at(
+    ci int, hi int,
+    out_port *raw u32, out_speed *raw u32,
+    out_vid *raw u16, out_pid *raw u16,
+    out_kind *raw int, out_sub *raw u8, out_pro *raw u8,
+    out_mps *raw u32
+) bool {
+    $info := xusb.UsbXhciHidInfo{
+        active: 0, kind: 0, slot_id: u32(0), root_port: u32(0), speed: u32(0),
+        vid: u16(0), pid: u16(0), if_class: u8(0), if_sub: u8(0), if_proto: u8(0),
+        cfg_val: u8(0), dci: u32(0), max_pkt: u32(0),
+        rdesc_len: 0, mode_cnt: 0, rep_id0: u8(0), rep_id1: u8(0)
+    }
+    unsafe {
+        if !xusb.xhci_hid_info_at(ci, hi, ($&info) as *raw xusb.UsbXhciHidInfo) {
+            << false
+        }
+        if (out_port as usize) != usize(0) { *out_port = info.root_port }
+        if (out_speed as usize) != usize(0) { *out_speed = info.speed }
+        if (out_vid as usize) != usize(0) { *out_vid = info.vid }
+        if (out_pid as usize) != usize(0) { *out_pid = info.pid }
+        if (out_kind as usize) != usize(0) { *out_kind = info.kind }
+        if (out_sub as usize) != usize(0) { *out_sub = info.if_sub }
+        if (out_pro as usize) != usize(0) { *out_pro = info.if_proto }
+        if (out_mps as usize) != usize(0) { *out_mps = info.max_pkt }
+    }
+    << true
+}
+
+pub fn xhci_dbc_probe_info(ci int, out_off *raw u32, out_dcid *raw u32, out_ctrl *raw u32, out_st *raw u32, out_portsc *raw u32) bool {
+    << xusb.xhci_dbc_probe_info(ci, out_off, out_dcid, out_ctrl, out_st, out_portsc)
+}
+
+pub fn xhci_dbc_arm_and_bind_serial() bool {
+    xusb.xhci_dbc_set_boot_log(x64.serial_boot_log_ptr(), x64.serial_boot_log_len())
+    if !xusb.xhci_dbc_arm_all() {
+        << false
+    }
+    x64.serial_register_aux_console(xusb.xhci_dbc_putc, xusb.xhci_dbc_try_getc)
+    << true
+}
+
+pub fn xhci_dbc_is_armed() bool {
+    << xusb.xhci_dbc_is_armed()
+}
+
+pub fn xhci_dbc_is_configured() bool {
+    << xusb.xhci_dbc_is_configured()
+}
+
 pub fn xhci_hid_is_ready() bool {
     << xusb.xhci_has_hid_ready()
 }
 
 pub fn xhci_hid_rx_count() u64 {
     << xusb.usb_kbd_rx_count()
+}
+
+pub fn xhci_hid_diag_at(
+    ci int, hi int,
+    out_rlen *raw int, out_mcnt *raw int,
+    out_rid0 *raw u8, out_rid1 *raw u8
+) bool {
+    $info := xusb.UsbXhciHidInfo{
+        active: 0, kind: 0, slot_id: u32(0), root_port: u32(0), speed: u32(0),
+        vid: u16(0), pid: u16(0), if_class: u8(0), if_sub: u8(0), if_proto: u8(0),
+        cfg_val: u8(0), dci: u32(0), max_pkt: u32(0),
+        rdesc_len: 0, mode_cnt: 0, rep_id0: u8(0), rep_id1: u8(0)
+    }
+    unsafe {
+        if !xusb.xhci_hid_info_at(ci, hi, ($&info) as *raw xusb.UsbXhciHidInfo) {
+            << false
+        }
+        if (out_rlen as usize) != usize(0) { *out_rlen = info.rdesc_len }
+        if (out_mcnt as usize) != usize(0) { *out_mcnt = info.mode_cnt }
+        if (out_rid0 as usize) != usize(0) { *out_rid0 = info.rep_id0 }
+        if (out_rid1 as usize) != usize(0) { *out_rid1 = info.rep_id1 }
+    }
+    << true
+}
+
+pub fn xhci_pop_kbd_report(out_rep8 *raw u8) bool {
+    << xusb.usb_pop_raw_kbd8(out_rep8)
 }
 
 pub fn xhci_hid_poll_report(out_rep8 *raw u8) bool {
@@ -68,7 +182,8 @@ pub fn xhci_usb_hid_self_test() bool {
     $info := xusb.UsbXhciHidInfo{
         active: 0, kind: 0, slot_id: u32(0), root_port: u32(0), speed: u32(0),
         vid: u16(0), pid: u16(0), if_class: u8(0), if_sub: u8(0), if_proto: u8(0),
-        cfg_val: u8(0), dci: u32(0), max_pkt: u32(0)
+        cfg_val: u8(0), dci: u32(0), max_pkt: u32(0),
+        rdesc_len: 0, mode_cnt: 0, rep_id0: u8(0), rep_id1: u8(0)
     }
     $ok := false
     unsafe {
@@ -79,6 +194,10 @@ pub fn xhci_usb_hid_self_test() bool {
     }
     if !ok {
         x64.serial_puts("[USB-HID] FAIL: no active USB HID endpoint armed\n")
+        << false
+    }
+    if !xusb.usb_hid_ptp_self_test() {
+        x64.serial_puts("[USB-HID] FAIL: multi-Report-ID Precision Touchpad parser self-test failed\n")
         << false
     }
     x64.serial_puts("[USB-HID] port=")

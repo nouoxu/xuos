@@ -94,6 +94,10 @@ pub struct UsbXhciHidInfo {
     pub cfg_val u8
     pub dci u32
     pub max_pkt u32
+    pub rdesc_len int
+    pub mode_cnt int
+    pub rep_id0 u8
+    pub rep_id1 u8
 }
 
 struct UsbXhciHidDev {
@@ -110,6 +114,7 @@ struct UsbXhciHidDev {
     cfg_val u8
     dci u32
     max_pkt u32
+    rdesc_len int
     int_ring_kva u64
     int_buf_kva u64
     int_idx u32
@@ -117,6 +122,7 @@ struct UsbXhciHidDev {
     last_trb_pa u64
     prev_btns int
     prev_keys [8]u8
+    tp_state UsbHidTpState
     layout UsbHidLayout
 }
 
@@ -344,15 +350,18 @@ fn xhci_queue_int_in(ci int, dev_idx int) {
     }
 }
 
-fn xhci_dispatch_hid_evt(ci int, hi int) {
+fn xhci_dispatch_hid_evt(ci int, hi int, xfer_len int) {
     unsafe {
         buf_kva := g_xhcis[ci].hids[hi].int_buf_kva
         kind := g_xhcis[ci].hids[hi].kind
         lay := g_xhcis[ci].hids[hi].layout
         if kind == HID_DEV_KBD {
-            usb_dispatch_kbd_report(buf_kva, &lay, ($&g_xhcis[ci].hids[hi].prev_keys[0]) as *raw u8)
+            usb_dispatch_kbd_report(buf_kva, xfer_len, &lay, ($&g_xhcis[ci].hids[hi].prev_keys[0]) as *raw u8)
+            if lay.valid != 0 {
+                usb_dispatch_ptr_report(buf_kva, xfer_len, HID_DEV_RDESC_PTR, &lay, ($&g_xhcis[ci].hids[hi].prev_btns) as *raw int, ($&g_xhcis[ci].hids[hi].tp_state) as *raw UsbHidTpState)
+            }
         } else {
-            usb_dispatch_ptr_report(buf_kva, kind, &lay, ($&g_xhcis[ci].hids[hi].prev_btns) as *raw int)
+            usb_dispatch_ptr_report(buf_kva, xfer_len, kind, &lay, ($&g_xhcis[ci].hids[hi].prev_btns) as *raw int, ($&g_xhcis[ci].hids[hi].tp_state) as *raw UsbHidTpState)
         }
     }
 }
@@ -361,11 +370,14 @@ fn xhci_handle_bg_xfer_evt(ci int, ew0 u32, ew1 u32, ew2 u32, ew3 u32) {
     unsafe {
         ep := u64(ew0) | (u64(ew1) << u64(32))
         cc := (ew2 >> u32(24)) & u32(0xFF)
+        rem := int(ew2 & u32(0xFFFFFF))
         es := (ew3 >> u32(24)) & u32(0xFF)
         for hi in 0:g_xhcis[ci].hid_cnt {
             if g_xhcis[ci].hids[hi].active != 0 && g_xhcis[ci].hids[hi].slot_id == es && g_xhcis[ci].hids[hi].last_trb_pa == ep {
                 if cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT {
-                    xhci_dispatch_hid_evt(ci, hi)
+                    $xlen := int(g_xhcis[ci].hids[hi].max_pkt) - rem
+                    if xlen < 0 { xlen = 0 }
+                    xhci_dispatch_hid_evt(ci, hi, xlen)
                 }
                 xhci_queue_int_in(ci, hi)
                 <-
@@ -442,7 +454,7 @@ fn xhci_reset_ep(ci int, slot_id u32, dci u32, ring_kva u64, ring_idx u32, ring_
     }
 }
 
-fn xhci_wait_xfer_len(ci int, slot_id u32, expect_pa u64, data_trb_pa u64, req_len u32, out_actual *raw int, out_cc *raw u32) bool {
+fn xhci_wait_xfer_ep_len(ci int, slot_id u32, target_dci u32, expect_pa u64, data_trb_pa u64, req_len u32, out_actual *raw int, out_cc *raw u32) bool {
     unsafe {
         if (out_cc as usize) != usize(0) { *out_cc = u32(0) }
         $short_act := -1
@@ -464,7 +476,7 @@ fn xhci_wait_xfer_len(ci int, slot_id u32, expect_pa u64, data_trb_pa u64, req_l
                     rem := ew2 & u32(0xFFFFFF)
                     ev_ep := (ew3 >> u32(16)) & u32(0x1F)
                     es := (ew3 >> u32(24)) & u32(0xFF)
-                    if es == slot_id && ev_ep == u32(1) {
+                    if es == slot_id && ev_ep == target_dci {
                         if data_trb_pa != u64(0) && ep == data_trb_pa && (cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT) {
                             $dact := int(req_len) - int(rem)
                             if dact < 0 { dact = 0 }
@@ -494,6 +506,50 @@ fn xhci_wait_xfer_len(ci int, slot_id u32, expect_pa u64, data_trb_pa u64, req_l
         }
     }
     << false
+}
+
+fn xhci_wait_xfer_len(ci int, slot_id u32, expect_pa u64, data_trb_pa u64, req_len u32, out_actual *raw int, out_cc *raw u32) bool {
+    << xhci_wait_xfer_ep_len(ci, slot_id, u32(1), expect_pa, data_trb_pa, req_len, out_actual, out_cc)
+}
+
+fn xhci_bulk_xfer_locked(
+    ci int, slot_id u32, dci u32, ep_addr u8,
+    ring_kva u64, ring_idx *raw u32, ring_pcs *raw u32,
+    ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32,
+    buf_kva u64, len u32, is_in bool, out_actual *raw int
+) bool {
+    if len == u32(0) { << true }
+    if is_in {
+        hal.hal_dma_sync_for_device(buf_kva, usize(len), hal.HAL_DMA_FROM_DEVICE)
+    } else {
+        hal.hal_dma_sync_for_device(buf_kva, usize(len), hal.HAL_DMA_TO_DEVICE)
+    }
+    buf_pa := hal.hal_dma_kva_to_pa(buf_kva)
+    trb_pa := xhci_ring_enq(
+        ring_kva, ring_idx, ring_pcs,
+        u32(buf_pa & u64(0xFFFFFFFF)),
+        u32(buf_pa >> u64(32)),
+        len,
+        (XHCI_TRB_TYPE_NORMAL << u32(10)) | XHCI_TRB_ISP | XHCI_TRB_IOC
+    )
+    arch.mb()
+    $cc := u32(0)
+    unsafe {
+        xhci_w32(g_xhcis[ci].db_base, u64(slot_id) * u64(4), dci)
+        ok := xhci_wait_xfer_ep_len(ci, slot_id, dci, trb_pa, u64(0), len, out_actual, ($&cc) as *raw u32)
+        if ok {
+            if is_in {
+                hal.hal_dma_sync_for_cpu(buf_kva, usize(len), hal.HAL_DMA_FROM_DEVICE)
+            }
+        } else if cc != u32(0) && cc != XHCI_CC_SUCCESS && cc != XHCI_CC_SHORT_PKT {
+            xhci_reset_ep(ci, slot_id, dci, ring_kva, *ring_idx, *ring_pcs)
+            if cc == u32(6) {
+                // CLEAR_FEATURE(ENDPOINT_HALT) on STALL
+                _ := xhci_ep0_nodata(ci, ep0_kva, ep0_idx, ep0_pcs, slot_id, u32(0x00000102), u32(ep_addr))
+            }
+        }
+        << ok
+    }
 }
 
 fn xhci_ep0_in_len(ci int, ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32, slot_id u32, s0 u32, s1 u32, data_kva u64, len u32, out_actual *raw int) bool {
@@ -709,7 +765,7 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                       (u16(volatile_read(usize(data_kva + u64(11)) as *raw u8)) << u16(8))
         }
 
-        mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
+        mem.memset(usize(data_kva) as *raw u8, u8(0), 4096)
         if !xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x02000680), u32(9) << u32(16), data_kva, u32(9)) {
             volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
             pmm.pmm_free_contiguous(raw_mem, 6)
@@ -718,9 +774,9 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
         cfg_val := volatile_read(usize(data_kva + u64(5)) as *raw u8)
         $tot_len := int(u16(volatile_read(usize(data_kva + u64(2)) as *raw u8)) | (u16(volatile_read(usize(data_kva + u64(3)) as *raw u8)) << u16(8)))
         if tot_len < 9 { tot_len = 9 }
-        if tot_len > 1024 { tot_len = 1024 }
+        if tot_len > 4096 { tot_len = 4096 }
         if tot_len > 9 {
-            mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
+            mem.memset(usize(data_kva) as *raw u8, u8(0), 4096)
             if !xhci_ep0_in(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x02000680), u32(tot_len) << u32(16), data_kva, u32(tot_len)) {
                 volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
                 pmm.pmm_free_contiguous(raw_mem, 6)
@@ -733,13 +789,21 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
         $hub_ep_addr := u8(0)
         $hub_ep_mps := u32(1)
         $hub_ep_iv := u32(12)
-        $cands := [4]UsbIfHidCand{}
+        $cands := [8]UsbIfHidCand{}
         $cand_cnt := 0
         $cur_hid_idx := -1
         $in_hub_if := false
+        $in_msc_if := false
+        $msc_in_ep := u8(0)
+        $msc_out_ep := u8(0)
+        $msc_in_mps := u32(512)
+        $msc_out_mps := u32(512)
+        $msc_in_burst := u32(0)
+        $msc_out_burst := u32(0)
+        $last_msc_ep := 0
         $doff := 0
         $guard := 0
-        while doff + 2 <= tot_len && guard < 128 {
+        while doff + 2 <= tot_len && guard < 256 {
             dlen := int(volatile_read(usize(data_kva + u64(doff)) as *raw u8))
             dtype := volatile_read(usize(data_kva + u64(doff + 1)) as *raw u8)
             if dlen < 2 || doff + dlen > tot_len { <- }
@@ -754,7 +818,9 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                 }
                 cur_hid_idx = -1
                 in_hub_if = false
-                if cls == u8(3) && cand_cnt < 4 {
+                in_msc_if = false
+                last_msc_ep = 0
+                if cls == u8(3) && cand_cnt < 8 {
                     $dup := false
                     for ci_k in 0:cand_cnt {
                         if cands[ci_k].if_num == inum { dup = true }
@@ -766,21 +832,24 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                     }
                 } else if cls == u8(9) {
                     in_hub_if = true
+                } else if cls == u8(8) && sub == u8(6) && pro == u8(0x50) {
+                    in_msc_if = true
                 }
             } else if dtype == u8(0x21) && dlen >= 9 {
                 if cur_hid_idx >= 0 && cands[cur_hid_idx].hid_rdesc_len == u32(0) {
                     rlen := u32(volatile_read(usize(data_kva + u64(doff + 7)) as *raw u8)) |
                             (u32(volatile_read(usize(data_kva + u64(doff + 8)) as *raw u8)) << u32(8))
-                    if rlen > u32(0) && rlen <= u32(1024) {
+                    if rlen > u32(0) && rlen <= u32(4096) {
                         cands[cur_hid_idx].hid_rdesc_len = rlen
                     }
                 }
             } else if dtype == u8(5) && dlen >= 7 {
                 ea := volatile_read(usize(data_kva + u64(doff + 2)) as *raw u8)
                 attr := volatile_read(usize(data_kva + u64(doff + 3)) as *raw u8) & u8(3)
+                mps := u32(volatile_read(usize(data_kva + u64(doff + 4)) as *raw u8)) |
+                       (u32(volatile_read(usize(data_kva + u64(doff + 5)) as *raw u8) & u8(7)) << u32(8))
+                last_msc_ep = 0
                 if (ea & u8(0x80)) != u8(0) && attr == u8(3) {
-                    mps := u32(volatile_read(usize(data_kva + u64(doff + 4)) as *raw u8)) |
-                           (u32(volatile_read(usize(data_kva + u64(doff + 5)) as *raw u8) & u8(7)) << u32(8))
                     iv := u32(volatile_read(usize(data_kva + u64(doff + 6)) as *raw u8))
                     if cur_hid_idx >= 0 && cands[cur_hid_idx].ep_addr == u8(0) {
                         cands[cur_hid_idx].ep_addr = ea
@@ -791,7 +860,21 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                         if mps > u32(0) { hub_ep_mps = mps }
                         if iv > u32(0) { hub_ep_iv = iv }
                     }
+                } else if in_msc_if && attr == u8(2) {
+                    if (ea & u8(0x80)) != u8(0) && msc_in_ep == u8(0) {
+                        msc_in_ep = ea
+                        if mps > u32(0) { msc_in_mps = mps }
+                        last_msc_ep = 1
+                    } else if (ea & u8(0x80)) == u8(0) && msc_out_ep == u8(0) {
+                        msc_out_ep = ea
+                        if mps > u32(0) { msc_out_mps = mps }
+                        last_msc_ep = 2
+                    }
                 }
+            } else if dtype == u8(0x30) && dlen >= 6 {
+                burst := u32(volatile_read(usize(data_kva + u64(doff + 2)) as *raw u8) & u8(0x0F))
+                if last_msc_ep == 1 { msc_in_burst = burst }
+                else if last_msc_ep == 2 { msc_out_burst = burst }
             }
             doff += dlen
             guard += 1
@@ -914,7 +997,54 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                 valid_cands += 1
             }
         }
-        if valid_cands == 0 || cfg_val == u8(0) {
+        if valid_cands == 0 {
+            // Branch C: USB Mass Storage Bulk-Only Transport (08:06:50)
+            if msc_in_ep != u8(0) && msc_out_ep != u8(0) && cfg_val != u8(0) {
+                _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000900) | (u32(cfg_val) << u32(16)), u32(0))
+                dci_out := u32(msc_out_ep & u8(0x0F)) * u32(2)
+                dci_in := u32(msc_in_ep & u8(0x0F)) * u32(2) + u32(1)
+                if dci_out >= u32(2) && dci_out <= u32(31) && dci_in >= u32(3) && dci_in <= u32(31) {
+                    in_ring_kva := int_ring_kva
+                    out_ring_kva := int_buf_kva
+                    $max_dci_m := dci_in
+                    if dci_out > max_dci_m { max_dci_m = dci_out }
+                    mem.memset(usize(in_ctx_kva) as *raw u8, u8(0), 4096)
+                    volatile_write(usize(in_ctx_kva + u64(4)) as *raw u32, u32(1) | (u32(1) << dci_out) | (u32(1) << dci_in))
+                    xhci_set_slot_ctx(in_ctx_kva + csz, max_dci_m, speed, route_str, root_port, tt_slot, tt_port, u32(0), u32(0))
+
+                    out_pa := hal.hal_dma_kva_to_pa(out_ring_kva)
+                    out_ctx := in_ctx_kva + csz * u64(dci_out + u32(1))
+                    volatile_write(usize(out_ctx + u64(4)) as *raw u32, (msc_out_mps << u32(16)) | (msc_out_burst << u32(8)) | (u32(2) << u32(3)) | (u32(3) << u32(1)))
+                    volatile_write(usize(out_ctx + u64(8)) as *raw u32, u32(out_pa & u64(0xFFFFFFFF)) | u32(1))
+                    volatile_write(usize(out_ctx + u64(12)) as *raw u32, u32(out_pa >> u64(32)))
+                    volatile_write(usize(out_ctx + u64(16)) as *raw u32, u32(512))
+
+                    in_pa := hal.hal_dma_kva_to_pa(in_ring_kva)
+                    in_ctx := in_ctx_kva + csz * u64(dci_in + u32(1))
+                    volatile_write(usize(in_ctx + u64(4)) as *raw u32, (msc_in_mps << u32(16)) | (msc_in_burst << u32(8)) | (u32(6) << u32(3)) | (u32(3) << u32(1)))
+                    volatile_write(usize(in_ctx + u64(8)) as *raw u32, u32(in_pa & u64(0xFFFFFFFF)) | u32(1))
+                    volatile_write(usize(in_ctx + u64(12)) as *raw u32, u32(in_pa >> u64(32)))
+                    volatile_write(usize(in_ctx + u64(16)) as *raw u32, u32(512))
+
+                    hal.hal_dma_sync_for_device(in_ctx_kva, usize(4096), hal.HAL_DMA_TO_DEVICE)
+                    $msid := u32(0)
+                    if xhci_cmd_wait(ci, XHCI_TRB_TYPE_CONFIG_EP, hal.hal_dma_kva_to_pa(in_ctx_kva), slot_id, ($&msid) as *raw u32) {
+                        if msc_register_and_probe_locked(
+                            ci, slot_id, root_port, dev_vid, dev_pid,
+                            ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32,
+                            msc_in_ep, msc_out_ep, dci_in, dci_out,
+                            in_ring_kva, out_ring_kva, g_xhcis[ci].verbose
+                        ) {
+                            <<
+                        }
+                    }
+                }
+            }
+            volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
+            pmm.pmm_free_contiguous(raw_mem, 6)
+            <<
+        }
+        if cfg_val == u8(0) {
             volatile_write(usize(dcbaa_kva + u64(slot_id) * u64(8)) as *raw u64, u64(0))
             pmm.pmm_free_contiguous(raw_mem, 6)
             <<
@@ -922,10 +1052,10 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
 
         _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000900) | (u32(cfg_val) << u32(16)), u32(0))
 
-        $ep_raws := [4]u64{}
-        $ep_rings := [4]u64{}
-        $ep_bufs := [4]u64{}
-        $ep_dcis := [4]u32{}
+        $ep_raws := [8]u64{}
+        $ep_rings := [8]u64{}
+        $ep_bufs := [8]u64{}
+        $ep_dcis := [8]u32{}
         ep_rings[0] = int_ring_kva
         ep_bufs[0] = int_buf_kva
 
@@ -990,23 +1120,27 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
             sub := cands[k].if_sub
             pro := cands[k].if_proto
             $req_rlen := cands[k].hid_rdesc_len
-            if req_rlen == u32(0) || req_rlen > u32(1024) { req_rlen = u32(256) }
+            if req_rlen == u32(0) { req_rlen = u32(1024) }
+            else if req_rlen > u32(4096) { req_rlen = u32(4096) }
 
             $kind := HID_DEV_NONE
+            $rlen_got := 0
             $lay := usb_empty_hid_layout()
             if sub == u8(1) && pro == u8(1) {
                 kind = HID_DEV_KBD
                 if !xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000B21), u32(inum)) {
-                    mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
+                    mem.memset(usize(data_kva) as *raw u8, u8(0), 4096)
                     $rd_act := 0
                     if xhci_ep0_in_len(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x22000681), (req_rlen << u32(16)) | u32(inum), data_kva, req_rlen, ($&rd_act) as *raw int) && rd_act > 0 {
+                        rlen_got = rd_act
                         lay = usb_parse_hid_report_desc(data_kva, rd_act)
                     }
                 }
             } else {
-                mem.memset(usize(data_kva) as *raw u8, u8(0), 1024)
+                mem.memset(usize(data_kva) as *raw u8, u8(0), 4096)
                 $rd_act := 0
                 if xhci_ep0_in_len(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x22000681), (req_rlen << u32(16)) | u32(inum), data_kva, req_rlen, ($&rd_act) as *raw int) && rd_act > 0 {
+                    rlen_got = rd_act
                     lay = usb_parse_hid_report_desc(data_kva, rd_act)
                 }
                 if lay.is_kbd != 0 {
@@ -1024,8 +1158,14 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
                 } else if sub == u8(1) && pro == u8(2) {
                     kind = HID_DEV_MOUSE_REL
                     _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000B21), u32(inum))
-                } else {
+                } else if rd_act <= 0 || (dev_vid == u16(0x0627) && dev_pid == u16(0x0001)) {
                     kind = HID_DEV_TABLET_ABS
+                } else {
+                    if k > 0 && ep_raws[k] != u64(0) {
+                        pmm.pmm_free_contiguous(ep_raws[k], 2)
+                        ep_raws[k] = u64(0)
+                    }
+                    ->
                 }
             }
             _ := xhci_ep0_nodata(ci, ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32, slot_id, u32(0x00000A21), u32(inum))
@@ -1034,8 +1174,10 @@ fn xhci_probe_device(ci int, root_port u32, route_str u32, speed u32, tt_slot u3
             g_xhcis[ci].hids[hidx] = UsbXhciHidDev{
                 active: 1, kind: kind, slot_id: slot_id, root_port: root_port, speed: speed,
                 vid: dev_vid, pid: dev_pid, if_class: u8(3), if_sub: sub, if_proto: pro, cfg_val: cfg_val,
-                dci: ep_dcis[k], max_pkt: cands[k].ep_mps, int_ring_kva: ep_rings[k], int_buf_kva: ep_bufs[k],
-                int_idx: u32(0), int_pcs: u32(1), last_trb_pa: u64(0), prev_btns: 0, prev_keys: [8]u8{}, layout: lay
+                dci: ep_dcis[k], max_pkt: cands[k].ep_mps, rdesc_len: rlen_got,
+                int_ring_kva: ep_rings[k], int_buf_kva: ep_bufs[k],
+                int_idx: u32(0), int_pcs: u32(1), last_trb_pa: u64(0), prev_btns: 0, prev_keys: [8]u8{},
+                tp_state: usb_empty_tp_state(), layout: lay
             }
             g_xhcis[ci].hid_cnt = hidx + 1
             xhci_queue_int_in(ci, hidx)
@@ -1116,6 +1258,7 @@ pub fn xhci_init_bar0(bar0_va u64, bus u8, dev u8, func u8, verbose bool) int {
     }
 
     xhci_bios_handoff(bar0_va, hcc1)
+    dbc_record_cap(ci, bar0_va, hcc1)
 
     op_base := bar0_va + caplen
     db_base := bar0_va + dboff
@@ -1359,7 +1502,10 @@ fn xhci_poll_ctrl_locked(ci int, out_reset_hid *raw int) u32 {
                 for hi in 0:g_xhcis[ci].hid_cnt {
                     if g_xhcis[ci].hids[hi].active != 0 && g_xhcis[ci].hids[hi].slot_id == es && g_xhcis[ci].hids[hi].last_trb_pa == ep {
                         if cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT {
-                            xhci_dispatch_hid_evt(ci, hi)
+                            rem := int(ew2 & u32(0xFFFFFF))
+                            $xlen := int(g_xhcis[ci].hids[hi].max_pkt) - rem
+                            if xlen < 0 { xlen = 0 }
+                            xhci_dispatch_hid_evt(ci, hi, xlen)
                             xhci_queue_int_in(ci, hi)
                         } else {
                             if (out_reset_hid as usize) != usize(0) { *out_reset_hid = hi }
@@ -1410,6 +1556,9 @@ pub fn xhci_poll_all() {
                 }
                 if (ps & u32(1)) != u32(0) && g_xhcis[ci].port_bound[int(hot_port)] == u8(0) {
                     xhci_probe_root_port(ci, hot_port)
+                } else if (ps & u32(1)) == u32(0) && g_xhcis[ci].port_bound[int(hot_port)] != u8(0) {
+                    g_xhcis[ci].port_bound[int(hot_port)] = u8(0)
+                    msc_on_root_port_disconnect(ci, hot_port)
                 }
             }
             $need_rescan := false
@@ -1437,7 +1586,41 @@ pub fn xhci_poll_all() {
             }
             arch.atomic_store_u32(($&g_xhcis[ci].poll_busy) as *raw u32, u32(0))
         }
+        xhci_dbc_poll()
     }
+}
+
+pub fn xhci_ctrl_count() int {
+    unsafe { << g_xhci_cnt }
+}
+
+pub fn xhci_ctrl_port_status(ci int, out_ports *raw u32, out_portsc *raw u32, max_ports int) bool {
+    unsafe {
+        if ci < 0 || ci >= g_xhci_cnt || g_xhcis[ci].ready == 0 { << false }
+        mp := int(g_xhcis[ci].max_ports)
+        if (out_ports as usize) != usize(0) { *out_ports = g_xhcis[ci].max_ports }
+        $lim := mp
+        if lim > max_ports { lim = max_ports }
+        if (out_portsc as usize) != usize(0) {
+            for p in 0:lim {
+                val := xhci_r32(g_xhcis[ci].op_base, XHCI_OP_PORTSC_BASE + u64(p) * XHCI_PORT_STRIDE)
+                *(((out_portsc as usize) + usize(p * 4)) as *raw u32) = val
+            }
+        }
+    }
+    << true
+}
+
+pub fn xhci_ctrl_info(ci int, out_bus *raw u8, out_dev *raw u8, out_func *raw u8, out_ver *raw u16, out_hids *raw int) bool {
+    unsafe {
+        if ci < 0 || ci >= g_xhci_cnt || g_xhcis[ci].ready == 0 { << false }
+        if (out_bus as usize) != usize(0) { *out_bus = g_xhcis[ci].bus }
+        if (out_dev as usize) != usize(0) { *out_dev = g_xhcis[ci].dev }
+        if (out_func as usize) != usize(0) { *out_func = g_xhcis[ci].func }
+        if (out_ver as usize) != usize(0) { *out_ver = g_xhcis[ci].hci_version }
+        if (out_hids as usize) != usize(0) { *out_hids = g_xhcis[ci].hid_cnt }
+    }
+    << true
 }
 
 pub fn xhci_has_hid_ready() bool {
@@ -1497,6 +1680,40 @@ pub fn xhci_verify_host_noop(
     << true
 }
 
+pub fn xhci_hid_info_at(ci int, hi int, out *raw UsbXhciHidInfo) bool {
+    if (out as usize) == usize(0) { << false }
+    unsafe {
+        if ci < 0 || ci >= g_xhci_cnt || g_xhcis[ci].ready == 0 { << false }
+        if hi < 0 || hi >= g_xhcis[ci].hid_cnt { << false }
+        h := g_xhcis[ci].hids[hi]
+        if h.active == 0 { << false }
+        $rid0 := u8(0)
+        $rid1 := u8(0)
+        if h.layout.mode_cnt > 0 { rid0 = h.layout.modes[0].rep_id }
+        if h.layout.mode_cnt > 1 { rid1 = h.layout.modes[1].rep_id }
+        *out = UsbXhciHidInfo{
+            active: h.active,
+            kind: h.kind,
+            slot_id: h.slot_id,
+            root_port: h.root_port,
+            speed: h.speed,
+            vid: h.vid,
+            pid: h.pid,
+            if_class: h.if_class,
+            if_sub: h.if_sub,
+            if_proto: h.if_proto,
+            cfg_val: h.cfg_val,
+            dci: h.dci,
+            max_pkt: h.max_pkt,
+            rdesc_len: h.rdesc_len,
+            mode_cnt: h.layout.mode_cnt,
+            rep_id0: rid0,
+            rep_id1: rid1
+        }
+    }
+    << true
+}
+
 pub fn xhci_first_hid_info(want_kbd bool, out *raw UsbXhciHidInfo) bool {
     if (out as usize) == usize(0) { << false }
     if xhci_scan_and_init_pci(false) <= 0 {
@@ -1508,6 +1725,10 @@ pub fn xhci_first_hid_info(want_kbd bool, out *raw UsbXhciHidInfo) bool {
             for hi in 0:g_xhcis[ci].hid_cnt {
                 h := g_xhcis[ci].hids[hi]
                 if h.active != 0 && (!want_kbd || h.kind == HID_DEV_KBD) {
+                    $rid0 := u8(0)
+                    $rid1 := u8(0)
+                    if h.layout.mode_cnt > 0 { rid0 = h.layout.modes[0].rep_id }
+                    if h.layout.mode_cnt > 1 { rid1 = h.layout.modes[1].rep_id }
                     *out = UsbXhciHidInfo{
                         active: h.active,
                         kind: h.kind,
@@ -1521,7 +1742,11 @@ pub fn xhci_first_hid_info(want_kbd bool, out *raw UsbXhciHidInfo) bool {
                         if_proto: h.if_proto,
                         cfg_val: h.cfg_val,
                         dci: h.dci,
-                        max_pkt: h.max_pkt
+                        max_pkt: h.max_pkt,
+                        rdesc_len: h.rdesc_len,
+                        mode_cnt: h.layout.mode_cnt,
+                        rep_id0: rid0,
+                        rep_id1: rid1
                     }
                     << true
                 }

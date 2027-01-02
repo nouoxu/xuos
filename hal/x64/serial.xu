@@ -8,6 +8,7 @@ $x64
 
 const COM1_PORT = 0x03F8
 const SERIAL_RING_SIZE = 256
+const BOOT_LOG_CAP = 32768
 
 @repr("C")
 pub struct SerialState {
@@ -20,8 +21,14 @@ pub struct SerialState {
 
 static $g_serial_state SerialState
 static $serial_ring [SERIAL_RING_SIZE]u8
+static $g_boot_log [BOOT_LOG_CAP]u8
+static $g_boot_log_len int = 0
+static $g_uart_hw_present bool = false
 static $g_fb_con_putc fn(u8)
 static $g_fb_con_set bool = false
+static $g_aux_con_putc fn(u8)
+static $g_aux_con_getc fn() int
+static $g_aux_con_set bool = false
 
 fn serial_state() *raw SerialState {
     unsafe {
@@ -42,29 +49,60 @@ pub fn serial_init() {
             lock: sync.irq_spinlock_new()
         }
 
-        // 16550 UART initialization: 115200 baud, 8N1, FIFO enabled, RX IRQ enabled
-        arch.out8(u16(COM1_PORT + 1), u8(0x00)) // Disable interrupts
-        arch.out8(u16(COM1_PORT + 3), u8(0x80)) // Enable DLAB
-        arch.out8(u16(COM1_PORT + 0), u8(0x01)) // Divisor low (115200 baud)
-        arch.out8(u16(COM1_PORT + 1), u8(0x00)) // Divisor high
-        arch.out8(u16(COM1_PORT + 3), u8(0x03)) // 8 bits, no parity, 1 stop bit
-        arch.out8(u16(COM1_PORT + 2), u8(0x07)) // Enable FIFO, clear RX/TX, 1-byte trigger
-        arch.out8(u16(COM1_PORT + 4), u8(0x0B)) // IRQs enabled, RTS/DSR set
-        arch.out8(u16(COM1_PORT + 1), u8(0x01)) // Enable Received Data Available IRQ
+        // Reset boot log & probe real 16550 UART via Scratch Register (COM1 + 7)
+        g_boot_log_len = 0
+        $present := false
+        lsr_probe := arch.in8(u16(COM1_PORT + 5))
+        if lsr_probe != u8(0xFF) {
+            arch.out8(u16(COM1_PORT + 7), u8(0x5A))
+            p1 := arch.in8(u16(COM1_PORT + 7))
+            arch.out8(u16(COM1_PORT + 7), u8(0xA5))
+            p2 := arch.in8(u16(COM1_PORT + 7))
+            if p1 == u8(0x5A) && p2 == u8(0xA5) {
+                present = true
+            }
+        }
+        g_uart_hw_present = present
+
+        if present {
+            // 16550 UART initialization: 115200 baud, 8N1, FIFO enabled, RX IRQ enabled
+            arch.out8(u16(COM1_PORT + 1), u8(0x00)) // Disable interrupts
+            arch.out8(u16(COM1_PORT + 3), u8(0x80)) // Enable DLAB
+            arch.out8(u16(COM1_PORT + 0), u8(0x01)) // Divisor low (115200 baud)
+            arch.out8(u16(COM1_PORT + 1), u8(0x00)) // Divisor high
+            arch.out8(u16(COM1_PORT + 3), u8(0x03)) // 8 bits, no parity, 1 stop bit
+            arch.out8(u16(COM1_PORT + 2), u8(0x07)) // Enable FIFO, clear RX/TX, 1-byte trigger
+            arch.out8(u16(COM1_PORT + 4), u8(0x0B)) // IRQs enabled, RTS/DSR set
+            arch.out8(u16(COM1_PORT + 1), u8(0x01)) // Enable Received Data Available IRQ
+        }
     }
 }
 
 fn serial_putc_unlocked(c u8) {
     unsafe {
-        while (arch.in8(u16(COM1_PORT + 5)) & u8(0x20)) == u8(0) {
-            arch.pause()
+        if g_boot_log_len < BOOT_LOG_CAP {
+            g_boot_log[g_boot_log_len] = c
+            g_boot_log_len += 1
         }
-        arch.out8(u16(COM1_PORT), c)
+        if g_uart_hw_present {
+            $spins := 0
+            while (arch.in8(u16(COM1_PORT + 5)) & u8(0x20)) == u8(0) && spins < 8192 {
+                arch.pause()
+                spins += 1
+            }
+            if spins < 8192 {
+                arch.out8(u16(COM1_PORT), c)
+            }
+        }
         st := serial_state()
         (*st).tx_count += u64(1)
         if g_fb_con_set {
             cb := g_fb_con_putc
             cb(c)
+        }
+        if g_aux_con_set {
+            acb := g_aux_con_putc
+            acb(c)
         }
     }
 }
@@ -76,6 +114,28 @@ pub fn serial_register_fb_console_putc(cb fn(u8)) {
         g_fb_con_putc = cb
         g_fb_con_set = true
     }
+}
+
+pub fn serial_register_aux_console(putc_cb fn(u8), getc_cb fn() int) {
+    unsafe {
+        st := serial_state()
+        _g := (*st).lock.acquire()
+        g_aux_con_putc = putc_cb
+        g_aux_con_getc = getc_cb
+        g_aux_con_set = true
+    }
+}
+
+pub fn serial_uart_hw_present() bool {
+    unsafe { << g_uart_hw_present }
+}
+
+pub fn serial_boot_log_ptr() *raw u8 {
+    unsafe { << ($&g_boot_log[0]) as *raw u8 }
+}
+
+pub fn serial_boot_log_len() int {
+    unsafe { << g_boot_log_len }
 }
 
 pub fn serial_putc(c u8) {
@@ -175,8 +235,10 @@ pub fn serial_put_hex(val u64) {
 // Called only from IRQ4 trap_handler (IF=0). Must NOT acquire IrqSpinlock.
 pub fn serial_on_irq() {
     unsafe {
+        if !g_uart_hw_present { << }
         st := serial_state()
-        while (arch.in8(u16(COM1_PORT + 5)) & u8(1)) != u8(0) {
+        $spins := 0
+        while (arch.in8(u16(COM1_PORT + 5)) & u8(1)) != u8(0) && spins < 64 {
             b := arch.in8(u16(COM1_PORT))
             head := int((*st).head)
             tail := int((*st).tail)
@@ -186,25 +248,46 @@ pub fn serial_on_irq() {
                 (*st).head = u32(next_head)
                 (*st).rx_count += u64(1)
             }
+            spins += 1
         }
     }
 }
 
 pub fn serial_try_getc() int {
-    unsafe {
-        st := serial_state()
-        guard := (*st).lock.acquire()
-        head := int((*st).head)
-        tail := int((*st).tail)
-        if head != tail {
-            b := int(serial_ring[tail])
-            (*st).tail = u32((tail + 1) & (SERIAL_RING_SIZE - 1))
-            << b
+    $has_aux := false
+    if true {
+        unsafe {
+            st := serial_state()
+            guard := (*st).lock.acquire()
+            head := int((*st).head)
+            tail := int((*st).tail)
+            if head != tail {
+                b := int(serial_ring[tail])
+                (*st).tail = u32((tail + 1) & (SERIAL_RING_SIZE - 1))
+                << b
+            }
+            if g_uart_hw_present && (arch.in8(u16(COM1_PORT + 5)) & u8(1)) != u8(0) {
+                b := int(arch.in8(u16(COM1_PORT)))
+                (*st).rx_count += u64(1)
+                << b
+            }
+            has_aux = g_aux_con_set
         }
-        if (arch.in8(u16(COM1_PORT + 5)) & u8(1)) != u8(0) {
-            b := int(arch.in8(u16(COM1_PORT)))
-            (*st).rx_count += u64(1)
-            << b
+    }
+    // Poll auxiliary console (e.g. xHCI DbC) outside serial IrqSpinlock to avoid lock inversion.
+    if has_aux {
+        $ch := -1
+        unsafe {
+            cb := g_aux_con_getc
+            ch = cb()
+        }
+        if ch >= 0 {
+            unsafe {
+                st := serial_state()
+                _g := (*st).lock.acquire()
+                (*st).rx_count += u64(1)
+            }
+            << ch
         }
     }
     << -1

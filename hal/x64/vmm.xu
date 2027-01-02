@@ -412,6 +412,14 @@ pub fn vmm_init() bool {
             lock: sync.irq_spinlock_new()
         }
 
+        $cp_pat := arch.CpuidResult{eax: u32(0), ebx: u32(0), ecx: u32(0), edx: u32(0)}
+        arch.cpuid(u32(0), u32(0), (&cp_pat) as *raw arch.CpuidResult)
+        if cp_pat.eax >= u32(1) {
+            arch.cpuid(u32(1), u32(0), (&cp_pat) as *raw arch.CpuidResult)
+            if (cp_pat.edx & u32(1 << 16)) != u32(0) {
+                arch.wrmsr(u32(0x277), 0x0007010600070106u64)
+            }
+        }
         arch.write_cr3(pml4)
 
         // Enable Ring 0 write protection (CR0.WP)

@@ -580,6 +580,32 @@ static int parse_boot_cfg(
     return 1;
 }
 
+static int gop_mode_is_32bpp_linear(const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi, int *out_is_rgb) {
+    if (!mi) return 0;
+    if (mi->PixelFormat == 0) {
+        if (out_is_rgb) *out_is_rgb = 1;
+        return 1;
+    }
+    if (mi->PixelFormat == 1) {
+        if (out_is_rgb) *out_is_rgb = 0;
+        return 1;
+    }
+    if (mi->PixelFormat == 2) {
+        uint32_t rm = mi->PixelInformation[0];
+        uint32_t gm = mi->PixelInformation[1];
+        uint32_t bm = mi->PixelInformation[2];
+        if (gm == 0x0000FF00U && rm == 0x00FF0000U && bm == 0x000000FFU) {
+            if (out_is_rgb) *out_is_rgb = 0;
+            return 1;
+        }
+        if (gm == 0x0000FF00U && rm == 0x000000FFU && bm == 0x00FF0000U) {
+            if (out_is_rgb) *out_is_rgb = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static EFI_STATUS load_bytes_to_pages_x64(
     EFI_BOOT_SERVICES *bs,
     int use_iso,
@@ -621,7 +647,7 @@ static EFI_STATUS load_bytes_to_pages_x64(
     const uint8_t *rb = (const uint8_t *)(uintptr_t)raw_pa;
     if (gz_ro_is_header(rb, raw_sz)) {
         uint32_t out_sz = gz_ro_uncompressed_size(rb, raw_sz);
-        if (out_sz == 0U || out_sz > 96U * 1024U * 1024U) {
+        if (out_sz == 0U || out_sz > 256U * 1024U * 1024U) {
             bs->FreePages(raw_pa, raw_pages);
             return 0x8000000000000007ULL;
         }
@@ -960,7 +986,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     if (root) root->Close(root);
     bs->FreePages(bounce_pa, 16);
 
-    /* Query UEFI GOP framebuffer: keep native >=1024x720 mode, else pick 1280x800 or best 32bpp mode. */
+    /* Query UEFI GOP framebuffer: keep native >=1280x800 mode (incl. 1920x1280 PixelBitMask), else pick best 32bpp mode. */
     uint64_t fb_pa = 0;
     uint32_t fb_w = 0, fb_h = 0, fb_pitch = 0, fb_bpp = 0, fb_fmt = 1U;
     EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
@@ -968,8 +994,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         gop && gop->Mode && gop->Mode->Info) {
         uint32_t cur_w = gop->Mode->Info->HorizontalResolution;
         uint32_t cur_h = gop->Mode->Info->VerticalResolution;
-        int cur_fmt = gop->Mode->Info->PixelFormat;
-        int keep_cur = (cur_fmt == 0 || cur_fmt == 1) &&
+        int cur_is_rgb = 0;
+        int cur_ok = gop_mode_is_32bpp_linear(gop->Mode->Info, &cur_is_rgb);
+        int keep_cur = cur_ok &&
                        cur_w >= 1280U && cur_h >= 800U &&
                        cur_w <= 3840U && cur_h <= 2160U;
         if (!keep_cur) {
@@ -979,7 +1006,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi = NULL;
                 UINTN msz = 0;
                 if (!EFI_ERROR(gop->QueryMode(gop, m, &msz, &mi)) && mi) {
-                    if (mi->PixelFormat != 0 && mi->PixelFormat != 1) continue;
+                    int m_is_rgb = 0;
+                    if (!gop_mode_is_32bpp_linear(mi, &m_is_rgb)) continue;
                     if (mi->HorizontalResolution == 1440U && mi->VerticalResolution == 900U) {
                         best_mode = m;
                         best_area = 0xFFFFFFFFFFFFULL;
@@ -990,7 +1018,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                         best_mode = m;
                     }
                     if (mi->HorizontalResolution >= 800U && mi->VerticalResolution >= 600U &&
-                        mi->HorizontalResolution <= 1920U && mi->VerticalResolution <= 1200U) {
+                        mi->HorizontalResolution <= 1920U && mi->VerticalResolution <= 1440U) {
                         uint64_t area = (uint64_t)mi->HorizontalResolution * (uint64_t)mi->VerticalResolution;
                         if (area > best_area) {
                             best_area = area;
@@ -1003,14 +1031,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                 gop->SetMode(gop, best_mode);
             }
         }
+        int final_is_rgb = 0;
         if (gop->Mode->FrameBufferBase != 0 &&
-            (gop->Mode->Info->PixelFormat == 0 || gop->Mode->Info->PixelFormat == 1)) {
+            gop_mode_is_32bpp_linear(gop->Mode->Info, &final_is_rgb)) {
             fb_pa = gop->Mode->FrameBufferBase;
             fb_w = gop->Mode->Info->HorizontalResolution;
             fb_h = gop->Mode->Info->VerticalResolution;
             fb_pitch = gop->Mode->Info->PixelsPerScanLine * 4U;
             fb_bpp = 32U;
-            fb_fmt = (uint32_t)gop->Mode->Info->PixelFormat;
+            fb_fmt = final_is_rgb ? 0U : 1U;
         }
     }
 

@@ -17,13 +17,13 @@
   <a href="https://github.com/nouoxu/xuos/releases"><img src="https://img.shields.io/github/v/release/nouoxu/xuos?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://os.xulang.org"><img src="https://img.shields.io/badge/Homepage-os.xulang.org-rose" alt="Homepage"></a>
-  <a href="https://github.com/ripetap/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.12%2B-amber" alt="Xu v0.21.12+"></a>
+  <a href="https://github.com/ripetap/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.15%2B-amber" alt="Xu v0.21.15+"></a>
   <a href="#支持架构与运行形态"><img src="https://img.shields.io/badge/Targets-x86__64%20%C2%B7%20AArch64%20%C2%B7%20RV64%20%C2%B7%20ESP32--P4%20%C2%B7%20RV32%20%C2%B7%20Cortex--M4-6366f1" alt="Targets"></a>
 </p>
 
 ---
 
-**XUOS**（`xuos`，`v0.83.3`）是一款轻量、安全优先的操作系统，覆盖桌面电脑、移动设备、服务器与嵌入式微控制器 —— 通过把驱动、服务和应用严格隔离开来，让单个故障不会拖垮整个系统。
+**XUOS**（`xuos`，`v0.83.4`）是一款轻量、安全优先的操作系统，覆盖桌面电脑、移动设备、服务器与嵌入式微控制器 —— 通过把驱动、服务和应用严格隔离开来，让单个故障不会拖垮整个系统。
 
 ## 系统定位与核心优势
 
@@ -31,7 +31,7 @@
 - **开箱即用的桌面与日常套件**：启动即进入清爽桌面，提供多工作区、自动隐藏 Dock、窗口贴靠、六分类设置、图形安装向导以及浏览器、文件管理、代码编辑器和终端。
 - **兼容已有常用软件**：除原生应用外，也可在统一权限保护下运行 Linux、macOS 与 Windows 程序，减少迁移成本。
 - **一套系统覆盖多种硬件**：从 `x86_64`、`AArch64`、`RISC-V 64` 电脑与服务器，到 `ESP32-P4`、`RISC-V 32`、`Cortex-M4` 等小型嵌入式芯片都能使用。
-- **轻快可预期**：基于 **Xu（`Xu v0.21.12+`，`--profile=freestanding`）** 构建，无垃圾回收停顿，资源占用低（全仓 358 个 `.xu` 源文件、56 个物理包）。
+- **轻快可预期**：基于 **Xu（`Xu v0.21.15+`，`--profile=freestanding`）** 构建，无垃圾回收停顿，资源占用低（全仓 358 个 `.xu` 源文件、56 个物理包）。
 
 > 下方技术架构说明面向开发者与系统定制者。
 
@@ -89,7 +89,7 @@
 
 ### 依赖环境
 
-- **Xu 编译器工具链**：`Xu v0.21.12+`（默认位于 `../xu`，或通过 `XU=/path/to/xu`、`XU_ROOT=/path/to/xu` 指定）
+- **Xu 编译器工具链**：`Xu v0.21.15+`（默认位于 `../xu`，或通过 `XU=/path/to/xu`、`XU_ROOT=/path/to/xu` 指定）
 - **QEMU**：`qemu-system-x86_64`、`qemu-system-aarch64`、`qemu-system-riscv32`、`qemu-system-arm`
 - **交叉工具链与 Python**：`x86_64-elf-ld`、`x86_64-elf-objcopy`、`aarch64-elf-ld`、`riscv32-esp-elf-*` / `clang`（嵌入式）、Python 3.10+
 
@@ -125,23 +125,23 @@ make qemu                    # 无头 UART 命令行 Shell
 
 ```bash
 # x86_64 通用可启动光盘镜像（支持 BIOS 与 UEFI，GRUB 提供图形桌面与串口控制台入口）
-qemu-system-x86_64 -cdrom xuos-v0.83.3-x86_64.iso -m 512M -smp 2 -vga std
+qemu-system-x86_64 -cdrom xuos-v0.83.4-x86_64.iso -m 512M -smp 2 -vga std
 # 也可直接在 VMware / VirtualBox / UTM / Proxmox 中作为 CD/DVD 光驱挂载启动（建议内存 512 MiB，最低 256 MiB）。
 
 # AArch64 UEFI 可启动光盘镜像（自带 BOOTAA64.EFI + 稀疏 XuFS 内存盘 + UEFI GOP / ramfb）
 qemu-system-aarch64 -M virt -cpu max -m 512M -smp 2 -bios AAVMF_CODE.fd \
   -device ramfb -device virtio-scsi-pci -device scsi-cd,drive=cd0 \
-  -drive if=none,id=cd0,media=cdrom,readonly=on,file=xuos-v0.83.3-arm64.iso
+  -drive if=none,id=cd0,media=cdrom,readonly=on,file=xuos-v0.83.4-arm64.iso
 # 也可直接在 UTM / VMware Fusion ARM / Parallels / Proxmox ARM64 中通过 UEFI 光驱启动。
 
 # 多架构 QEMU 直启镜像包（嵌入式均通过 QEMU 直启）
-tar -xzf xuos-v0.83.3-x86_64-qemu.tar.gz && cd xuos-v0.83.3-x86_64-qemu
+tar -xzf xuos-v0.83.4-x86_64-qemu.tar.gz && cd xuos-v0.83.4-x86_64-qemu
 ./run-qemu.sh          # shell | release | gui
 
-tar -xzf xuos-v0.83.3-arm64-qemu.tar.gz && cd xuos-v0.83.3-arm64-qemu
+tar -xzf xuos-v0.83.4-arm64-qemu.tar.gz && cd xuos-v0.83.4-arm64-qemu
 ./run-qemu-arm64.sh    # shell | release | mobile | gui
 
-tar -xzf xuos-v0.83.3-embedded-qemu.tar.gz && cd xuos-v0.83.3-embedded-qemu
+tar -xzf xuos-v0.83.4-embedded-qemu.tar.gz && cd xuos-v0.83.4-embedded-qemu
 ./run-qemu-embedded.sh # rv32 | thumb
 ```
 

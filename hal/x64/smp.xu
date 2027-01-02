@@ -610,9 +610,13 @@ pub fn smp_ap_main() {
         $ap_cp := arch.CpuidResult{eax: u32(0), ebx: u32(0), ecx: u32(0), edx: u32(0)}
         arch.cpuid(u32(0), u32(0), (&ap_cp) as *raw arch.CpuidResult)
         max_ap_leaf := ap_cp.eax
-        if max_ap_leaf >= u32(1) && vmm_pcide_active() {
+        if max_ap_leaf >= u32(1) {
             arch.cpuid(u32(1), u32(0), (&ap_cp) as *raw arch.CpuidResult)
-            if (ap_cp.ecx & u32(1 << 17)) != u32(0) {
+            if (ap_cp.edx & u32(1 << 16)) != u32(0) {
+                arch.wrmsr(u32(0x277), 0x0007010600070106u64)
+                arch.write_cr3(arch.read_cr3())
+            }
+            if vmm_pcide_active() && (ap_cp.ecx & u32(1 << 17)) != u32(0) {
                 arch.write_cr4(arch.read_cr4() | u64(0x20000))
             }
         }

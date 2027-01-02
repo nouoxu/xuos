@@ -1,0 +1,799 @@
+@xuos/shell
+$freestanding
+$x64
+
+#core/acpi
+#core/arch
+#core/mem
+#core/pci
+#xuos/drivers/bus
+#xuos/drivers/display
+#xuos/drivers/storage
+#xuos/fs
+#xuos/hal/pmm
+#xuos/hal/x64
+#xuos/xkernel
+
+// Bare-metal Hardware Bring-Up Report Generator & Automatic FAT32 USB Dumper.
+// Strictly read-only against internal NVMe/AHCI/VirtIO drives; only writes `/XUOS_HW.TXT`
+// to removable USB Mass Storage FAT32 volumes (plus `/tmp/hwprobe.txt` on live RAM-disks).
+
+const HWPROBE_BUF_PAGES = 16 // 64 KiB (up to 32 KiB structured report + 32 KiB boot log)
+const HWPROBE_BUF_CAP = 65536
+
+struct HwBuf {
+    ptr *raw u8
+    cap int
+    len int
+}
+
+fn hb_putc(b *raw HwBuf, c u8) {
+    unsafe {
+        if (*b).len < (*b).cap {
+            *(((((*b).ptr) as usize) + usize((*b).len)) as *raw u8) = c
+            (*b).len += 1
+        }
+    }
+}
+
+fn hb_put_buf(b *raw HwBuf, src *raw u8, n int) {
+    if (src as usize) == usize(0) || n <= 0 { << }
+    unsafe {
+        for i in 0:n {
+            if (*b).len >= (*b).cap { <- }
+            hb_putc(b, *(((src as usize) + usize(i)) as *raw u8))
+        }
+    }
+}
+
+fn hb_put_cstr(b *raw HwBuf, src *raw u8, max_n int) {
+    if (src as usize) == usize(0) { << }
+    unsafe {
+        $i := 0
+        while i < max_n {
+            c := *(((src as usize) + usize(i)) as *raw u8)
+            if c == u8(0) { <- }
+            hb_putc(b, c)
+            i += 1
+        }
+    }
+}
+
+fn hb_puts(b *raw HwBuf, s string) {
+    for i in 0:s.len {
+        hb_putc(b, u8(s[i] & 255))
+    }
+}
+
+fn hb_put_u64(b *raw HwBuf, v u64) {
+    if v == u64(0) {
+        hb_putc(b, u8(48))
+        <<
+    }
+    $tmp := [24]u8{}
+    $n := 0
+    $x := v
+    while x > u64(0) && n < 24 {
+        tmp[n] = u8(48 + int(x % u64(10)))
+        n += 1
+        x = x / u64(10)
+    }
+    $i := n - 1
+    while i >= 0 {
+        hb_putc(b, tmp[i])
+        i -= 1
+    }
+}
+
+fn hb_put_dec(b *raw HwBuf, v int) {
+    if v < 0 {
+        hb_putc(b, u8(45))
+        if v == -9223372036854775807 - 1 {
+            hb_puts(b, "9223372036854775808")
+            <<
+        }
+        hb_put_u64(b, u64(0 - v))
+        <<
+    }
+    hb_put_u64(b, u64(v))
+}
+
+fn hb_put_hex_pad(b *raw HwBuf, v u64, digits int) {
+    hex := "0123456789ABCDEF"
+    $i := digits - 1
+    while i >= 0 {
+        nib := int((v >> u64(i * 4)) & u64(0xF))
+        hb_putc(b, u8(hex[nib]))
+        i -= 1
+    }
+}
+
+fn hb_put_hex(b *raw HwBuf, v u64) {
+    hb_puts(b, "0x")
+    if v == u64(0) {
+        hb_putc(b, u8(48))
+        <<
+    }
+    hex := "0123456789ABCDEF"
+    $started := false
+    $i := 15
+    while i >= 0 {
+        nib := int((v >> u64(i * 4)) & u64(0xF))
+        if nib != 0 || started {
+            started = true
+            hb_putc(b, u8(hex[nib]))
+        }
+        i -= 1
+    }
+}
+
+fn hb_put_u32_le_buf(buf *raw u8, off int, v u32) {
+    unsafe {
+        p := (buf as usize) + usize(off)
+        *((p + usize(0)) as *raw u8) = u8(v & u32(0xFF))
+        *((p + usize(1)) as *raw u8) = u8((v >> u32(8)) & u32(0xFF))
+        *((p + usize(2)) as *raw u8) = u8((v >> u32(16)) & u32(0xFF))
+        *((p + usize(3)) as *raw u8) = u8((v >> u32(24)) & u32(0xFF))
+    }
+}
+
+fn hb_rd_u32_le(buf *raw u8, off int) u32 {
+    unsafe {
+        p := (buf as usize) + usize(off)
+        << u32(*((p + usize(0)) as *raw u8)) |
+           (u32(*((p + usize(1)) as *raw u8)) << u32(8)) |
+           (u32(*((p + usize(2)) as *raw u8)) << u32(16)) |
+           (u32(*((p + usize(3)) as *raw u8)) << u32(24))
+    }
+}
+
+fn hb_rd_u16_le(buf *raw u8, off int) u16 {
+    unsafe {
+        p := (buf as usize) + usize(off)
+        << u16(*((p + usize(0)) as *raw u8)) |
+           (u16(*((p + usize(1)) as *raw u8)) << u16(8))
+    }
+}
+
+fn hb_put_sig4(b *raw HwBuf, pa u64) {
+    unsafe {
+        for i in 0:4 {
+            $c := *(usize(pa + u64(i)) as *raw u8)
+            if c < u8(32) || c >= u8(127) { c = u8(46) }
+            hb_putc(b, c)
+        }
+    }
+}
+
+fn hwprobe_dump_cpu(b *raw HwBuf) {
+    $cp := arch.CpuidResult{eax: u32(0), ebx: u32(0), ecx: u32(0), edx: u32(0)}
+    hb_puts(b, "[CPU] brand=")
+    unsafe {
+        arch.cpuid(u32(0x80000000), u32(0), ($&cp) as *raw arch.CpuidResult)
+        if cp.eax >= u32(0x80000004) {
+            $brand := [48]u8{}
+            bp := ($&brand[0]) as *raw u8
+            for leaf in 0:3 {
+                arch.cpuid(u32(0x80000002 + leaf), u32(0), ($&cp) as *raw arch.CpuidResult)
+                hb_put_u32_le_buf(bp, leaf * 16 + 0, cp.eax)
+                hb_put_u32_le_buf(bp, leaf * 16 + 4, cp.ebx)
+                hb_put_u32_le_buf(bp, leaf * 16 + 8, cp.ecx)
+                hb_put_u32_le_buf(bp, leaf * 16 + 12, cp.edx)
+            }
+            $s := 0
+            while s < 48 && brand[s] == u8(32) { s += 1 }
+            $e := 48
+            while e > s && (brand[e - 1] == u8(0) || brand[e - 1] == u8(32)) { e -= 1 }
+            if e > s {
+                hb_put_buf(b, ((bp as usize) + usize(s)) as *raw u8, e - s)
+            } else {
+                hb_puts(b, "unknown")
+            }
+        } else {
+            hb_puts(b, "unknown")
+        }
+    }
+    hb_puts(b, "\n[CPU] online_cpus=")
+    hb_put_dec(b, int(x64.smp_online_cpu_count()))
+    hb_puts(b, " x2apic=")
+    if x64.apic_is_x2_enabled() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+    hb_puts(b, " tsc_khz=")
+    hb_put_u64(b, x64.mono_tsc_khz())
+    hb_puts(b, " uart_com1=")
+    if x64.serial_uart_hw_present() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+    hb_puts(b, "\n")
+}
+
+fn hwprobe_dump_mem_fb(b *raw HwBuf) {
+    hb_puts(b, "[MEM] total_frames=")
+    hb_put_dec(b, pmm.pmm_total_frames())
+    hb_puts(b, " free_frames=")
+    hb_put_dec(b, pmm.pmm_free_frames())
+    hb_puts(b, " e820_cnt=")
+    hb_put_dec(b, x64.boot_e820_count())
+    hb_puts(b, " e820_usable_mb=")
+    hb_put_u64(b, x64.boot_e820_usable_bytes() / u64(1048576))
+    hb_puts(b, " highmem_4g_frames=")
+    hb_put_u64(b, x64.x64_highmem_total_frames())
+    hb_puts(b, "\n[GOP] ready=")
+    if display.fb_is_ready() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+    hb_puts(b, " fb_phys=")
+    hb_put_hex(b, display.fb_phys_addr())
+    hb_puts(b, " res=")
+    hb_put_dec(b, display.fb_hw_width())
+    hb_putc(b, u8(120))
+    hb_put_dec(b, display.fb_hw_height())
+    hb_puts(b, " pitch=")
+    hb_put_dec(b, display.fb_hw_pitch())
+    hb_puts(b, " multiboot=")
+    if display.fb_is_multiboot() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+    hb_puts(b, " red_pos=")
+    hb_put_u64(b, x64.boot_fb_red_pos())
+    hb_puts(b, " blue_pos=")
+    hb_put_u64(b, x64.boot_fb_blue_pos())
+    $cp_p := arch.CpuidResult{eax: u32(0), ebx: u32(0), ecx: u32(0), edx: u32(0)}
+    unsafe {
+        arch.cpuid(u32(0), u32(0), ($&cp_p) as *raw arch.CpuidResult)
+        if cp_p.eax >= u32(1) {
+            arch.cpuid(u32(1), u32(0), ($&cp_p) as *raw arch.CpuidResult)
+            if (cp_p.edx & u32(1 << 16)) != u32(0) {
+                hb_puts(b, " pat=")
+                hb_put_hex(b, arch.rdmsr(u32(0x277)))
+            }
+        }
+    }
+    hb_puts(b, "\n")
+}
+
+fn hwprobe_match_ascii(pa u64, off int, tlen int, pat &string) bool {
+    if off < 0 || off + pat.len > tlen { << false }
+    unsafe {
+        for i in 0:pat.len {
+            if *(usize(pa + u64(off + i)) as *raw u8) != u8(pat[i] & 255) {
+                << false
+            }
+        }
+    }
+    << true
+}
+
+fn hwprobe_scan_aml_table(b *raw HwBuf, is_dsdt bool, pa u64, matches *raw int) {
+    unsafe {
+        if *matches >= 4 || pa == u64(0) || pa >= 0x100000000u64 { << }
+        tlen := int(*(usize(pa + u64(4)) as *raw u32))
+        if tlen < 36 || tlen > 262144 { << }
+        p_elan := "ELAN"
+        p_pnp := "PNP0C50"
+        p_acpi := "ACPI0C50"
+        $off := 36
+        while off + 4 <= tlen && *matches < 4 {
+            $tag_id := 0
+            if hwprobe_match_ascii(pa, off, tlen, &p_elan) { tag_id = 1 }
+            else if hwprobe_match_ascii(pa, off, tlen, &p_pnp) { tag_id = 2 }
+            else if hwprobe_match_ascii(pa, off, tlen, &p_acpi) { tag_id = 3 }
+            if tag_id > 0 {
+                *matches += 1
+                hb_puts(b, "  [ACPI-HID] sig=")
+                if is_dsdt { hb_puts(b, "DSDT") } else { hb_puts(b, "SSDT") }
+                hb_puts(b, " off=")
+                hb_put_hex(b, u64(off))
+                hb_puts(b, " tag=")
+                if tag_id == 1 { hb_puts(b, "ELAN") }
+                else if tag_id == 2 { hb_puts(b, "PNP0C50") }
+                else { hb_puts(b, "ACPI0C50") }
+                hb_puts(b, " hex=")
+                $s := off - 32
+                if s < 0 { s = 0 }
+                $e := off + 160
+                if e > tlen { e = tlen }
+                for k in s:e {
+                    hb_put_hex_pad(b, u64(*(usize(pa + u64(k)) as *raw u8)), 2)
+                }
+                hb_puts(b, "\n")
+                off += 8
+            } else {
+                off += 1
+            }
+        }
+    }
+}
+
+fn hwprobe_dump_acpi_i2c_hid(b *raw HwBuf, rsdp u64) {
+    if rsdp == u64(0) { << }
+    $matches := 0
+    unsafe {
+        fadt_pa := acpi.find_fadt(rsdp)
+        if fadt_pa != u64(0) && fadt_pa < 0x100000000u64 {
+            flen := int(*(usize(fadt_pa + u64(4)) as *raw u32))
+            $dsdt_pa := u64(0)
+            if flen >= 148 {
+                dsdt_pa = *(usize(fadt_pa + u64(140)) as *raw u64)
+            }
+            if dsdt_pa == u64(0) && flen >= 44 {
+                dsdt_pa = u64(*(usize(fadt_pa + u64(40)) as *raw u32))
+            }
+            hwprobe_scan_aml_table(b, true, dsdt_pa, ($&matches) as *raw int)
+        }
+        rev := *(usize(rsdp + u64(15)) as *raw u8)
+        if rev >= u8(2) {
+            xsdt := *(usize(rsdp + u64(24)) as *raw u64)
+            if xsdt != u64(0) && xsdt < 0x100000000u64 {
+                xlen := int(*(usize(xsdt + u64(4)) as *raw u32))
+                if xlen >= 36 && xlen <= 65536 {
+                    cnt := (xlen - 36) / 8
+                    $i := 0
+                    while i < cnt && i < 64 && matches < 4 {
+                        tpa := *(usize(xsdt + u64(36 + i * 8)) as *raw u64)
+                        if tpa != u64(0) && tpa < 0x100000000u64 {
+                            if *(usize(tpa) as *raw u8) == u8(83) &&
+                               *(usize(tpa + u64(1)) as *raw u8) == u8(83) &&
+                               *(usize(tpa + u64(2)) as *raw u8) == u8(68) &&
+                               *(usize(tpa + u64(3)) as *raw u8) == u8(84) {
+                                hwprobe_scan_aml_table(b, false, tpa, ($&matches) as *raw int)
+                            }
+                        }
+                        i += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hwprobe_dump_acpi(b *raw HwBuf) {
+    rsdp := x64.x64_find_rsdp()
+    hb_puts(b, "[ACPI] rsdp=")
+    hb_put_hex(b, rsdp)
+    if rsdp == u64(0) {
+        hb_puts(b, " (missing)\n")
+        <<
+    }
+    unsafe {
+        rev := *(usize(rsdp + u64(15)) as *raw u8)
+        hb_puts(b, " rev=")
+        hb_put_dec(b, int(rev))
+        hb_puts(b, " vtd=")
+        if x64.vtd_is_available() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+        if x64.vtd_drhd_base() != u64(0) {
+            hb_puts(b, " drhd=")
+            hb_put_hex(b, x64.vtd_drhd_base())
+        }
+        hb_puts(b, "\n[ACPI-TABLES]")
+        if rev >= u8(2) {
+            xsdt := *(usize(rsdp + u64(24)) as *raw u64)
+            if xsdt != u64(0) {
+                xlen := int(*(usize(xsdt + u64(4)) as *raw u32))
+                if xlen >= 36 && xlen <= 65536 {
+                    cnt := (xlen - 36) / 8
+                    $i := 0
+                    while i < cnt && i < 64 {
+                        tpa := *(usize(xsdt + u64(36 + i * 8)) as *raw u64)
+                        if tpa != u64(0) {
+                            hb_putc(b, u8(32))
+                            hb_put_sig4(b, tpa)
+                            hb_putc(b, u8(64))
+                            hb_put_hex(b, tpa)
+                        }
+                        i += 1
+                    }
+                }
+            }
+        }
+        hb_puts(b, "\n")
+        fadt_pa := acpi.find_fadt(rsdp)
+        if fadt_pa != u64(0) {
+            $fadt := acpi.FadtInfo{
+                sci_int: u16(0), smi_cmd: u32(0), pm1a_evt_blk: u32(0),
+                pm1a_cnt_blk: u32(0), pm_tmr_blk: u32(0), flags: u32(0),
+                reset_reg_addr: u64(0), reset_value: u8(0)
+            }
+            if acpi.parse_fadt(fadt_pa, ($&fadt) as *raw acpi.FadtInfo) {
+                hb_puts(b, "[FADT] pm1a_cnt=")
+                hb_put_hex(b, u64(fadt.pm1a_cnt_blk))
+                hb_puts(b, " reset_reg=")
+                hb_put_hex(b, fadt.reset_reg_addr)
+                hb_puts(b, " reset_val=")
+                hb_put_hex(b, u64(fadt.reset_value))
+                hb_puts(b, "\n")
+            }
+        }
+        hwprobe_dump_acpi_i2c_hid(b, rsdp)
+    }
+}
+
+fn hwprobe_dump_pci(b *raw HwBuf) {
+    $devs := [96]pci.PciDevice{}
+    $cnt := 0
+    unsafe {
+        cnt = pci.pci_scan_all(($&devs[0]) as *raw pci.PciDevice, 96)
+    }
+    hb_puts(b, "[PCI] total=")
+    hb_put_dec(b, cnt)
+    hb_puts(b, "\n")
+    $lim := cnt
+    if lim > 96 { lim = 96 }
+    for i in 0:lim {
+        d := devs[i]
+        bar0 := pci.pci_bar_addr64(d.bar0, d.bar1)
+        msi_c := pci.pci_find_capability(d.bus, d.dev, d.func, u8(pci.PCI_CAP_MSI))
+        msix_c := pci.pci_find_capability(d.bus, d.dev, d.func, u8(pci.PCI_CAP_MSIX))
+        hb_puts(b, "  ")
+        hb_put_hex_pad(b, u64(d.bus), 2)
+        hb_putc(b, u8(58))
+        hb_put_hex_pad(b, u64(d.dev), 2)
+        hb_putc(b, u8(46))
+        hb_put_dec(b, int(d.func))
+        hb_putc(b, u8(32))
+        hb_put_hex_pad(b, u64(d.vendor_id), 4)
+        hb_putc(b, u8(58))
+        hb_put_hex_pad(b, u64(d.device_id), 4)
+        hb_puts(b, " cls=")
+        hb_put_hex_pad(b, u64(d.class_code), 2)
+        hb_putc(b, u8(58))
+        hb_put_hex_pad(b, u64(d.subclass), 2)
+        hb_putc(b, u8(58))
+        hb_put_hex_pad(b, u64(d.prog_if), 2)
+        hb_puts(b, " bar0=")
+        hb_put_hex(b, bar0)
+        hb_puts(b, " irq=")
+        hb_put_dec(b, int(d.irq_line))
+        if msi_c != u8(0) {
+            hb_puts(b, " msi=0x")
+            hb_put_hex_pad(b, u64(msi_c), 2)
+        }
+        if msix_c != u8(0) {
+            hb_puts(b, " msix=0x")
+            hb_put_hex_pad(b, u64(msix_c), 2)
+        }
+        if d.class_code == u8(0x01) && d.subclass == u8(0x08) { hb_puts(b, " [NVME]") }
+        else if d.class_code == u8(0x02) && d.subclass == u8(0x80) { hb_puts(b, " [WIFI]") }
+        else if d.class_code == u8(0x03) && (d.subclass == u8(0x00) || d.subclass == u8(0x80)) { hb_puts(b, " [GPU]") }
+        else if d.class_code == u8(0x04) && d.subclass == u8(0x03) { hb_puts(b, " [HDA]") }
+        else if d.class_code == u8(0x08) && d.subclass == u8(0x05) { hb_puts(b, " [SDHCI]") }
+        else if d.class_code == u8(0x0C) && d.subclass == u8(0x03) && d.prog_if == u8(0x30) { hb_puts(b, " [XHCI]") }
+        else if d.class_code == u8(0x0C) && d.subclass == u8(0x03) && d.prog_if == u8(0xFE) { hb_puts(b, " [XDCI]") }
+        else if d.class_code == u8(0x0C) && d.subclass == u8(0x80) { hb_puts(b, " [LPSS]") }
+        hb_puts(b, "\n")
+    }
+}
+
+fn hwprobe_dump_storage(b *raw HwBuf) {
+    hb_puts(b, "[NVME] present=")
+    if storage.nvme_has_controller() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+    if storage.nvme_has_controller() && storage.nvme_init() {
+        secs := storage.nvme_capacity_sectors()
+        bsz := storage.nvme_block_size()
+        hb_puts(b, " sectors=")
+        hb_put_u64(b, secs)
+        hb_puts(b, " bsz=")
+        hb_put_u64(b, u64(bsz))
+        hb_puts(b, " size_mb=")
+        hb_put_u64(b, (secs * u64(bsz)) / u64(1048576))
+        hb_puts(b, " (READ-ONLY PROBE)\n")
+        $parts := [8]xkernel.GptPartitionEntry{}
+        $pcnt := -1
+        unsafe {
+            pcnt = xkernel.gpt_list_partitions(xkernel.BLKFS_SLOT_TEST_E2, storage.nvme_blk_ops(), ($&parts[0]) as *raw xkernel.GptPartitionEntry, 8)
+        }
+        if pcnt > 0 {
+            for i in 0:pcnt {
+                p := parts[i]
+                hb_puts(b, "  nvme_gpt[")
+                hb_put_dec(b, int(p.index))
+                hb_puts(b, "] type=")
+                hb_put_dec(b, int(p.part_type))
+                hb_puts(b, " lba=")
+                hb_put_u64(b, p.first_lba)
+                hb_puts(b, "..")
+                hb_put_u64(b, p.last_lba)
+                hb_puts(b, " mb=")
+                hb_put_u64(b, ((p.last_lba - p.first_lba + u64(1)) * u64(512)) / u64(1048576))
+                hb_puts(b, "\n")
+            }
+        }
+    } else {
+        hb_puts(b, "\n")
+    }
+
+    mcnt := bus.xhci_msc_count()
+    hb_puts(b, "[USB-MSC] active=")
+    hb_put_dec(b, mcnt)
+    hb_puts(b, "\n")
+    for n in 0:mcnt {
+        idx := bus.xhci_msc_active_index(n)
+        if idx >= 0 {
+            $secs := u64(0)
+            $bsz := u32(0)
+            $vid := u16(0)
+            $pid := u16(0)
+            $vnd := [12]u8{}
+            $prd := [20]u8{}
+            unsafe {
+                if bus.xhci_msc_info(idx, ($&secs) as *raw u64, ($&bsz) as *raw u32, ($&vid) as *raw u16, ($&pid) as *raw u16) {
+                    _ := bus.xhci_msc_copy_model(idx, ($&vnd[0]) as *raw u8, 12, ($&prd[0]) as *raw u8, 20)
+                    hb_puts(b, "  usb")
+                    hb_put_dec(b, idx)
+                    hb_puts(b, " ")
+                    hb_put_hex_pad(b, u64(vid), 4)
+                    hb_putc(b, u8(58))
+                    hb_put_hex_pad(b, u64(pid), 4)
+                    hb_putc(b, u8(32))
+                    hb_put_cstr(b, ($&vnd[0]) as *raw u8, 9)
+                    hb_putc(b, u8(32))
+                    hb_put_cstr(b, ($&prd[0]) as *raw u8, 17)
+                    hb_puts(b, " secs=")
+                    hb_put_u64(b, secs)
+                    hb_puts(b, " bsz=")
+                    hb_put_u64(b, u64(bsz))
+                    hb_puts(b, "\n")
+                }
+            }
+        }
+    }
+}
+
+fn hwprobe_dump_xhci_dbc(b *raw HwBuf) {
+    ccnt := bus.xhci_ctrl_count()
+    hb_puts(b, "[XHCI] controllers=")
+    hb_put_dec(b, ccnt)
+    hb_puts(b, " dbc_armed=")
+    if bus.xhci_dbc_is_armed() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+    hb_puts(b, " dbc_cfg=")
+    if bus.xhci_dbc_is_configured() { hb_puts(b, "1") } else { hb_puts(b, "0") }
+    hb_puts(b, "\n")
+    for ci in 0:ccnt {
+        $cb := u8(0)
+        $cd := u8(0)
+        $cf := u8(0)
+        $cver := u16(0)
+        $chids := 0
+        $mp := u32(0)
+        $psc := [32]u32{}
+        unsafe {
+            if bus.xhci_ctrl_info(ci, ($&cb) as *raw u8, ($&cd) as *raw u8, ($&cf) as *raw u8, ($&cver) as *raw u16, ($&chids) as *raw int) {
+                hb_puts(b, "  ctrl")
+                hb_put_dec(b, ci)
+                hb_putc(b, u8(32))
+                hb_put_hex_pad(b, u64(cb), 2)
+                hb_putc(b, u8(58))
+                hb_put_hex_pad(b, u64(cd), 2)
+                hb_putc(b, u8(46))
+                hb_put_dec(b, int(cf))
+                hb_puts(b, " ver=0x")
+                hb_put_hex_pad(b, u64(cver), 4)
+                hb_puts(b, " hids=")
+                hb_put_dec(b, chids)
+                if bus.xhci_ctrl_port_status(ci, ($&mp) as *raw u32, ($&psc[0]) as *raw u32, 32) {
+                    hb_puts(b, " ports=")
+                    hb_put_u64(b, u64(mp))
+                    hb_puts(b, " portsc=[")
+                    $pl := int(mp)
+                    if pl > 32 { pl = 32 }
+                    for pi in 0:pl {
+                        if pi > 0 { hb_putc(b, u8(32)) }
+                        hb_put_hex_pad(b, u64(psc[pi]), 8)
+                    }
+                    hb_putc(b, u8(93))
+                }
+                hb_puts(b, "\n")
+                $doff := u32(0)
+                $ddcid := u32(0)
+                $dctrl := u32(0)
+                $dst := u32(0)
+                $dpsc := u32(0)
+                if bus.xhci_dbc_probe_info(ci, ($&doff) as *raw u32, ($&ddcid) as *raw u32, ($&dctrl) as *raw u32, ($&dst) as *raw u32, ($&dpsc) as *raw u32) {
+                    hb_puts(b, "    [DBC] cap_off=0x")
+                    hb_put_hex_pad(b, u64(doff), 4)
+                    hb_puts(b, " dcid=0x")
+                    hb_put_hex_pad(b, u64(ddcid), 8)
+                    hb_puts(b, " dcctrl=0x")
+                    hb_put_hex_pad(b, u64(dctrl), 8)
+                    hb_puts(b, " dcst=0x")
+                    hb_put_hex_pad(b, u64(dst), 8)
+                    hb_puts(b, " dcportsc=0x")
+                    hb_put_hex_pad(b, u64(dpsc), 8)
+                    hb_puts(b, "\n")
+                } else {
+                    hb_puts(b, "    [DBC] absent (no xHCI Extended Cap ID=10)\n")
+                }
+                for hi in 0:chids {
+                    $hp := u32(0)
+                    $hs := u32(0)
+                    $hvid := u16(0)
+                    $hpid := u16(0)
+                    $hkind := 0
+                    $hsub := u8(0)
+                    $hpro := u8(0)
+                    $hmps := u32(0)
+                    if bus.xhci_hid_info_at(ci, hi, ($&hp) as *raw u32, ($&hs) as *raw u32, ($&hvid) as *raw u16, ($&hpid) as *raw u16, ($&hkind) as *raw int, ($&hsub) as *raw u8, ($&hpro) as *raw u8, ($&hmps) as *raw u32) {
+                        hb_puts(b, "    [HID] port=")
+                        hb_put_u64(b, u64(hp))
+                        hb_puts(b, " speed=")
+                        hb_put_u64(b, u64(hs))
+                        hb_puts(b, " vid:pid=")
+                        hb_put_hex_pad(b, u64(hvid), 4)
+                        hb_putc(b, u8(58))
+                        hb_put_hex_pad(b, u64(hpid), 4)
+                        hb_puts(b, " kind=")
+                        hb_put_dec(b, hkind)
+                        hb_puts(b, " sub:pro=")
+                        hb_put_dec(b, int(hsub))
+                        hb_putc(b, u8(58))
+                        hb_put_dec(b, int(hpro))
+                        hb_puts(b, " mps=")
+                        hb_put_u64(b, u64(hmps))
+                        $hrlen := 0
+                        $hmcnt := 0
+                        $hrid0 := u8(0)
+                        $hrid1 := u8(0)
+                        if bus.xhci_hid_diag_at(ci, hi, ($&hrlen) as *raw int, ($&hmcnt) as *raw int, ($&hrid0) as *raw u8, ($&hrid1) as *raw u8) {
+                            hb_puts(b, " rlen=")
+                            hb_put_dec(b, hrlen)
+                            hb_puts(b, " modes=")
+                            hb_put_dec(b, hmcnt)
+                            hb_puts(b, " rids=")
+                            hb_put_u64(b, u64(hrid0))
+                            hb_putc(b, u8(44))
+                            hb_put_u64(b, u64(hrid1))
+                        }
+                        hb_puts(b, "\n")
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hwprobe_build_report(buf *raw u8, cap int) int {
+    $b := HwBuf{ ptr: buf, cap: cap, len: 0 }
+    unsafe {
+        bp := ($&b) as *raw HwBuf
+        hb_puts(bp, "=== XUOS Hardware Bring-Up Report (Surface Go 2 / Model 1901) ===\n")
+        hwprobe_dump_cpu(bp)
+        hwprobe_dump_mem_fb(bp)
+        hwprobe_dump_acpi(bp)
+        hwprobe_dump_pci(bp)
+        hwprobe_dump_storage(bp)
+        hwprobe_dump_xhci_dbc(bp)
+        hb_puts(bp, "\n=== EARLY BOOT LOG ===\n")
+        hb_put_buf(bp, x64.serial_boot_log_ptr(), x64.serial_boot_log_len())
+        hb_puts(bp, "\n=== END REPORT ===\n")
+    }
+    << b.len
+}
+
+fn hwprobe_empty_fat32_vol() xkernel.Fat32Volume {
+    << xkernel.Fat32Volume{
+        mounted: u8(0), has_gpt: u8(0), num_fats: u8(0), sec_per_clus: u8(0),
+        bytes_per_sec: u16(0), reserved_secs: u16(0), fsinfo_sec: u16(0), pad0: u16(0),
+        ops_slot: u32(0), fat_size_secs: u32(0), root_cluster: u32(0),
+        total_clusters: u32(0), free_clusters: u32(0), alloc_hint: u32(0),
+        part_start_lba: u64(0), part_last_lba: u64(0), fat_start_lba: u64(0), data_start_lba: u64(0)
+    }
+}
+
+fn hwprobe_mount_usb_fat32(ops xkernel.BlkDevOps, out_vol *raw xkernel.Fat32Volume) bool {
+    slot := xkernel.BLKFS_SLOT_TEST_F32
+    // 1. Try GPT partitions first (ESP / Basic Data)
+    $parts := [8]xkernel.GptPartitionEntry{}
+    unsafe {
+        pcnt := xkernel.gpt_list_partitions(slot, ops, ($&parts[0]) as *raw xkernel.GptPartitionEntry, 8)
+        if pcnt > 0 {
+            for i in 0:pcnt {
+                p := parts[i]
+                if p.last_lba > p.first_lba && xkernel.fat32_mount_partition_slot(slot, ops, p.first_lba, p.last_lba, u8(1), out_vol) {
+                    << true
+                }
+            }
+        }
+    }
+    // 2. Try MBR partition table at LBA 0 (prefer FAT32/ESP types 0x0B/0x0C/0xEF/0x0E)
+    $mbr := [512]u8{}
+    unsafe {
+        mp := ($&mbr[0]) as *raw u8
+        rd_fn := ops.read_sectors
+        if rd_fn(ops.dev_id, u64(0), 1, mp) != 0 && hb_rd_u16_le(mp, 510) == u16(0xAA55) {
+            for pass in 0:2 {
+                for pi in 0:4 {
+                    off := 446 + pi * 16
+                    ptype := *(((mp as usize) + usize(off + 4)) as *raw u8)
+                    slba := u64(hb_rd_u32_le(mp, off + 8))
+                    nsecs := u64(hb_rd_u32_le(mp, off + 12))
+                    if ptype == u8(0) || ptype == u8(0xEE) || slba == u64(0) || nsecs < u64(64) {
+                        ->
+                    }
+                    is_fat := ptype == u8(0x0B) || ptype == u8(0x0C) || ptype == u8(0xEF) || ptype == u8(0x0E)
+                    if (pass == 0 && !is_fat) || (pass == 1 && is_fat) {
+                        ->
+                    }
+                    if slba + nsecs <= ops.total_sectors &&
+                       xkernel.fat32_mount_partition_slot(slot, ops, slba, slba + nsecs - u64(1), u8(0), out_vol) {
+                        << true
+                    }
+                }
+            }
+        }
+    }
+    // 3. Fallback: raw superfloppy FAT32 starting at LBA 0
+    << xkernel.fat32_mount_slot(slot, ops, out_vol)
+}
+
+pub fn shell_usb_write_hwprobe_buf(buf *raw u8, len int) bool {
+    if len <= 0 || (buf as usize) == usize(0) { << false }
+    mcnt := bus.xhci_msc_count()
+    for n in 0:mcnt {
+        idx := bus.xhci_msc_active_index(n)
+        if idx < 0 { -> }
+        ops := bus.xhci_msc_blk_ops(idx)
+        if ops.total_sectors < u64(64) { -> }
+        $vol := hwprobe_empty_fat32_vol()
+        $mounted := false
+        unsafe {
+            mounted = hwprobe_mount_usb_fat32(ops, ($&vol) as *raw xkernel.Fat32Volume)
+        }
+        if !mounted { -> }
+        fname := "XUOS_HW.TXT"
+        $fn_buf := [12]u8{}
+        for i in 0:fname.len { fn_buf[i] = u8(fname[i] & 255) }
+        unsafe {
+            if xkernel.fat32_write_file_bulk(($&vol) as *raw xkernel.Fat32Volume, ($&fn_buf[0]) as *raw u8, fname.len, buf, len) {
+                _ := xkernel.blkfs_cache_sync_slot(xkernel.BLKFS_SLOT_TEST_F32)
+                f := ops.flush_dev
+                _ := f(ops.dev_id)
+                << true
+            }
+        }
+    }
+    << false
+}
+
+pub fn shell_auto_usb_hwprobe(is_ramdisk bool) {
+    if bus.xhci_msc_count() <= 0 && !is_ramdisk {
+        <<
+    }
+    pa := pmm.pmm_alloc_contiguous(HWPROBE_BUF_PAGES)
+    if pa == u64(0) {
+        <<
+    }
+    buf := usize(pa) as *raw u8
+    rlen := hwprobe_build_report(buf, HWPROBE_BUF_CAP)
+    if is_ramdisk && fs.fs_is_mounted() {
+        tp := "/tmp/hwprobe.txt"
+        $tbuf := [24]u8{}
+        for i in 0:tp.len { tbuf[i] = u8(tp[i] & 255) }
+        unsafe { _ := fs.fs_write(($&tbuf[0]) as *raw u8, tp.len, buf, rlen) }
+    }
+    if bus.xhci_msc_count() > 0 {
+        if shell_usb_write_hwprobe_buf(buf, rlen) {
+            x64.serial_puts("[HWPROBE] Wrote /XUOS_HW.TXT (")
+            x64.serial_put_dec(rlen)
+            x64.serial_puts(" B) to USB FAT32 drive - safe to unplug USB & connect C-to-C cable!\n")
+        } else {
+            x64.serial_puts("[HWPROBE] USB storage detected, but no writable FAT32 partition found for /XUOS_HW.TXT.\n")
+        }
+    }
+    pmm.pmm_free_contiguous(pa, HWPROBE_BUF_PAGES)
+}
+
+pub fn shell_hwprobe_cmd() {
+    pa := pmm.pmm_alloc_contiguous(HWPROBE_BUF_PAGES)
+    if pa == u64(0) {
+        x64.serial_puts("[HWPROBE] out of memory\n")
+        <<
+    }
+    buf := usize(pa) as *raw u8
+    rlen := hwprobe_build_report(buf, HWPROBE_BUF_CAP)
+    // Print hardware summary section (stop before boot log replay if very long)
+    $plen := rlen
+    if plen > 4096 { plen = 4096 }
+    x64.serial_put_buf(buf, plen)
+    if rlen > plen {
+        x64.serial_puts("... (truncated on console; full ")
+        x64.serial_put_dec(rlen)
+        x64.serial_puts(" B report saved to USB/tmp)\n")
+    }
+    if bus.xhci_msc_count() > 0 && shell_usb_write_hwprobe_buf(buf, rlen) {
+        x64.serial_puts("[HWPROBE] Saved full /XUOS_HW.TXT to USB FAT32 drive.\n")
+    }
+    pmm.pmm_free_contiguous(pa, HWPROBE_BUF_PAGES)
+}

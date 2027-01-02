@@ -2591,7 +2591,7 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
     else if is_macos { abi_tag = "macOS " + aq_arch_name() + " Mach-O" }
 
     $tlines := []string{}
-    tlines.push("XUOS v0.83.3 Prompt · XuCore Native Shell (" + aq_arch_name() + ")")
+    tlines.push("XUOS v0.83.4 Prompt · XuCore Native Shell (" + aq_arch_name() + ")")
     tlines.push("Commands: help, ls, cat, df, ps, xu check/build/run <file.xu>, clear")
 
     $thist := []string{}
@@ -3973,7 +3973,7 @@ pub fn (d $&AqDesktop) open_quicklook_for(path string) {
         hdr = hdr + "\nTip: Double-click this executable in Folio to run it!"
         d.ql_body = hdr
     } else if path == "/etc/font.ttf" {
-        d.ql_body = "Font Family:  Lato Regular (SIL OFL-1.1)\nPath:         /etc/font.ttf\nRole:         UI Menubar · Folio · HTML5 Prose\n\nThe quick brown fox jumps over the lazy dog.\n0123456789  XUOS v0.83.3 (" + aq_arch_name() + ")  OK"
+        d.ql_body = "Font Family:  Lato Regular (SIL OFL-1.1)\nPath:         /etc/font.ttf\nRole:         UI Menubar · Folio · HTML5 Prose\n\nThe quick brown fox jumps over the lazy dog.\n0123456789  XUOS v0.83.4 (" + aq_arch_name() + ")  OK"
     } else if path == "/etc/mono.ttf" {
         d.ql_body = "Font Family:  JetBrains Mono Regular v2.304 (SIL OFL-1.1)\nPath:         /etc/mono.ttf\nRole:         Prompt · Forge · Glance · Code/Source\n\n0O1lI  {} [] () => != ===  |--------+--------|\nfn main() int {            | Column | Align  |\n    << 0                   | 123456 | ABCDEF |\n}                          |--------+--------|"
     } else if path == "/etc/cjk.ttf" {

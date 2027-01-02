@@ -110,11 +110,11 @@ fn x64_rdtsc() u64 {
 }
 
 fn x64_power_off() {
-    unsafe { arch.out16(u16(0x604), u16(0x2000)) }
+    x64.x64_acpi_power_off()
 }
 
 fn x64_reboot() {
-    unsafe { arch.out8(u16(0x64), u8(0xFE)) }
+    x64.x64_acpi_reboot()
 }
 
 fn x64_fb_sync_cursor() {
@@ -123,6 +123,15 @@ fn x64_fb_sync_cursor() {
 
 fn x64_input_poll_hw() {
     bus.xhci_poll_all()
+    $rep := [8]u8{}
+    unsafe {
+        rp := ($&rep[0]) as *raw u8
+        $guard := 0
+        while guard < 16 && bus.xhci_pop_kbd_report(rp) {
+            drv_in.input_inject_usb_kbd_report(rp)
+            guard += 1
+        }
+    }
 }
 
 fn x64_rng_fill_bytes(dst *raw u8, len int) int {
@@ -293,6 +302,17 @@ fn x64_enum_physical_disks(out *raw fs.InstallDiskInfo, max_cnt int) int {
             dp := ((out as usize) + usize(cnt * sizeof(fs.InstallDiskInfo))) as *raw fs.InstallDiskInfo
             *dp = x64_make_install_disk(cnt, fs.DISK_BUS_AHCI, lr, storage.ahci_blk_ops(), &l_ahci)
             cnt += 1
+        }
+        um_cnt := bus.xhci_msc_count()
+        for un in 0:um_cnt {
+            if cnt >= max_cnt { <- }
+            uidx := bus.xhci_msc_active_index(un)
+            if uidx >= 0 {
+                l_usb := "usb0"
+                dp := ((out as usize) + usize(cnt * sizeof(fs.InstallDiskInfo))) as *raw fs.InstallDiskInfo
+                *dp = x64_make_install_disk(cnt, fs.DISK_BUS_USB, u8(0), bus.xhci_msc_blk_ops(uidx), &l_usb)
+                cnt += 1
+            }
         }
     }
     << cnt
@@ -569,7 +589,11 @@ fn main() int {
         x64.serial_put_dec(display.fb_hw_width())
         x64.serial_puts("x")
         x64.serial_put_dec(display.fb_hw_height())
-        x64.serial_puts("x32 (Bochs VBE) & PS/2 input ready.\n")
+        if display.fb_is_multiboot() {
+            x64.serial_puts("x32 (Multiboot LFB) & PS/2 input ready.\n")
+        } else {
+            x64.serial_puts("x32 (Bochs VBE) & PS/2 input ready.\n")
+        }
     } else if display.fb_init_multiboot() {
         bids.fb_ok = true
         xkernel.display_master_configure(u32(hal.arch_fb_width()), u32(hal.arch_fb_height()), u32(hal.arch_fb_pitch()), xkernel.DISP_BACKEND_LFB_VBE)
@@ -766,6 +790,13 @@ fn main() int {
         x64.serial_puts("[BOOT] SMP AP cores online: ")
         x64.serial_put_dec(int(x64.smp_online_cpu_count()))
         x64.serial_puts("\n")
+    }
+
+    unsafe {
+        shell.shell_auto_usb_hwprobe(g_x64_is_ramdisk)
+    }
+    if bus.xhci_dbc_arm_and_bind_serial() {
+        x64.serial_puts("[BOOT] xHCI USB3 Debug Capability (DbC) armed (VID=1D6B PID=0010).\n")
     }
 
     x64.serial_puts("[BOOT] Enabling interrupts and starting preemptive scheduler...\n")

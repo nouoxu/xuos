@@ -1,0 +1,583 @@
+@xuos/drivers/usb
+$freestanding
+
+// USB Mass Storage Class (Bulk-Only Transport 1.0, 08:06:50) & SCSI Block Commands (SBC-3)
+// layered over the unified cross-architecture xHCI host driver (`drivers/usb/xhci.xu`).
+// Zero hardcoded DMA addresses, zero arch-specific imports, zero heap allocation.
+
+#core/arch
+#core/mem
+#xuos/hal
+pmm #xuos/hal/pmm
+xkernel #xuos/xkernel
+
+pub const MAX_XHCI_MSC_DEVS = 2
+
+const BOT_CBW_SIG = u32(0x43425355) // "USBC"
+const BOT_CSW_SIG = u32(0x53425355) // "USBS"
+const MSC_MAX_CHUNK_SECS = 32       // 16 KiB per Bulk transfer
+
+struct UsbMscDev {
+    active u8
+    pad0 u8
+    vid u16
+    pid u16
+    in_ep u8
+    out_ep u8
+    ci int
+    slot_id u32
+    root_port u32
+    in_dci u32
+    out_dci u32
+    ep0_kva u64
+    ep0_idx u32
+    ep0_pcs u32
+    in_ring_kva u64
+    in_idx u32
+    in_pcs u32
+    out_ring_kva u64
+    out_idx u32
+    out_pcs u32
+    dma_raw u64
+    data_kva u64  // 16 KiB (4 pages)
+    cbw_kva u64   // 4 KiB (page 5): CBW at +0, CSW at +64, small SCSI at +128
+    tag u32
+    block_bytes u32
+    total_sectors u64
+    vendor [9]u8
+    product [17]u8
+}
+
+static $g_msc_devs [MAX_XHCI_MSC_DEVS]UsbMscDev
+static $g_msc_cnt int = 0
+
+fn msc_wr_u32_le(p *raw u8, off int, v u32) {
+    unsafe {
+        b := (p as usize) + usize(off)
+        *((b + usize(0)) as *raw u8) = u8(v & u32(0xFF))
+        *((b + usize(1)) as *raw u8) = u8((v >> u32(8)) & u32(0xFF))
+        *((b + usize(2)) as *raw u8) = u8((v >> u32(16)) & u32(0xFF))
+        *((b + usize(3)) as *raw u8) = u8((v >> u32(24)) & u32(0xFF))
+    }
+}
+
+fn msc_rd_u32_le(p *raw u8, off int) u32 {
+    unsafe {
+        b := (p as usize) + usize(off)
+        << u32(*((b + usize(0)) as *raw u8)) |
+           (u32(*((b + usize(1)) as *raw u8)) << u32(8)) |
+           (u32(*((b + usize(2)) as *raw u8)) << u32(16)) |
+           (u32(*((b + usize(3)) as *raw u8)) << u32(24))
+    }
+}
+
+fn msc_rd_u32_be(p *raw u8, off int) u32 {
+    unsafe {
+        b := (p as usize) + usize(off)
+        << (u32(*((b + usize(0)) as *raw u8)) << u32(24)) |
+           (u32(*((b + usize(1)) as *raw u8)) << u32(16)) |
+           (u32(*((b + usize(2)) as *raw u8)) << u32(8)) |
+           u32(*((b + usize(3)) as *raw u8))
+    }
+}
+
+fn msc_wr_u32_be(p *raw u8, off int, v u32) {
+    unsafe {
+        b := (p as usize) + usize(off)
+        *((b + usize(0)) as *raw u8) = u8((v >> u32(24)) & u32(0xFF))
+        *((b + usize(1)) as *raw u8) = u8((v >> u32(16)) & u32(0xFF))
+        *((b + usize(2)) as *raw u8) = u8((v >> u32(8)) & u32(0xFF))
+        *((b + usize(3)) as *raw u8) = u8(v & u32(0xFF))
+    }
+}
+
+fn msc_wr_u16_be(p *raw u8, off int, v u16) {
+    unsafe {
+        b := (p as usize) + usize(off)
+        *((b + usize(0)) as *raw u8) = u8((v >> u16(8)) & u16(0xFF))
+        *((b + usize(1)) as *raw u8) = u8(v & u16(0xFF))
+    }
+}
+
+fn msc_rd_u64_be(p *raw u8, off int) u64 {
+    hi := u64(msc_rd_u32_be(p, off))
+    lo := u64(msc_rd_u32_be(p, off + 4))
+    << (hi << u64(32)) | lo
+}
+
+fn msc_wr_u64_be(p *raw u8, off int, v u64) {
+    msc_wr_u32_be(p, off, u32(v >> u64(32)))
+    msc_wr_u32_be(p, off + 4, u32(v & u64(0xFFFFFFFF)))
+}
+
+fn msc_bot_cmd_locked(mi int, cdb *raw u8, cdb_len u8, is_in bool, data_kva u64, data_len u32, out_csw_status *raw u8) bool {
+    unsafe {
+        d := ($&g_msc_devs[mi]) as *raw UsbMscDev
+        ci := (*d).ci
+        slot_id := (*d).slot_id
+        cbw_kva := (*d).cbw_kva
+        csw_kva := cbw_kva + u64(64)
+        cbw_p := usize(cbw_kva) as *raw u8
+        csw_p := usize(csw_kva) as *raw u8
+
+        (*d).tag += u32(1)
+        tag := (*d).tag
+        mem.memset(cbw_p, u8(0), 128)
+        msc_wr_u32_le(cbw_p, 0, BOT_CBW_SIG)
+        msc_wr_u32_le(cbw_p, 4, tag)
+        msc_wr_u32_le(cbw_p, 8, data_len)
+        $flags := u8(0x00)
+        if is_in { flags = u8(0x80) }
+        *((usize(cbw_kva + u64(12))) as *raw u8) = flags
+        *((usize(cbw_kva + u64(13))) as *raw u8) = u8(0) // LUN 0
+        *((usize(cbw_kva + u64(14))) as *raw u8) = cdb_len
+        for i in 0:int(cdb_len) {
+            if i < 16 {
+                *((usize(cbw_kva + u64(15 + i))) as *raw u8) = *(((cdb as usize) + usize(i)) as *raw u8)
+            }
+        }
+
+        $out_idx := (*d).out_idx
+        $out_pcs := (*d).out_pcs
+        $in_idx := (*d).in_idx
+        $in_pcs := (*d).in_pcs
+        $ep0_idx := (*d).ep0_idx
+        $ep0_pcs := (*d).ep0_pcs
+
+        $act := 0
+        cbw_ok := xhci_bulk_xfer_locked(
+            ci, slot_id, (*d).out_dci, (*d).out_ep,
+            (*d).out_ring_kva, ($&out_idx) as *raw u32, ($&out_pcs) as *raw u32,
+            (*d).ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32,
+            cbw_kva, u32(31), false, ($&act) as *raw int
+        )
+        (*d).out_idx = out_idx
+        (*d).out_pcs = out_pcs
+        (*d).ep0_idx = ep0_idx
+        (*d).ep0_pcs = ep0_pcs
+        if !cbw_ok {
+            << false
+        }
+
+        if data_len > u32(0) && data_kva != u64(0) {
+            $d_ok := false
+            if is_in {
+                d_ok = xhci_bulk_xfer_locked(
+                    ci, slot_id, (*d).in_dci, (*d).in_ep,
+                    (*d).in_ring_kva, ($&in_idx) as *raw u32, ($&in_pcs) as *raw u32,
+                    (*d).ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32,
+                    data_kva, data_len, true, ($&act) as *raw int
+                )
+            } else {
+                d_ok = xhci_bulk_xfer_locked(
+                    ci, slot_id, (*d).out_dci, (*d).out_ep,
+                    (*d).out_ring_kva, ($&out_idx) as *raw u32, ($&out_pcs) as *raw u32,
+                    (*d).ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32,
+                    data_kva, data_len, false, ($&act) as *raw int
+                )
+            }
+            (*d).out_idx = out_idx
+            (*d).out_pcs = out_pcs
+            (*d).in_idx = in_idx
+            (*d).in_pcs = in_pcs
+            (*d).ep0_idx = ep0_idx
+            (*d).ep0_pcs = ep0_pcs
+            if !d_ok {
+                // Attempt CSW recovery even after data-phase stall
+                _ := xhci_bulk_xfer_locked(
+                    ci, slot_id, (*d).in_dci, (*d).in_ep,
+                    (*d).in_ring_kva, ($&in_idx) as *raw u32, ($&in_pcs) as *raw u32,
+                    (*d).ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32,
+                    csw_kva, u32(13), true, ($&act) as *raw int
+                )
+                (*d).in_idx = in_idx
+                (*d).in_pcs = in_pcs
+                (*d).ep0_idx = ep0_idx
+                (*d).ep0_pcs = ep0_pcs
+                << false
+            }
+        }
+
+        csw_ok := xhci_bulk_xfer_locked(
+            ci, slot_id, (*d).in_dci, (*d).in_ep,
+            (*d).in_ring_kva, ($&in_idx) as *raw u32, ($&in_pcs) as *raw u32,
+            (*d).ep0_kva, ($&ep0_idx) as *raw u32, ($&ep0_pcs) as *raw u32,
+            csw_kva, u32(13), true, ($&act) as *raw int
+        )
+        (*d).in_idx = in_idx
+        (*d).in_pcs = in_pcs
+        (*d).ep0_idx = ep0_idx
+        (*d).ep0_pcs = ep0_pcs
+        if !csw_ok {
+            << false
+        }
+        sig := msc_rd_u32_le(csw_p, 0)
+        rtag := msc_rd_u32_le(csw_p, 4)
+        st := *(usize(csw_kva + u64(12)) as *raw u8)
+        if (out_csw_status as usize) != usize(0) {
+            *out_csw_status = st
+        }
+        << sig == BOT_CSW_SIG && rtag == tag && st == u8(0)
+    }
+}
+
+fn msc_request_sense_locked(mi int) {
+    unsafe {
+        $cdb := [16]u8{}
+        cdb[0] = u8(0x03)
+        cdb[4] = u8(18)
+        aux_kva := g_msc_devs[mi].cbw_kva + u64(128)
+        $cst := u8(0)
+        _ := msc_bot_cmd_locked(mi, ($&cdb[0]) as *raw u8, u8(6), true, aux_kva, u32(18), ($&cst) as *raw u8)
+    }
+}
+
+fn msc_copy_trimmed_ascii(dst *raw u8, src *raw u8, n int) {
+    unsafe {
+        $end := n
+        while end > 0 {
+            c := *(((src as usize) + usize(end - 1)) as *raw u8)
+            if c == u8(32) || c == u8(0) { end -= 1 } else { <- }
+        }
+        for i in 0:end {
+            $c := *(((src as usize) + usize(i)) as *raw u8)
+            if c < u8(32) || c >= u8(127) { c = u8(63) }
+            *(((dst as usize) + usize(i)) as *raw u8) = c
+        }
+        *(((dst as usize) + usize(end)) as *raw u8) = u8(0)
+    }
+}
+
+fn msc_register_and_probe_locked(
+    ci int, slot_id u32, root_port u32, vid u16, pid u16,
+    ep0_kva u64, ep0_idx *raw u32, ep0_pcs *raw u32,
+    in_ep u8, out_ep u8, in_dci u32, out_dci u32,
+    in_ring_kva u64, out_ring_kva u64, verbose bool
+) bool {
+    unsafe {
+        if g_msc_cnt >= MAX_XHCI_MSC_DEVS {
+            << false
+        }
+        raw_dma := pmm.pmm_alloc_contiguous(5)
+        if raw_dma == u64(0) {
+            << false
+        }
+        dma_pa := hal.hal_dma_kva_to_pa(raw_dma)
+        dma_kva := hal.hal_dma_pa_to_kva(dma_pa)
+        mem.memset(usize(dma_kva) as *raw u8, u8(0), 5 * 4096)
+        hal.hal_dma_sync_for_device(dma_kva, usize(5 * 4096), hal.HAL_DMA_BIDIR)
+
+        mi := g_msc_cnt
+        g_msc_devs[mi] = UsbMscDev{
+            active: u8(0), pad0: u8(0), vid: vid, pid: pid,
+            in_ep: in_ep, out_ep: out_ep, ci: ci, slot_id: slot_id, root_port: root_port,
+            in_dci: in_dci, out_dci: out_dci,
+            ep0_kva: ep0_kva, ep0_idx: *ep0_idx, ep0_pcs: *ep0_pcs,
+            in_ring_kva: in_ring_kva, in_idx: u32(0), in_pcs: u32(1),
+            out_ring_kva: out_ring_kva, out_idx: u32(0), out_pcs: u32(1),
+            dma_raw: raw_dma, data_kva: dma_kva, cbw_kva: dma_kva + u64(4 * 4096),
+            tag: u32(0x19010000), block_bytes: u32(0), total_sectors: u64(0),
+            vendor: [9]u8{}, product: [17]u8{}
+        }
+
+        aux_kva := g_msc_devs[mi].cbw_kva + u64(128)
+        // 1. SCSI INQUIRY (36 bytes)
+        $inq := [16]u8{}
+        inq[0] = u8(0x12)
+        inq[4] = u8(36)
+        $cst := u8(0)
+        if !msc_bot_cmd_locked(mi, ($&inq[0]) as *raw u8, u8(6), true, aux_kva, u32(36), ($&cst) as *raw u8) {
+            pmm.pmm_free_contiguous(raw_dma, 5)
+            << false
+        }
+        msc_copy_trimmed_ascii(($&g_msc_devs[mi].vendor[0]) as *raw u8, usize(aux_kva + u64(8)) as *raw u8, 8)
+        msc_copy_trimmed_ascii(($&g_msc_devs[mi].product[0]) as *raw u8, usize(aux_kva + u64(16)) as *raw u8, 16)
+
+        // 2. TEST UNIT READY (up to 5 retries)
+        $tur := [16]u8{}
+        $ready := false
+        $t := 0
+        while t < 5 {
+            if msc_bot_cmd_locked(mi, ($&tur[0]) as *raw u8, u8(6), true, u64(0), u32(0), ($&cst) as *raw u8) {
+                ready = true
+                <-
+            }
+            msc_request_sense_locked(mi)
+            xhci_sleep_ms(20)
+            t += 1
+        }
+        if !ready {
+            // Still try READ CAPACITY in case first TUR cleared unit attention
+            msc_request_sense_locked(mi)
+        }
+
+        // 3. READ CAPACITY(10), fallback to READ CAPACITY(16) for >2 TiB drives
+        $rc10 := [16]u8{}
+        rc10[0] = u8(0x25)
+        if !msc_bot_cmd_locked(mi, ($&rc10[0]) as *raw u8, u8(10), true, aux_kva, u32(8), ($&cst) as *raw u8) {
+            msc_request_sense_locked(mi)
+            xhci_sleep_ms(25)
+            if !msc_bot_cmd_locked(mi, ($&rc10[0]) as *raw u8, u8(10), true, aux_kva, u32(8), ($&cst) as *raw u8) {
+                pmm.pmm_free_contiguous(raw_dma, 5)
+                << false
+            }
+        }
+        last_lba32 := msc_rd_u32_be(usize(aux_kva) as *raw u8, 0)
+        $blk_sz := msc_rd_u32_be(usize(aux_kva) as *raw u8, 4)
+        $tot_secs := u64(last_lba32) + u64(1)
+        if last_lba32 == u32(0xFFFFFFFF) {
+            $rc16 := [16]u8{}
+            rc16[0] = u8(0x9E)
+            rc16[1] = u8(0x10)
+            rc16[13] = u8(32)
+            if msc_bot_cmd_locked(mi, ($&rc16[0]) as *raw u8, u8(16), true, aux_kva, u32(32), ($&cst) as *raw u8) {
+                tot_secs = msc_rd_u64_be(usize(aux_kva) as *raw u8, 0) + u64(1)
+                blk_sz = msc_rd_u32_be(usize(aux_kva) as *raw u8, 8)
+            }
+        }
+        if (blk_sz != u32(512) && blk_sz != u32(4096)) || tot_secs == u64(0) {
+            pmm.pmm_free_contiguous(raw_dma, 5)
+            << false
+        }
+        *ep0_idx = g_msc_devs[mi].ep0_idx
+        *ep0_pcs = g_msc_devs[mi].ep0_pcs
+        g_msc_devs[mi].block_bytes = blk_sz
+        g_msc_devs[mi].total_sectors = tot_secs
+        g_msc_devs[mi].active = u8(1)
+        g_msc_cnt = mi + 1
+
+        if verbose {
+            hal.arch_serial_puts("[XHCI-MSC] usb")
+            hal.arch_serial_put_dec(mi)
+            hal.arch_serial_puts(" port=")
+            hal.arch_serial_put_dec(int(root_port))
+            hal.arch_serial_puts(" vid=0x")
+            hal.arch_serial_put_hex_padded(u64(vid), 4)
+            hal.arch_serial_puts(" pid=0x")
+            hal.arch_serial_put_hex_padded(u64(pid), 4)
+            hal.arch_serial_puts(" secs=")
+            hal.arch_serial_put_dec(int(tot_secs))
+            hal.arch_serial_puts(" bsz=")
+            hal.arch_serial_put_dec(int(blk_sz))
+            hal.arch_serial_puts("\n")
+        }
+        << true
+    }
+}
+
+fn msc_on_root_port_disconnect(ci int, root_port u32) {
+    unsafe {
+        for i in 0:g_msc_cnt {
+            if g_msc_devs[i].active != u8(0) && g_msc_devs[i].ci == ci && g_msc_devs[i].root_port == root_port {
+                g_msc_devs[i].active = u8(0)
+            }
+        }
+    }
+}
+
+pub fn xhci_msc_count() int {
+    unsafe {
+        $n := 0
+        for i in 0:g_msc_cnt {
+            if g_msc_devs[i].active != u8(0) { n += 1 }
+        }
+        << n
+    }
+}
+
+pub fn xhci_msc_active_index(nth int) int {
+    unsafe {
+        $seen := 0
+        for i in 0:g_msc_cnt {
+            if g_msc_devs[i].active != u8(0) {
+                if seen == nth { << i }
+                seen += 1
+            }
+        }
+    }
+    << -1
+}
+
+pub fn xhci_msc_info(idx int, out_secs *raw u64, out_bsize *raw u32, out_vid *raw u16, out_pid *raw u16) bool {
+    unsafe {
+        if idx < 0 || idx >= g_msc_cnt || g_msc_devs[idx].active == u8(0) {
+            << false
+        }
+        if (out_secs as usize) != usize(0) { *out_secs = g_msc_devs[idx].total_sectors }
+        if (out_bsize as usize) != usize(0) { *out_bsize = g_msc_devs[idx].block_bytes }
+        if (out_vid as usize) != usize(0) { *out_vid = g_msc_devs[idx].vid }
+        if (out_pid as usize) != usize(0) { *out_pid = g_msc_devs[idx].pid }
+    }
+    << true
+}
+
+pub fn xhci_msc_copy_model(idx int, out_vendor *raw u8, vcap int, out_product *raw u8, pcap int) bool {
+    unsafe {
+        if idx < 0 || idx >= g_msc_cnt || g_msc_devs[idx].active == u8(0) {
+            << false
+        }
+        if (out_vendor as usize) != usize(0) && vcap > 0 {
+            $i := 0
+            while i < 8 && i + 1 < vcap && g_msc_devs[idx].vendor[i] != u8(0) {
+                *(((out_vendor as usize) + usize(i)) as *raw u8) = g_msc_devs[idx].vendor[i]
+                i += 1
+            }
+            *(((out_vendor as usize) + usize(i)) as *raw u8) = u8(0)
+        }
+        if (out_product as usize) != usize(0) && pcap > 0 {
+            $i := 0
+            while i < 16 && i + 1 < pcap && g_msc_devs[idx].product[i] != u8(0) {
+                *(((out_product as usize) + usize(i)) as *raw u8) = g_msc_devs[idx].product[i]
+                i += 1
+            }
+            *(((out_product as usize) + usize(i)) as *raw u8) = u8(0)
+        }
+    }
+    << true
+}
+
+fn msc_rw_chunk_locked(idx int, is_write bool, lba u64, nsecs int, buf *raw u8) bool {
+    unsafe {
+        if g_msc_devs[idx].active == u8(0) || nsecs <= 0 || nsecs > MSC_MAX_CHUNK_SECS {
+            << false
+        }
+        bsize := g_msc_devs[idx].block_bytes
+        if bsize != u32(512) {
+            << false
+        }
+        if lba >= g_msc_devs[idx].total_sectors || u64(nsecs) > g_msc_devs[idx].total_sectors - lba {
+            << false
+        }
+        bytes := nsecs * 512
+        data_kva := g_msc_devs[idx].data_kva
+        if is_write {
+            mem.memcpy(usize(data_kva) as *raw u8, buf, bytes)
+        }
+        $cdb := [16]u8{}
+        $cdb_len := u8(10)
+        if lba <= u64(0xFFFFFFFF) {
+            $op := u8(0x28)
+            if is_write { op = u8(0x2A) }
+            cdb[0] = op
+            msc_wr_u32_be(($&cdb[0]) as *raw u8, 2, u32(lba & u64(0xFFFFFFFF)))
+            msc_wr_u16_be(($&cdb[0]) as *raw u8, 7, u16(nsecs))
+        } else {
+            cdb_len = u8(16)
+            $op := u8(0x88)
+            if is_write { op = u8(0x8A) }
+            cdb[0] = op
+            msc_wr_u64_be(($&cdb[0]) as *raw u8, 2, lba)
+            msc_wr_u32_be(($&cdb[0]) as *raw u8, 10, u32(nsecs))
+        }
+        $cst := u8(0)
+        if !msc_bot_cmd_locked(idx, ($&cdb[0]) as *raw u8, cdb_len, !is_write, data_kva, u32(bytes), ($&cst) as *raw u8) {
+            << false
+        }
+        if !is_write {
+            mem.memcpy(buf, usize(data_kva) as *raw u8, bytes)
+        }
+    }
+    << true
+}
+
+pub fn xhci_msc_rw_sectors(idx int, is_write bool, lba u64, count int, buf *raw u8) bool {
+    if count <= 0 || (buf as usize) == usize(0) {
+        << false
+    }
+    unsafe {
+        if idx < 0 || idx >= g_msc_cnt || g_msc_devs[idx].active == u8(0) {
+            << false
+        }
+        ci := g_msc_devs[idx].ci
+        if ci < 0 || ci >= g_xhci_cnt || g_xhcis[ci].ready == 0 {
+            << false
+        }
+        _g := g_xhcis[ci].lock.acquire()
+        if g_msc_devs[idx].active == u8(0) {
+            << false
+        }
+        if g_msc_devs[idx].block_bytes == u32(4096) {
+            // Translate 512B logical sector reads onto 4 KiB native blocks (read-only path for 4Kn drives)
+            if is_write { << false }
+            $done := 0
+            while done < count {
+                cur_lba512 := lba + u64(done)
+                blk4k := cur_lba512 / u64(8)
+                sub := int(cur_lba512 & u64(7))
+                if blk4k >= g_msc_devs[idx].total_sectors { << false }
+                $cdb := [16]u8{}
+                cdb[0] = u8(0x28)
+                msc_wr_u32_be(($&cdb[0]) as *raw u8, 2, u32(blk4k & u64(0xFFFFFFFF)))
+                msc_wr_u16_be(($&cdb[0]) as *raw u8, 7, u16(1))
+                $cst := u8(0)
+                if !msc_bot_cmd_locked(idx, ($&cdb[0]) as *raw u8, u8(10), true, g_msc_devs[idx].data_kva, u32(4096), ($&cst) as *raw u8) {
+                    << false
+                }
+                dst_p := ((buf as usize) + usize(done * 512)) as *raw u8
+                src_p := usize(g_msc_devs[idx].data_kva + u64(sub * 512)) as *raw u8
+                mem.memcpy(dst_p, src_p, 512)
+                done += 1
+            }
+            << true
+        }
+        $done := 0
+        while done < count {
+            $chunk := count - done
+            if chunk > MSC_MAX_CHUNK_SECS { chunk = MSC_MAX_CHUNK_SECS }
+            ptr := ((buf as usize) + usize(done * 512)) as *raw u8
+            if !msc_rw_chunk_locked(idx, is_write, lba + u64(done), chunk, ptr) {
+                << false
+            }
+            done += chunk
+        }
+    }
+    << true
+}
+
+fn msc_blk_read_cb(dev_id u32, lba u64, count int, dst *raw u8) int {
+    if xhci_msc_rw_sectors(int(dev_id), false, lba, count, dst) { << 1 }
+    << 0
+}
+
+fn msc_blk_write_cb(dev_id u32, lba u64, count int, src *raw u8) int {
+    if xhci_msc_rw_sectors(int(dev_id), true, lba, count, src) { << 1 }
+    << 0
+}
+
+fn msc_blk_flush_cb(dev_id u32) int {
+    unsafe {
+        idx := int(dev_id)
+        if idx < 0 || idx >= g_msc_cnt || g_msc_devs[idx].active == u8(0) { << 0 }
+        ci := g_msc_devs[idx].ci
+        if ci < 0 || ci >= g_xhci_cnt || g_xhcis[ci].ready == 0 { << 0 }
+        _g := g_xhcis[ci].lock.acquire()
+        if g_msc_devs[idx].active == u8(0) { << 0 }
+        if g_msc_devs[idx].block_bytes != u32(512) { << 1 }
+        $cdb := [16]u8{}
+        cdb[0] = u8(0x35) // SYNCHRONIZE CACHE(10)
+        $cst := u8(0)
+        // Best-effort: some flash drives omit 0x35 and return CHECK CONDITION harmlessly
+        _ := msc_bot_cmd_locked(idx, ($&cdb[0]) as *raw u8, u8(10), true, u64(0), u32(0), ($&cst) as *raw u8)
+    }
+    << 1
+}
+
+pub fn xhci_msc_blk_ops(idx int) xkernel.BlkDevOps {
+    $secs := u64(0)
+    unsafe {
+        if idx >= 0 && idx < g_msc_cnt && g_msc_devs[idx].active != u8(0) {
+            secs = g_msc_devs[idx].total_sectors
+            if g_msc_devs[idx].block_bytes == u32(4096) {
+                secs = secs * u64(8)
+            }
+        }
+    }
+    << xkernel.BlkDevOps{
+        dev_id: u32(idx),
+        sector_bytes: u32(512),
+        total_sectors: secs,
+        read_sectors: msc_blk_read_cb,
+        write_sectors: msc_blk_write_cb,
+        flush_dev: msc_blk_flush_cb
+    }
+}

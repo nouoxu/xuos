@@ -48,8 +48,8 @@
         "label": { "en": "Desktop & Left Dock", "zh": "桌面与左侧 Dock" },
         "image": "/assets/showcase-desktop.webp",
         "alt": {
-          "en": "XUOS v0.83.3 1280×800 desktop with auto-hide Left Dock",
-          "zh": "XUOS v0.83.3 1280×800 桌面与自动隐藏左侧 Dock"
+          "en": "XUOS v0.83.4 1280×800 desktop with auto-hide Left Dock",
+          "zh": "XUOS v0.83.4 1280×800 桌面与自动隐藏左侧 Dock"
         },
         "caption": {
           "en": "Clean desktop with an auto-hiding, drag-to-reorder Left Dock and crisp visual layout.",
@@ -61,8 +61,8 @@
         "label": { "en": "Workspaces & Apps", "zh": "工作区与日常应用" },
         "image": "/assets/showcase-workspaces.webp",
         "alt": {
-          "en": "XUOS v0.83.3 workspace running terminal and code editor",
-          "zh": "XUOS v0.83.3 开发工作区：终端与编辑器协同工作"
+          "en": "XUOS v0.83.4 workspace running terminal and code editor",
+          "zh": "XUOS v0.83.4 开发工作区：终端与编辑器协同工作"
         },
         "caption": {
           "en": "Switch smoothly between 3 workspaces with built-in terminal and code editor ready for development.",
@@ -74,8 +74,8 @@
         "label": { "en": "System Settings", "zh": "六分类系统设置" },
         "image": "/assets/showcase-settings.webp",
         "alt": {
-          "en": "XUOS v0.83.3 6-tab System Settings panel",
-          "zh": "XUOS v0.83.3 六分类系统设置面板"
+          "en": "XUOS v0.83.4 6-tab System Settings panel",
+          "zh": "XUOS v0.83.4 六分类系统设置面板"
         },
         "caption": {
           "en": "Organized 6-tab System Settings for Dock behavior, workspaces, window snapping, and shortcuts.",
@@ -87,8 +87,8 @@
         "label": { "en": "Graphical Installer", "zh": "图形磁盘安装器" },
         "image": "/assets/showcase-installer.webp",
         "alt": {
-          "en": "XUOS v0.83.3 graphical disk installer",
-          "zh": "XUOS v0.83.3 图形化磁盘安装器"
+          "en": "XUOS v0.83.4 graphical disk installer",
+          "zh": "XUOS v0.83.4 图形化磁盘安装器"
         },
         "caption": {
           "en": "Friendly step-by-step graphical installer for setting up disks and booting XUOS easily.",

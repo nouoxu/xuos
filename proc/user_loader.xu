@@ -9,6 +9,7 @@ $x64
 #core/sync
 #xuos/xkernel
 #xuos/fs
+#xuos/hal
 #xuos/hal/pmm
 #xuos/xucore
 #xuos/hal/x64
@@ -3082,6 +3083,9 @@ pub fn user_wait_pid_reap(pid u32, timeout_ticks u64, out_exit_code *raw u64, ou
                 <-
             }
         }
+        if timeout_ticks == u64(0) {
+            hal.arch_input_poll_hw()
+        }
         sched_sleep(2)
     }
     if !exited {
@@ -3156,8 +3160,16 @@ pub fn user_run_desktop_session(start_macos bool) {
                 for hi in 0:hb.len { hbuf[hi] = u8(hb[hi] & 255) }
                 for mi in 0:hm.len { mbuf[mi] = u8(hm[mi] & 255) }
                 x64.serial_puts("[PID1] Launching XuHerald 11-daemon UI supervisor...\n")
+                $hpid := u32(0)
+                $hsys := u64(0)
+                $hfv := u64(0)
                 unsafe {
-                    rc = user_exec_xapp_nested_msg(($&hbuf[0]) as *raw u8, hb.len, ($&mbuf[0]) as *raw u8, hm.len, false, false)
+                    tid := user_spawn_xapp_async_root(($&hbuf[0]) as *raw u8, hb.len, ($&mbuf[0]) as *raw u8, hm.len, ($&hpid) as *raw u32)
+                    if tid > 0 && hpid != u32(0) {
+                        _ := user_wait_pid_reap(hpid, u64(0), ($&rc) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
+                    } else {
+                        rc = user_run_xapp(&bp)
+                    }
                 }
             } else {
                 rc = user_run_xapp(&bp)

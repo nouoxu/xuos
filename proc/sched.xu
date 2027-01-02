@@ -2291,6 +2291,7 @@ pub fn sched_start(entry fn()) {
 
     x64.idt_enable_irqs()
     arch.sti()
+    x64.apic_ensure_bsp_timer()
     entry()
     x64.kernel_halt_forever()
 }

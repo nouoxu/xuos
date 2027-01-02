@@ -416,7 +416,7 @@ fn (d $&AqDesktop) render_about_mac(base *raw u32, fstack &font.FontStack, atl $
     hw := aq_text_width(fstack, atl, 21.0, &hero)
     aq_draw_text_clipped(base, fstack, atl, cx - hw * 0.5, f64(wy + 138), 21.0, txt_pri, 255, true, &hero, wx, wy, wx + ww, wy + wh)
 
-    sub := aq_sel_s(aq_is_arm64(), "XU Cyber-Oracle  ·  XuOS v0.83.3 (XuCore AArch64)", "XU Cyber-Oracle  ·  XuOS v0.83.3 (XuCore + XNU)")
+    sub := aq_sel_s(aq_is_arm64(), "XU Cyber-Oracle  ·  XuOS v0.83.4 (XuCore AArch64)", "XU Cyber-Oracle  ·  XuOS v0.83.4 (XuCore + XNU)")
     sw := aq_text_width(fstack, atl, 12.2, &sub)
     aq_draw_text_clipped(base, fstack, atl, cx - sw * 0.5, f64(wy + 165), 12.2, txt_sec, 240, false, &sub, wx, wy, wx + ww, wy + wh)
 
@@ -446,7 +446,7 @@ fn (d $&AqDesktop) render_about_mac(base *raw u32, fstack &font.FontStack, atl $
         )
     }
     vals := [
-        "Xu v0.21.13 Native " + aq_arch_name(),
+        "Xu v0.21.15 Native " + aq_arch_name(),
         str(d.mem_tot_mb) + " MB (" + str(d.mem_tot_mb - d.mem_used_mb) + aq_tr(d.is_zh, " MB Free · WKdm)", " MB 可用 · WKdm)"),
         aq_sel_s(aq_is_arm64(), "CodeSign SHA-256 + Capability", "CodeSign SHA-256 + Seatbelt"),
         disk_val,

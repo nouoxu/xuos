@@ -17,13 +17,13 @@
   <a href="https://github.com/nouoxu/xuos/releases"><img src="https://img.shields.io/github/v/release/nouoxu/xuos?label=Release&color=0284c7" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Xu_Commercial_1.0-blue.svg" alt="License"></a>
   <a href="https://os.xulang.org"><img src="https://img.shields.io/badge/Homepage-os.xulang.org-rose" alt="Homepage"></a>
-  <a href="https://github.com/ripetap/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.12%2B-amber" alt="Xu v0.21.12+"></a>
+  <a href="https://github.com/ripetap/xu"><img src="https://img.shields.io/badge/Toolchain-Xu%20v0.21.15%2B-amber" alt="Xu v0.21.15+"></a>
   <a href="#supported-targets--profiles"><img src="https://img.shields.io/badge/Targets-x86__64%20%C2%B7%20AArch64%20%C2%B7%20RV64%20%C2%B7%20ESP32--P4%20%C2%B7%20RV32%20%C2%B7%20Cortex--M4-6366f1" alt="Targets"></a>
 </p>
 
 ---
 
-**XUOS** (`xuos`, `v0.83.3`) is a lightweight, security-first operating system designed to run from desktop PCs and phones to servers and tiny microcontrollers — keeping drivers and apps strictly isolated so a single fault cannot crash or compromise the whole machine.
+**XUOS** (`xuos`, `v0.83.4`) is a lightweight, security-first operating system designed to run from desktop PCs and phones to servers and tiny microcontrollers — keeping drivers and apps strictly isolated so a single fault cannot crash or compromise the whole machine.
 
 ## What XUOS Is For & Key Advantages
 
@@ -31,7 +31,7 @@
 - **Ready-to-use desktop & everyday apps**: Boots straight into a clean desktop with workspaces, an auto-hiding dock, window snapping, unified Settings, a graphical disk installer, browser, file manager, code editor, and terminal.
 - **Run software you already rely on**: Compatible with Linux, macOS, and Windows programs alongside native apps, all protected by the same permission controls.
 - **One system from PCs to microcontrollers**: Runs across desktop/server CPUs (`x86_64`, `AArch64`, `RISC-V 64`) and small embedded boards (`ESP32-P4`, `RISC-V 32`, `Cortex-M4`).
-- **Lightweight & predictable**: Built with **Xu (`Xu v0.21.12+`, `--profile=freestanding`)** with no garbage collector pauses and minimal system overhead across 358 `.xu` source files and 56 physical packages.
+- **Lightweight & predictable**: Built with **Xu (`Xu v0.21.15+`, `--profile=freestanding`)** with no garbage collector pauses and minimal system overhead across 358 `.xu` source files and 56 physical packages.
 
 > Technical architecture details below are provided for contributors and system builders.
 
@@ -89,7 +89,7 @@ Supervised by **PID-1 `XuHerald`** (`services/herald/`) with ACL-enforced Servic
 
 ### Prerequisites
 
-- **Xu compiler toolchain**: `Xu v0.21.12+` checked out at `../xu` (or set `XU=/path/to/xu` and `XU_ROOT=/path/to/xu`)
+- **Xu compiler toolchain**: `Xu v0.21.15+` checked out at `../xu` (or set `XU=/path/to/xu` and `XU_ROOT=/path/to/xu`)
 - **QEMU**: `qemu-system-x86_64`, `qemu-system-aarch64`, `qemu-system-riscv32`, `qemu-system-arm`
 - **Cross binutils & tools**: `x86_64-elf-ld`, `x86_64-elf-objcopy`, `aarch64-elf-ld`, `riscv32-esp-elf-*` / `clang` (embedded), Python 3.10+
 
@@ -125,23 +125,23 @@ Every tagged release publishes verified bootable live ISOs (`xuos-<tag>-x86_64.i
 
 ```bash
 # x86_64 Bootable Live ISO (BIOS + UEFI, Desktop GUI & Serial Console GRUB menu)
-qemu-system-x86_64 -cdrom xuos-v0.83.3-x86_64.iso -m 512M -smp 2 -vga std
-# Or attach xuos-v0.83.3-x86_64.iso directly as CD/DVD in VMware / VirtualBox / UTM / Proxmox (>= 256 MiB RAM, 512 MiB recommended).
+qemu-system-x86_64 -cdrom xuos-v0.83.4-x86_64.iso -m 512M -smp 2 -vga std
+# Or attach xuos-v0.83.4-x86_64.iso directly as CD/DVD in VMware / VirtualBox / UTM / Proxmox (>= 256 MiB RAM, 512 MiB recommended).
 
 # AArch64 UEFI Bootable Live ISO (BOOTAA64.EFI + sparse XuFS RAM-disk + UEFI GOP / ramfb)
 qemu-system-aarch64 -M virt -cpu max -m 512M -smp 2 -bios AAVMF_CODE.fd \
   -device ramfb -device virtio-scsi-pci -device scsi-cd,drive=cd0 \
-  -drive if=none,id=cd0,media=cdrom,readonly=on,file=xuos-v0.83.3-arm64.iso
-# Or attach xuos-v0.83.3-arm64.iso directly in UTM / VMware Fusion ARM / Parallels / Proxmox ARM64 (UEFI boot).
+  -drive if=none,id=cd0,media=cdrom,readonly=on,file=xuos-v0.83.4-arm64.iso
+# Or attach xuos-v0.83.4-arm64.iso directly in UTM / VMware Fusion ARM / Parallels / Proxmox ARM64 (UEFI boot).
 
 # Direct QEMU multi-arch bundles (kernel + XuFS/NVMe/AHCI/9P images)
-tar -xzf xuos-v0.83.3-x86_64-qemu.tar.gz && cd xuos-v0.83.3-x86_64-qemu
+tar -xzf xuos-v0.83.4-x86_64-qemu.tar.gz && cd xuos-v0.83.4-x86_64-qemu
 ./run-qemu.sh          # shell | release | gui
 
-tar -xzf xuos-v0.83.3-arm64-qemu.tar.gz && cd xuos-v0.83.3-arm64-qemu
+tar -xzf xuos-v0.83.4-arm64-qemu.tar.gz && cd xuos-v0.83.4-arm64-qemu
 ./run-qemu-arm64.sh    # shell | release | mobile | gui
 
-tar -xzf xuos-v0.83.3-embedded-qemu.tar.gz && cd xuos-v0.83.3-embedded-qemu
+tar -xzf xuos-v0.83.4-embedded-qemu.tar.gz && cd xuos-v0.83.4-embedded-qemu
 ./run-qemu-embedded.sh # rv32 | thumb
 ```
 

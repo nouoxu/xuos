@@ -1,8 +1,10 @@
 @xuos/drivers/usb
 $freestanding
 
-// Cross-Architecture USB HID Report Descriptor Parser, Evdev Translator & Boot Keyboard FIFO.
+// Cross-Architecture USB HID Report Descriptor Parser, Evdev Translator & Boot/Report Keyboard FIFO.
 // Shared across x86_64, ARM64, and RISC-V 64 (`@xuos/drivers/usb`).
+// Supports up to 4096-byte descriptors, multi-Report-ID composite devices (Mouse + Windows Precision
+// Touchpad + Touchscreen), relative finger-delta touchpad tracking, and tap-to-click.
 
 #core/arch
 #xuos/hal
@@ -13,15 +15,25 @@ pub const HID_DEV_MOUSE_REL  = 2
 pub const HID_DEV_TABLET_ABS = 3
 pub const HID_DEV_RDESC_PTR  = 4
 
-const USB_KBD_RAW_RING = 16
+pub const HID_PTR_MODE_MOUSE       = 1
+pub const HID_PTR_MODE_TOUCHPAD    = 2
+pub const HID_PTR_MODE_TOUCHSCREEN = 3
 
-pub struct UsbHidLayout {
+const USB_KBD_RAW_RING = 16
+const USB_MAX_PTR_MODES = 4
+const USB_MAX_REP_IDS = 32
+
+pub struct UsbHidPtrMode {
     pub valid int
-    pub is_kbd int
+    pub mode_kind int
     pub has_rep_id int
     pub rep_id u8
     pub btn_off int
     pub btn_cnt int
+    pub tip_off int
+    pub has_tip int
+    pub cnt_off int
+    pub cnt_sz int
     pub x_off int
     pub x_sz int
     pub x_abs int
@@ -34,8 +46,35 @@ pub struct UsbHidLayout {
     pub y_max int
     pub w_off int
     pub w_sz int
-    pub w_min int
-    pub w_max int
+}
+
+pub struct UsbHidTpState {
+    pub touching int
+    pub prev_x int
+    pub prev_y int
+    pub start_x int
+    pub start_y int
+    pub rem_x int
+    pub rem_y int
+    pub moved int
+    pub down_ticks u64
+}
+
+pub struct UsbHidLayout {
+    pub valid int
+    pub is_kbd int
+    pub has_rep_id int
+    pub rep_id u8
+    pub has_kbd_fields int
+    pub kbd_mod_off int
+    pub kbd_mod_cnt int
+    pub kbd_arr_off int
+    pub kbd_arr_cnt int
+    pub kbd_bmp_off int
+    pub kbd_bmp_cnt int
+    pub kbd_bmp_umin int
+    pub mode_cnt int
+    pub modes [USB_MAX_PTR_MODES]UsbHidPtrMode
 }
 
 // USB HID Usage ID (Page 0x07 Keyboard, 0x00..0x67) -> Linux evdev keycode
@@ -68,6 +107,13 @@ static $g_usb_kbd_raw [16][8]u8
 static $g_usb_kbd_head int = 0
 static $g_usb_kbd_tail int = 0
 static $g_usb_kbd_rx_cnt u64 = u64(0)
+
+// Temporary capture buffer used solely by `usb_hid_ptp_self_test()`.
+static $g_st_rel_dx int = 0
+static $g_st_rel_dy int = 0
+static $g_st_btn_down int = 0
+static $g_st_btn_up int = 0
+static $g_st_syn int = 0
 
 pub fn usb_register_evdev_hook(cb fn(int, int, int)) {
     unsafe {
@@ -118,19 +164,73 @@ pub fn usb_pop_raw_kbd8(out_rep8 *raw u8) bool {
     }
 }
 
-pub fn usb_empty_hid_layout() UsbHidLayout {
-    << UsbHidLayout{
-        valid: 0, is_kbd: 0, has_rep_id: 0, rep_id: u8(0),
+pub fn usb_empty_ptr_mode() UsbHidPtrMode {
+    << UsbHidPtrMode{
+        valid: 0, mode_kind: 0, has_rep_id: 0, rep_id: u8(0),
         btn_off: 0, btn_cnt: 0,
+        tip_off: 0, has_tip: 0,
+        cnt_off: 0, cnt_sz: 0,
         x_off: 0, x_sz: 0, x_abs: 0, x_min: 0, x_max: 0,
         y_off: 0, y_sz: 0, y_abs: 0, y_min: 0, y_max: 0,
-        w_off: 0, w_sz: 0, w_min: 0, w_max: 0
+        w_off: 0, w_sz: 0
+    }
+}
+
+pub fn usb_empty_tp_state() UsbHidTpState {
+    << UsbHidTpState{
+        touching: 0, prev_x: 0, prev_y: 0, start_x: 0, start_y: 0,
+        rem_x: 0, rem_y: 0, moved: 0, down_ticks: u64(0)
+    }
+}
+
+pub fn usb_empty_hid_layout() UsbHidLayout {
+    $m := [USB_MAX_PTR_MODES]UsbHidPtrMode{}
+    for i in 0:USB_MAX_PTR_MODES {
+        m[i] = usb_empty_ptr_mode()
+    }
+    << UsbHidLayout{
+        valid: 0, is_kbd: 0, has_rep_id: 0, rep_id: u8(0),
+        has_kbd_fields: 0, kbd_mod_off: 0, kbd_mod_cnt: 0,
+        kbd_arr_off: 0, kbd_arr_cnt: 0,
+        kbd_bmp_off: 0, kbd_bmp_cnt: 0, kbd_bmp_umin: 0,
+        mode_cnt: 0, modes: m
+    }
+}
+
+fn hid_find_or_alloc_mode(modes *raw UsbHidPtrMode, mcnt *raw int, has_any_id int, cur_rep_id int, ptr_mode_kind int) int {
+    unsafe {
+        cur_c := *mcnt
+        $i := 0
+        while i < cur_c {
+            mp := ((modes as usize) + usize(i * sizeof(UsbHidPtrMode))) as *raw UsbHidPtrMode
+            if int((*mp).rep_id) == cur_rep_id {
+                if (*mp).mode_kind == 0 && ptr_mode_kind != 0 {
+                    (*mp).mode_kind = ptr_mode_kind
+                }
+                << i
+            }
+            i += 1
+        }
+        if cur_c >= USB_MAX_PTR_MODES {
+            << -1
+        }
+        $nm := usb_empty_ptr_mode()
+        nm.mode_kind = ptr_mode_kind
+        if has_any_id != 0 && cur_rep_id > 0 {
+            nm.has_rep_id = 1
+            nm.rep_id = u8(cur_rep_id)
+        }
+        mp := ((modes as usize) + usize(cur_c * sizeof(UsbHidPtrMode))) as *raw UsbHidPtrMode
+        *mp = nm
+        *mcnt = cur_c + 1
+        << cur_c
     }
 }
 
 pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
     $lay := usb_empty_hid_layout()
-    if dlen <= 0 || dlen > 1024 { << lay }
+    if dlen <= 0 || dlen > 4096 { << lay }
+
     $usage_page := 0
     $log_min := 0
     $log_max := 0
@@ -138,8 +238,8 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
     $rep_count := 0
     $cur_rep_id := 0
     $has_any_id := 0
-    $rep_ids := [8]u8{}
-    $rep_offs := [8]int{}
+    $rep_ids := [USB_MAX_REP_IDS]u8{}
+    $rep_offs := [USB_MAX_REP_IDS]int{}
     $rep_id_cnt := 1
     rep_ids[0] = u8(0)
     rep_offs[0] = 0
@@ -157,12 +257,20 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
     $u_min := 0
     $u_max := -1
 
-    $ptr_rep_id := -1
+    $col_depth := 0
+    $tlc_kind := 0 // 0=none, 1=mouse, 2=touchpad, 3=touchscreen, 4=kbd, 5=other
     $kbd_rep_id := -1
+
+    $raw_modes := [USB_MAX_PTR_MODES]UsbHidPtrMode{}
+    for ri0 in 0:USB_MAX_PTR_MODES {
+        raw_modes[ri0] = usb_empty_ptr_mode()
+    }
+    $raw_mcnt := 0
+
     $pos := 0
     $steps := 0
     unsafe {
-        while pos < dlen && steps < 1024 {
+        while pos < dlen && steps < 4096 {
             steps += 1
             b := int(volatile_read(usize(desc_kva + u64(pos)) as *raw u8))
             if b == 0xFE {
@@ -242,9 +350,27 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
                 else if itag == 2 { u_max = uval & 0xFFFF }
             } else if itype == 0 {
                 if itag == 10 {
-                    if usage_page == 1 && u_cnt > 0 && usages[0] == 6 {
-                        lay.is_kbd = 1
+                    if col_depth == 0 {
+                        $first_u := 0
+                        if u_cnt > 0 { first_u = usages[0] }
+                        else if u_max >= u_min { first_u = u_min }
+                        if usage_page == 1 && (first_u == 6 || first_u == 7) {
+                            tlc_kind = 4
+                            lay.is_kbd = 1
+                        } else if usage_page == 1 && (first_u == 2 || first_u == 1) {
+                            tlc_kind = 1
+                        } else if usage_page == 0x0D && first_u == 5 {
+                            tlc_kind = 2
+                        } else if usage_page == 0x0D && (first_u == 4 || first_u == 1 || first_u == 2) {
+                            tlc_kind = 3
+                        } else {
+                            tlc_kind = 5
+                        }
                     }
+                    col_depth += 1
+                } else if itag == 12 {
+                    if col_depth > 0 { col_depth -= 1 }
+                    if col_depth == 0 { tlc_kind = 0 }
                 } else if itag == 8 {
                     $rslot := 0
                     if has_any_id != 0 {
@@ -253,7 +379,7 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
                             if int(rep_ids[ri]) == cur_rep_id { found_r = ri }
                         }
                         if found_r < 0 {
-                            if rep_id_cnt < 8 {
+                            if rep_id_cnt < USB_MAX_REP_IDS {
                                 found_r = rep_id_cnt
                                 rep_ids[found_r] = u8(cur_rep_id)
                                 rep_offs[found_r] = 8
@@ -269,49 +395,87 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
                     is_var := (uval & 2) != 0
                     is_rel := (uval & 4) != 0
                     if !is_const && rep_size > 0 && rep_count > 0 {
-                        if usage_page == 9 {
-                            if ptr_rep_id < 0 || ptr_rep_id == cur_rep_id {
-                                if lay.btn_cnt == 0 {
-                                    lay.btn_off = cur_bit
+                        if tlc_kind == 4 && usage_page == 7 {
+                            if kbd_rep_id < 0 {
+                                kbd_rep_id = cur_rep_id
+                            }
+                            if cur_rep_id == kbd_rep_id {
+                                if is_var && rep_size == 1 && (u_min == 0xE0 || (u_cnt > 0 && usages[0] == 0xE0)) && lay.kbd_mod_cnt == 0 {
+                                    lay.kbd_mod_off = cur_bit
+                                    $mc := rep_count
+                                    if mc > 8 { mc = 8 }
+                                    lay.kbd_mod_cnt = mc
+                                    lay.has_kbd_fields = 1
+                                } else if !is_var && rep_size == 8 && lay.kbd_arr_cnt == 0 {
+                                    lay.kbd_arr_off = cur_bit
+                                    $ac := rep_count
+                                    if ac > 6 { ac = 6 }
+                                    lay.kbd_arr_cnt = ac
+                                    lay.has_kbd_fields = 1
+                                } else if is_var && rep_size == 1 && rep_count >= 16 && lay.kbd_bmp_cnt == 0 {
+                                    lay.kbd_bmp_off = cur_bit
                                     $bc := rep_count
-                                    if bc > 8 { bc = 8 }
-                                    lay.btn_cnt = bc
-                                    ptr_rep_id = cur_rep_id
+                                    if bc > 120 { bc = 120 }
+                                    lay.kbd_bmp_cnt = bc
+                                    lay.kbd_bmp_umin = u_min
+                                    lay.has_kbd_fields = 1
                                 }
                             }
-                        } else if usage_page == 1 && is_var {
-                            if ptr_rep_id < 0 || ptr_rep_id == cur_rep_id {
-                                for k in 0:rep_count {
-                                    $u := 0
-                                    if k < u_cnt { u = usages[k] }
-                                    else if u_cnt > 0 { u = usages[u_cnt - 1] }
-                                    else if u_max >= u_min { u = u_min + k }
-                                    foff := cur_bit + k * rep_size
-                                    if u == 0x30 && lay.x_sz == 0 {
-                                        lay.x_off = foff
-                                        lay.x_sz = rep_size
-                                        if !is_rel { lay.x_abs = 1 } else { lay.x_abs = 0 }
-                                        lay.x_min = log_min
-                                        lay.x_max = log_max
-                                        ptr_rep_id = cur_rep_id
-                                    } else if u == 0x31 && lay.y_sz == 0 {
-                                        lay.y_off = foff
-                                        lay.y_sz = rep_size
-                                        if !is_rel { lay.y_abs = 1 } else { lay.y_abs = 0 }
-                                        lay.y_min = log_min
-                                        lay.y_max = log_max
-                                        ptr_rep_id = cur_rep_id
-                                    } else if (u == 0x38 || (u == 0x32 && is_rel)) && lay.w_sz == 0 {
-                                        lay.w_off = foff
-                                        lay.w_sz = rep_size
-                                        lay.w_min = log_min
-                                        lay.w_max = log_max
+                        } else if (tlc_kind >= 1 && tlc_kind <= 3) || tlc_kind == 0 {
+                            if usage_page == 9 || (usage_page == 1 && is_var) || (usage_page == 0x0D && is_var) {
+                                $pm_kind := HID_PTR_MODE_MOUSE
+                                if tlc_kind == 2 { pm_kind = HID_PTR_MODE_TOUCHPAD }
+                                else if tlc_kind == 3 { pm_kind = HID_PTR_MODE_TOUCHSCREEN }
+                                mi := hid_find_or_alloc_mode(($&raw_modes[0]) as *raw UsbHidPtrMode, ($&raw_mcnt) as *raw int, has_any_id, cur_rep_id, pm_kind)
+                                if mi >= 0 {
+                                    if usage_page == 9 {
+                                        if raw_modes[mi].btn_cnt == 0 {
+                                            raw_modes[mi].btn_off = cur_bit
+                                            $bc := rep_count
+                                            if bc > 8 { bc = 8 }
+                                            raw_modes[mi].btn_cnt = bc
+                                        }
+                                    } else if usage_page == 0x0D {
+                                        for k in 0:rep_count {
+                                            $u := 0
+                                            if k < u_cnt { u = usages[k] }
+                                            else if u_cnt > 0 { u = usages[u_cnt - 1] }
+                                            else if u_max >= u_min { u = u_min + k }
+                                            foff := cur_bit + k * rep_size
+                                            if u == 0x42 && raw_modes[mi].has_tip == 0 {
+                                                raw_modes[mi].tip_off = foff
+                                                raw_modes[mi].has_tip = 1
+                                            } else if u == 0x54 && raw_modes[mi].cnt_sz == 0 {
+                                                raw_modes[mi].cnt_off = foff
+                                                raw_modes[mi].cnt_sz = rep_size
+                                            }
+                                        }
+                                    } else if usage_page == 1 {
+                                        for k in 0:rep_count {
+                                            $u := 0
+                                            if k < u_cnt { u = usages[k] }
+                                            else if u_cnt > 0 { u = usages[u_cnt - 1] }
+                                            else if u_max >= u_min { u = u_min + k }
+                                            foff := cur_bit + k * rep_size
+                                            if u == 0x30 && raw_modes[mi].x_sz == 0 {
+                                                raw_modes[mi].x_off = foff
+                                                raw_modes[mi].x_sz = rep_size
+                                                if !is_rel { raw_modes[mi].x_abs = 1 } else { raw_modes[mi].x_abs = 0 }
+                                                raw_modes[mi].x_min = log_min
+                                                raw_modes[mi].x_max = log_max
+                                            } else if u == 0x31 && raw_modes[mi].y_sz == 0 {
+                                                raw_modes[mi].y_off = foff
+                                                raw_modes[mi].y_sz = rep_size
+                                                if !is_rel { raw_modes[mi].y_abs = 1 } else { raw_modes[mi].y_abs = 0 }
+                                                raw_modes[mi].y_min = log_min
+                                                raw_modes[mi].y_max = log_max
+                                            } else if (u == 0x38 || (u == 0x32 && is_rel)) && raw_modes[mi].w_sz == 0 {
+                                                raw_modes[mi].w_off = foff
+                                                raw_modes[mi].w_sz = rep_size
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        } else if usage_page == 7 {
-                            if lay.is_kbd != 0 && cur_rep_id > 0 && kbd_rep_id < 0 {
-                                kbd_rep_id = cur_rep_id
                             }
                         }
                     }
@@ -323,23 +487,35 @@ pub fn usb_parse_hid_report_desc(desc_kva u64, dlen int) UsbHidLayout {
             }
         }
     }
+
+    $out_mc := 0
+    for mi in 0:raw_mcnt {
+        if raw_modes[mi].x_sz > 0 && raw_modes[mi].y_sz > 0 {
+            raw_modes[mi].valid = 1
+            if out_mc < USB_MAX_PTR_MODES {
+                lay.modes[out_mc] = raw_modes[mi]
+                out_mc += 1
+            }
+        }
+    }
+    lay.mode_cnt = out_mc
+    if out_mc > 0 {
+        lay.valid = 1
+    }
     if lay.is_kbd != 0 {
         if has_any_id != 0 && kbd_rep_id > 0 {
             lay.has_rep_id = 1
             lay.rep_id = u8(kbd_rep_id)
         }
-    } else if has_any_id != 0 && ptr_rep_id > 0 {
-        lay.has_rep_id = 1
-        lay.rep_id = u8(ptr_rep_id)
-    }
-    if lay.x_sz > 0 && lay.y_sz > 0 {
-        lay.valid = 1
+    } else if out_mc > 0 {
+        lay.has_rep_id = lay.modes[0].has_rep_id
+        lay.rep_id = lay.modes[0].rep_id
     }
     << lay
 }
 
 pub fn usb_extract_bits_u(buf_kva u64, bit_off int, bit_sz int) u32 {
-    if bit_sz <= 0 || bit_sz > 32 || bit_off < 0 || bit_off + bit_sz > 512 {
+    if bit_sz <= 0 || bit_sz > 32 || bit_off < 0 || bit_off + bit_sz > 2048 {
         << u32(0)
     }
     $val := u32(0)
@@ -379,27 +555,68 @@ fn usb_emit_mod_diff(old_m u8, new_m u8, bit u8, ev_key int) {
     }
 }
 
-pub fn usb_dispatch_kbd_report(buf_kva u64, lay &UsbHidLayout, prev_keys *raw u8) {
+pub fn usb_dispatch_kbd_report(buf_kva u64, xfer_len int, lay &UsbHidLayout, prev_keys *raw u8) {
+    if xfer_len <= 0 { << }
     hal.hal_dma_sync_for_cpu(buf_kva, usize(256), hal.HAL_DMA_FROM_DEVICE)
     unsafe {
-        $off := u64(0)
-        if lay.has_rep_id != 0 {
-            rid := volatile_read(usize(buf_kva) as *raw u8)
-            if rid != lay.rep_id { << }
-            off = u64(1)
-        }
-        new_m := volatile_read(usize(buf_kva + off) as *raw u8)
         $cur := [8]u8{}
-        cur[0] = new_m
-        cur[1] = u8(0)
-        for i in 2:8 {
-            cur[i] = volatile_read(usize(buf_kva + off + u64(i)) as *raw u8)
+        if lay.has_kbd_fields != 0 {
+            if lay.has_rep_id != 0 {
+                rid := volatile_read(usize(buf_kva) as *raw u8)
+                if rid != lay.rep_id { << }
+            }
+            if lay.kbd_mod_cnt > 0 && lay.kbd_mod_off + lay.kbd_mod_cnt <= xfer_len * 8 {
+                cur[0] = u8(usb_extract_bits_u(buf_kva, lay.kbd_mod_off, lay.kbd_mod_cnt) & u32(0xFF))
+            }
+            $slot := 2
+            if lay.kbd_arr_cnt > 0 {
+                for ai in 0:lay.kbd_arr_cnt {
+                    if slot >= 8 { <- }
+                    bo := lay.kbd_arr_off + ai * 8
+                    if bo + 8 <= xfer_len * 8 {
+                        kc := u8(usb_extract_bits_u(buf_kva, bo, 8) & u32(0xFF))
+                        if kc != u8(0) {
+                            cur[slot] = kc
+                            slot += 1
+                        }
+                    }
+                }
+            }
+            if lay.kbd_bmp_cnt > 0 {
+                for bi in 0:lay.kbd_bmp_cnt {
+                    if slot >= 8 { <- }
+                    bo := lay.kbd_bmp_off + bi
+                    if bo + 1 <= xfer_len * 8 && usb_extract_bits_u(buf_kva, bo, 1) != u32(0) {
+                        u_id := lay.kbd_bmp_umin + bi
+                        if u_id > 0 && u_id < 256 {
+                            cur[slot] = u8(u_id)
+                            slot += 1
+                        }
+                    }
+                }
+            }
+        } else {
+            $off := 0
+            if lay.has_rep_id != 0 {
+                rid := volatile_read(usize(buf_kva) as *raw u8)
+                if rid != lay.rep_id { << }
+                off = 1
+            }
+            if off >= xfer_len { << }
+            cur[0] = volatile_read(usize(buf_kva + u64(off)) as *raw u8)
+            cur[1] = u8(0)
+            for i in 2:8 {
+                if off + i < xfer_len {
+                    cur[i] = volatile_read(usize(buf_kva + u64(off + i)) as *raw u8)
+                }
+            }
         }
         if cur[2] == u8(1) && cur[3] == u8(1) {
             <<
         }
         usb_push_raw_kbd8(&cur)
 
+        new_m := cur[0]
         old_m := *(prev_keys)
         if new_m != old_m {
             usb_emit_mod_diff(old_m, new_m, u8(0x01), 29)  // LCtrl
@@ -449,54 +666,152 @@ fn usb_emit_btns_diff(old_b int, new_b int) {
     if (old_b & 4) != (new_b & 4) { usb_emit_evdev(1, 0x112, (new_b >> 2) & 1) }
 }
 
-pub fn usb_dispatch_ptr_report(buf_kva u64, kind int, lay &UsbHidLayout, prev_btns *raw int) {
+fn i64_abs(v i64) i64 {
+    if v < i64(0) { << i64(0) - v }
+    << v
+}
+
+pub fn usb_dispatch_ptr_report(buf_kva u64, xfer_len int, kind int, lay &UsbHidLayout, prev_btns *raw int, tp *raw UsbHidTpState) {
+    if xfer_len <= 0 { << }
     hal.hal_dma_sync_for_cpu(buf_kva, usize(256), hal.HAL_DMA_FROM_DEVICE)
     unsafe {
-        $btns := 0
         if kind == HID_DEV_RDESC_PTR {
-            if lay.has_rep_id != 0 {
-                rid := volatile_read(usize(buf_kva) as *raw u8)
-                if rid != lay.rep_id { << }
-            }
-            if lay.btn_cnt > 0 {
-                btns = int(usb_extract_bits_u(buf_kva, lay.btn_off, lay.btn_cnt)) & 7
-            }
-            if lay.x_abs != 0 && lay.y_abs != 0 {
-                $rx := usb_extract_bits_s(buf_kva, lay.x_off, lay.x_sz)
-                $ry := usb_extract_bits_s(buf_kva, lay.y_off, lay.y_sz)
-                if lay.x_min >= 0 { rx = int(usb_extract_bits_u(buf_kva, lay.x_off, lay.x_sz)) }
-                if lay.y_min >= 0 { ry = int(usb_extract_bits_u(buf_kva, lay.y_off, lay.y_sz)) }
-                $xr := i64(lay.x_max) - i64(lay.x_min)
-                $yr := i64(lay.y_max) - i64(lay.y_min)
-                if xr <= i64(0) { xr = i64(32767) }
-                if yr <= i64(0) { yr = i64(32767) }
-                $sx := 0
-                $sy := 0
-                if xr > i64(0) { sx = int(((i64(rx) - i64(lay.x_min)) * i64(32767)) / xr) }
-                if yr > i64(0) { sy = int(((i64(ry) - i64(lay.y_min)) * i64(32767)) / yr) }
-                if sx < 0 { sx = 0 }
-                if sx > 32767 { sx = 32767 }
-                if sy < 0 { sy = 0 }
-                if sy > 32767 { sy = 32767 }
-                usb_emit_evdev(3, 0, sx)
-                usb_emit_evdev(3, 1, sy)
-                if lay.w_sz > 0 {
-                    dz := usb_extract_bits_s(buf_kva, lay.w_off, lay.w_sz)
-                    if dz != 0 { usb_emit_evdev(2, 8, dz) }
+            if lay.mode_cnt <= 0 { << }
+            rid0 := volatile_read(usize(buf_kva) as *raw u8)
+            $midx := -1
+            for mi in 0:lay.mode_cnt {
+                if lay.modes[mi].valid != 0 && (lay.modes[mi].has_rep_id == 0 || lay.modes[mi].rep_id == rid0) {
+                    midx = mi
+                    <-
                 }
-                usb_emit_evdev(0, 0, 0)
+            }
+            if midx < 0 { << }
+            m := lay.modes[midx]
+            max_bits := xfer_len * 8
+            if m.x_off + m.x_sz > max_bits || m.y_off + m.y_sz > max_bits { << }
+
+            $btns := 0
+            if m.btn_cnt > 0 && m.btn_off + m.btn_cnt <= max_bits {
+                btns = int(usb_extract_bits_u(buf_kva, m.btn_off, m.btn_cnt)) & 7
+            }
+
+            if m.mode_kind == HID_PTR_MODE_TOUCHPAD {
+                $tip_down := true
+                if m.has_tip != 0 && m.tip_off + 1 <= max_bits {
+                    tip_down = usb_extract_bits_u(buf_kva, m.tip_off, 1) != u32(0)
+                } else if m.cnt_sz > 0 && m.cnt_off + m.cnt_sz <= max_bits {
+                    tip_down = usb_extract_bits_u(buf_kva, m.cnt_off, m.cnt_sz) > u32(0)
+                }
+                $rx := usb_extract_bits_s(buf_kva, m.x_off, m.x_sz)
+                $ry := usb_extract_bits_s(buf_kva, m.y_off, m.y_sz)
+                if m.x_min >= 0 { rx = int(usb_extract_bits_u(buf_kva, m.x_off, m.x_sz)) }
+                if m.y_min >= 0 { ry = int(usb_extract_bits_u(buf_kva, m.y_off, m.y_sz)) }
+                $xr := i64(m.x_max) - i64(m.x_min)
+                $yr := i64(m.y_max) - i64(m.y_min)
+                if xr <= i64(0) { xr = i64(1) }
+                if yr <= i64(0) { yr = i64(1) }
+                now_ticks := hal.arch_ticks()
+
+                if tip_down {
+                    if (*tp).touching == 0 {
+                        (*tp).touching = 1
+                        (*tp).prev_x = rx
+                        (*tp).prev_y = ry
+                        (*tp).start_x = rx
+                        (*tp).start_y = ry
+                        (*tp).rem_x = 0
+                        (*tp).rem_y = 0
+                        (*tp).moved = 0
+                        (*tp).down_ticks = now_ticks
+                    } else {
+                        raw_dx := i64(rx) - i64((*tp).prev_x)
+                        raw_dy := i64(ry) - i64((*tp).prev_y)
+                        (*tp).prev_x = rx
+                        (*tp).prev_y = ry
+                        // Guard against contact-slot swaps jumping across the pad
+                        if i64_abs(raw_dx) * i64(3) <= xr && i64_abs(raw_dy) * i64(3) <= yr {
+                            if i64_abs(i64(rx) - i64((*tp).start_x)) * i64(50) > xr ||
+                               i64_abs(i64(ry) - i64((*tp).start_y)) * i64(50) > yr {
+                                (*tp).moved = 1
+                            }
+                            acc_x := i64((*tp).rem_x) + raw_dx * i64(2400)
+                            acc_y := i64((*tp).rem_y) + raw_dy * i64(1600)
+                            dx := int(acc_x / xr)
+                            dy := int(acc_y / yr)
+                            (*tp).rem_x = int(acc_x - i64(dx) * xr)
+                            (*tp).rem_y = int(acc_y - i64(dy) * yr)
+                            if dx != 0 { usb_emit_evdev(2, 0, dx) }
+                            if dy != 0 { usb_emit_evdev(2, 1, dy) }
+                            if dx != 0 || dy != 0 { usb_emit_evdev(0, 0, 0) }
+                        }
+                    }
+                } else if (*tp).touching != 0 {
+                    $elapsed := u64(0)
+                    if now_ticks >= (*tp).down_ticks {
+                        elapsed = now_ticks - (*tp).down_ticks
+                    }
+                    if (*tp).moved == 0 && btns == 0 && *prev_btns == 0 && elapsed < u64(220) {
+                        usb_emit_evdev(1, 0x110, 1)
+                        usb_emit_evdev(0, 0, 0)
+                        usb_emit_evdev(1, 0x110, 0)
+                        usb_emit_evdev(0, 0, 0)
+                    }
+                    (*tp).touching = 0
+                    (*tp).rem_x = 0
+                    (*tp).rem_y = 0
+                    (*tp).moved = 0
+                }
+            } else if m.mode_kind == HID_PTR_MODE_TOUCHSCREEN || (m.x_abs != 0 && m.y_abs != 0) {
+                $tip_down := true
+                if m.has_tip != 0 && m.tip_off + 1 <= max_bits {
+                    tip_down = usb_extract_bits_u(buf_kva, m.tip_off, 1) != u32(0)
+                }
+                if m.btn_cnt == 0 && m.has_tip != 0 {
+                    if tip_down { btns = 1 } else { btns = 0 }
+                }
+                if tip_down || m.has_tip == 0 {
+                    $rx := usb_extract_bits_s(buf_kva, m.x_off, m.x_sz)
+                    $ry := usb_extract_bits_s(buf_kva, m.y_off, m.y_sz)
+                    if m.x_min >= 0 { rx = int(usb_extract_bits_u(buf_kva, m.x_off, m.x_sz)) }
+                    if m.y_min >= 0 { ry = int(usb_extract_bits_u(buf_kva, m.y_off, m.y_sz)) }
+                    $xr := i64(m.x_max) - i64(m.x_min)
+                    $yr := i64(m.y_max) - i64(m.y_min)
+                    if xr <= i64(0) { xr = i64(32767) }
+                    if yr <= i64(0) { yr = i64(32767) }
+                    $sx := int(((i64(rx) - i64(m.x_min)) * i64(32767)) / xr)
+                    $sy := int(((i64(ry) - i64(m.y_min)) * i64(32767)) / yr)
+                    if sx < 0 { sx = 0 }
+                    if sx > 32767 { sx = 32767 }
+                    if sy < 0 { sy = 0 }
+                    if sy > 32767 { sy = 32767 }
+                    usb_emit_evdev(3, 0, sx)
+                    usb_emit_evdev(3, 1, sy)
+                    if m.w_sz > 0 && m.w_off + m.w_sz <= max_bits {
+                        dz := usb_extract_bits_s(buf_kva, m.w_off, m.w_sz)
+                        if dz != 0 { usb_emit_evdev(2, 8, dz) }
+                    }
+                    usb_emit_evdev(0, 0, 0)
+                }
             } else {
-                dx := usb_extract_bits_s(buf_kva, lay.x_off, lay.x_sz)
-                dy := usb_extract_bits_s(buf_kva, lay.y_off, lay.y_sz)
+                dx := usb_extract_bits_s(buf_kva, m.x_off, m.x_sz)
+                dy := usb_extract_bits_s(buf_kva, m.y_off, m.y_sz)
                 $dz := 0
-                if lay.w_sz > 0 { dz = usb_extract_bits_s(buf_kva, lay.w_off, lay.w_sz) }
+                if m.w_sz > 0 && m.w_off + m.w_sz <= max_bits {
+                    dz = usb_extract_bits_s(buf_kva, m.w_off, m.w_sz)
+                }
                 if dx != 0 { usb_emit_evdev(2, 0, dx) }
                 if dy != 0 { usb_emit_evdev(2, 1, dy) }
                 if dz != 0 { usb_emit_evdev(2, 8, dz) }
                 if dx != 0 || dy != 0 || dz != 0 { usb_emit_evdev(0, 0, 0) }
             }
+            old_b := *prev_btns
+            if btns != old_b {
+                *prev_btns = btns
+                usb_emit_btns_diff(old_b, btns)
+            }
         } else if kind == HID_DEV_TABLET_ABS {
-            btns = int(volatile_read(usize(buf_kva) as *raw u8) & u8(7))
+            if xfer_len < 6 { << }
+            btns := int(volatile_read(usize(buf_kva) as *raw u8) & u8(7))
             ax := int(u16(volatile_read(usize(buf_kva + u64(1)) as *raw u8)) | (u16(volatile_read(usize(buf_kva + u64(2)) as *raw u8)) << u16(8)))
             ay := int(u16(volatile_read(usize(buf_kva + u64(3)) as *raw u8)) | (u16(volatile_read(usize(buf_kva + u64(4)) as *raw u8)) << u16(8)))
             dz := int(i8(volatile_read(usize(buf_kva + u64(5)) as *raw u8)))
@@ -504,20 +819,272 @@ pub fn usb_dispatch_ptr_report(buf_kva u64, kind int, lay &UsbHidLayout, prev_bt
             usb_emit_evdev(3, 1, ay)
             if dz != 0 { usb_emit_evdev(2, 8, dz) }
             usb_emit_evdev(0, 0, 0)
+            old_b := *prev_btns
+            if btns != old_b {
+                *prev_btns = btns
+                usb_emit_btns_diff(old_b, btns)
+            }
         } else {
-            btns = int(volatile_read(usize(buf_kva) as *raw u8) & u8(7))
+            if xfer_len < 3 { << }
+            btns := int(volatile_read(usize(buf_kva) as *raw u8) & u8(7))
             dx := int(i8(volatile_read(usize(buf_kva + u64(1)) as *raw u8)))
             dy := int(i8(volatile_read(usize(buf_kva + u64(2)) as *raw u8)))
-            dz := int(i8(volatile_read(usize(buf_kva + u64(3)) as *raw u8)))
+            $dz := 0
+            if xfer_len >= 4 {
+                dz = int(i8(volatile_read(usize(buf_kva + u64(3)) as *raw u8)))
+            }
             if dx != 0 { usb_emit_evdev(2, 0, dx) }
             if dy != 0 { usb_emit_evdev(2, 1, dy) }
             if dz != 0 { usb_emit_evdev(2, 8, dz) }
             if dx != 0 || dy != 0 || dz != 0 { usb_emit_evdev(0, 0, 0) }
+            old_b := *prev_btns
+            if btns != old_b {
+                *prev_btns = btns
+                usb_emit_btns_diff(old_b, btns)
+            }
         }
-        old_b := *prev_btns
-        if btns != old_b {
-            *prev_btns = btns
-            usb_emit_btns_diff(old_b, btns)
+    }
+}
+
+fn st_evdev_capture(etype int, code int, val int) {
+    unsafe {
+        if etype == 2 {
+            if code == 0 { g_st_rel_dx += val }
+            else if code == 1 { g_st_rel_dy += val }
+        } else if etype == 1 && code == 0x110 {
+            if val != 0 { g_st_btn_down += 1 } else { g_st_btn_up += 1 }
+        } else if etype == 0 {
+            g_st_syn += 1
         }
+    }
+}
+
+fn st_push_b(buf *raw u8, pos *raw int, b u8) {
+    unsafe {
+        *(((buf as usize) + usize(*pos)) as *raw u8) = b
+        *pos += 1
+    }
+}
+
+pub fn usb_hid_ptp_self_test() bool {
+    $desc := [1280]u8{}
+    $n := 0
+    unsafe {
+        dp := ($&desc[0]) as *raw u8
+        np := ($&n) as *raw int
+
+        // 1. Mouse TLC (Report ID 1: 3 buttons + 5 pad + rel X/Y 8-bit)
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x01)) // Usage Page (Generic Desktop)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x02)) // Usage (Mouse)
+        st_push_b(dp, np, u8(0xA1))
+        st_push_b(dp, np, u8(0x01)) // Collection (Application)
+        st_push_b(dp, np, u8(0x85))
+        st_push_b(dp, np, u8(0x01)) // Report ID (1)
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x09)) // Usage Page (Button)
+        st_push_b(dp, np, u8(0x19))
+        st_push_b(dp, np, u8(0x01)) // Usage Minimum (1)
+        st_push_b(dp, np, u8(0x29))
+        st_push_b(dp, np, u8(0x03)) // Usage Maximum (3)
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x01)) // Report Size (1)
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x03)) // Report Count (3)
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x02)) // Input (Data,Var,Abs)
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x05)) // Report Size (5)
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x01)) // Report Count (1)
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x03)) // Input (Const)
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x01)) // Usage Page (Generic Desktop)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x30)) // Usage (X)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x31)) // Usage (Y)
+        st_push_b(dp, np, u8(0x15))
+        st_push_b(dp, np, u8(0x81)) // Logical Min (-127)
+        st_push_b(dp, np, u8(0x25))
+        st_push_b(dp, np, u8(0x7F)) // Logical Max (127)
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x08)) // Report Size (8)
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x02)) // Report Count (2)
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x06)) // Input (Data,Var,Rel)
+        st_push_b(dp, np, u8(0xC0)) // End Collection
+
+        // 2. Vendor/Consumer padding TLC pushing Precision Touchpad past byte 1024
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x0C)) // Usage Page (Consumer)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x01)) // Usage (Consumer Control)
+        st_push_b(dp, np, u8(0xA1))
+        st_push_b(dp, np, u8(0x01)) // Collection (Application)
+        st_push_b(dp, np, u8(0x85))
+        st_push_b(dp, np, u8(0x02)) // Report ID (2)
+        while n < 1060 {
+            st_push_b(dp, np, u8(0x75))
+            st_push_b(dp, np, u8(0x08))
+            st_push_b(dp, np, u8(0x95))
+            st_push_b(dp, np, u8(0x01))
+            st_push_b(dp, np, u8(0x81))
+            st_push_b(dp, np, u8(0x03))
+        }
+        st_push_b(dp, np, u8(0xC0))
+
+        // 3. Windows Precision Touchpad TLC (Report ID 4, offset > 1024)
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x0D)) // Usage Page (Digitizers)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x05)) // Usage (Touch Pad)
+        st_push_b(dp, np, u8(0xA1))
+        st_push_b(dp, np, u8(0x01)) // Collection (Application)
+        st_push_b(dp, np, u8(0x85))
+        st_push_b(dp, np, u8(0x04)) // Report ID (4)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x22)) // Usage (Finger)
+        st_push_b(dp, np, u8(0xA1))
+        st_push_b(dp, np, u8(0x02)) // Collection (Logical)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x42)) // Usage (Tip Switch)
+        st_push_b(dp, np, u8(0x15))
+        st_push_b(dp, np, u8(0x00))
+        st_push_b(dp, np, u8(0x25))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x02)) // Input (Data,Var,Abs)
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x07))
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x03)) // Input (Const)
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x01)) // Usage Page (Generic Desktop)
+        st_push_b(dp, np, u8(0x15))
+        st_push_b(dp, np, u8(0x00)) // Logical Min (0)
+        st_push_b(dp, np, u8(0x26))
+        st_push_b(dp, np, u8(0xE8))
+        st_push_b(dp, np, u8(0x03)) // Logical Max (1000)
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x10)) // Report Size (16)
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x30)) // Usage (X)
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x02)) // Input (Data,Var,Abs)
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x31)) // Usage (Y)
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x02)) // Input (Data,Var,Abs)
+        st_push_b(dp, np, u8(0xC0)) // End Collection (Logical)
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x0D))
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x54)) // Contact Count
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x08))
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x02))
+        st_push_b(dp, np, u8(0x05))
+        st_push_b(dp, np, u8(0x09))
+        st_push_b(dp, np, u8(0x19))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x29))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x02))
+        st_push_b(dp, np, u8(0x75))
+        st_push_b(dp, np, u8(0x07))
+        st_push_b(dp, np, u8(0x95))
+        st_push_b(dp, np, u8(0x01))
+        st_push_b(dp, np, u8(0x81))
+        st_push_b(dp, np, u8(0x03))
+        st_push_b(dp, np, u8(0xC0)) // End Collection
+
+        lay := usb_parse_hid_report_desc(u64(dp as usize), n)
+        if lay.valid == 0 || lay.mode_cnt != 2 { << false }
+        if lay.modes[0].rep_id != u8(1) || lay.modes[0].mode_kind != HID_PTR_MODE_MOUSE { << false }
+        if lay.modes[1].rep_id != u8(4) || lay.modes[1].mode_kind != HID_PTR_MODE_TOUCHPAD { << false }
+
+        saved_cb := g_usb_evdev_cb
+        saved_set := g_usb_evdev_set
+        g_usb_evdev_cb = st_evdev_capture
+        g_usb_evdev_set = u8(1)
+        g_st_rel_dx = 0
+        g_st_rel_dy = 0
+        g_st_btn_down = 0
+        g_st_btn_up = 0
+        g_st_syn = 0
+
+        $prev_b := 0
+        $tp := usb_empty_tp_state()
+        $pkt := [8]u8{}
+        pp := ($&pkt[0]) as *raw u8
+
+        // A. Mouse report (Report ID 1: btns=0, dx=+10, dy=-5)
+        pkt[0] = u8(1)
+        pkt[1] = u8(0)
+        pkt[2] = u8(10)
+        pkt[3] = u8(251)
+        usb_dispatch_ptr_report(u64(pp as usize), 4, HID_DEV_RDESC_PTR, &lay, ($&prev_b) as *raw int, ($&tp) as *raw UsbHidTpState)
+        mouse_ok := g_st_rel_dx == 10 && g_st_rel_dy == -5
+
+        // B. PTP finger move (Report ID 4: (500,500) -> (550,525) => dx=+120, dy=+40)
+        g_st_rel_dx = 0
+        g_st_rel_dy = 0
+        pkt[0] = u8(4)
+        pkt[1] = u8(1)
+        pkt[2] = u8(0xF4)
+        pkt[3] = u8(0x01) // X = 500
+        pkt[4] = u8(0xF4)
+        pkt[5] = u8(0x01) // Y = 500
+        pkt[6] = u8(1)
+        pkt[7] = u8(0)
+        usb_dispatch_ptr_report(u64(pp as usize), 8, HID_DEV_RDESC_PTR, &lay, ($&prev_b) as *raw int, ($&tp) as *raw UsbHidTpState)
+        pkt[2] = u8(0x26)
+        pkt[3] = u8(0x02) // X = 550
+        pkt[4] = u8(0x0D)
+        pkt[5] = u8(0x02) // Y = 525
+        usb_dispatch_ptr_report(u64(pp as usize), 8, HID_DEV_RDESC_PTR, &lay, ($&prev_b) as *raw int, ($&tp) as *raw UsbHidTpState)
+        ptp_move_ok := g_st_rel_dx == 120 && g_st_rel_dy == 40
+        // Lift after moving -> NO tap-to-click
+        pkt[1] = u8(0)
+        pkt[6] = u8(0)
+        usb_dispatch_ptr_report(u64(pp as usize), 8, HID_DEV_RDESC_PTR, &lay, ($&prev_b) as *raw int, ($&tp) as *raw UsbHidTpState)
+        no_tap_ok := g_st_btn_down == 0 && g_st_btn_up == 0
+
+        // C. PTP quick tap (down at (200,200), lift immediately -> tap-to-click)
+        pkt[1] = u8(1)
+        pkt[2] = u8(200)
+        pkt[3] = u8(0)
+        pkt[4] = u8(200)
+        pkt[5] = u8(0)
+        pkt[6] = u8(1)
+        usb_dispatch_ptr_report(u64(pp as usize), 8, HID_DEV_RDESC_PTR, &lay, ($&prev_b) as *raw int, ($&tp) as *raw UsbHidTpState)
+        pkt[1] = u8(0)
+        pkt[6] = u8(0)
+        usb_dispatch_ptr_report(u64(pp as usize), 8, HID_DEV_RDESC_PTR, &lay, ($&prev_b) as *raw int, ($&tp) as *raw UsbHidTpState)
+        tap_ok := g_st_btn_down == 1 && g_st_btn_up == 1
+
+        g_usb_evdev_cb = saved_cb
+        g_usb_evdev_set = saved_set
+        << mouse_ok && ptp_move_ok && no_tap_ok && tap_ok
     }
 }

@@ -42,7 +42,7 @@ KERNEL_DRV_STORAGE := drivers/storage/blk.xu drivers/storage/nvme.xu drivers/sto
 KERNEL_DRV_DISPLAY := drivers/display/fb.xu drivers/display/vgpu.xu drivers/display/font.xu drivers/display/fb_console.xu
 KERNEL_DRV_INPUT   := drivers/input/input.xu
 KERNEL_DRV_NET     := drivers/net/virtio_net.xu drivers/net/e1000.xu drivers/net/vmxnet3.xu
-KERNEL_DRV_SHARED  := drivers/virtio/transport.xu drivers/nvme/nvme.xu drivers/usb/hid.xu drivers/usb/xhci.xu drivers/audio_hw/audio_hw.xu
+KERNEL_DRV_SHARED  := drivers/virtio/transport.xu drivers/nvme/nvme.xu drivers/usb/hid.xu drivers/usb/xhci.xu drivers/usb/msc.xu drivers/usb/dbc.xu drivers/audio_hw/audio_hw.xu
 KERNEL_DRV_AUDIO   := drivers/audio/audio.xu
 KERNEL_DRV_ENTROPY := drivers/entropy/rng.xu
 KERNEL_DRV_FS      := drivers/fs/v9p.xu
@@ -55,7 +55,7 @@ KERNEL_PROC_SRCS   := proc/core_user.xu proc/sched.xu proc/ipc.xu proc/exec_vfs.
 KERNEL_BRIDGE_LINUX := bridge/linux/linux_drvhost.xu
 KERNEL_BRIDGE_MAC  := bridge/macos/commpage.xu bridge/macos/mach.xu bridge/macos/kqueue.xu bridge/macos/gcd.xu bridge/macos/iokit.xu bridge/macos/apfs.xu bridge/macos/codesign.xu bridge/macos/sandbox.xu bridge/macos/launchd.xu bridge/macos/darwin_notify.xu bridge/macos/oslog.xu bridge/macos/macos_drvhost.xu
 KERNEL_BRIDGE_WIN  := bridge/windows/nt_env.xu bridge/windows/win_bridge.xu bridge/windows/win_drvhost.xu
-KERNEL_SHELL_CORE_SRCS := shell/shell.xu
+KERNEL_SHELL_CORE_SRCS := shell/shell.xu shell/hwprobe.xu
 KERNEL_SHELL_DIAG_SRCS := shell/diag_cmds.xu shell/user_selftest.xu shell/user_selftest_waves.xu shell/user_selftest_sec_sysd.xu shell/sim_fixture.xu
 KERNEL_SHELL_STUB_SRCS := shell/diag_stub.xu
 SURFACE_PKG_SRCS   := surfaces/mod.xu surfaces/interaction.xu surfaces/widgets_contract.xu surfaces/perception_ring.xu surfaces/embedded_ui/mod.xu surfaces/mobile_ui/mod.xu surfaces/desktop_ui/mod.xu surfaces/server_ui/mod.xu
@@ -250,7 +250,7 @@ CPU_FLAGS := max
 HOST_SIGNER_BIN := build/host_signer/xuos_sign_bin
 XEX_BUILD_FLAGS ?= --size-aggressive --strip
 
-.PHONY: all qemu gui gui-console verify clean check debug release verify-release libxudf iso iso-arm64 verify-initrd verify-installer
+.PHONY: all qemu gui gui-console verify clean check debug release verify-release libxudf iso iso-arm64 usb verify-initrd verify-installer
 
 all: build/os.elf build/disk.img build/nvme.img build/sata.img build/libxudf.a
 
@@ -718,6 +718,9 @@ build/BIOS_ST2.BIN: build/bios_stage2.elf | build
 
 iso: build/os.elf build/os_release.elf build/BOOTX64.EFI build/BIOS_MBR.BIN build/BIOS_ST2.BIN build/disk.img
 	$(PYTHON) scripts/package_images.py --arch x86_64-iso --version "v$$(python3 -c 'import re; print(re.search(r"^version:\s*!ver\s+(\S+)", open("xu.xun", encoding="utf-8").read(), re.M).group(1))')" --out-dir dist
+
+usb: build/os.elf build/os_release.elf build/BOOTX64.EFI build/BIOS_MBR.BIN build/BIOS_ST2.BIN build/disk.img
+	$(PYTHON) scripts/package_images.py --arch x86_64-usb --version "v$$(python3 -c 'import re; print(re.search(r"^version:\s*!ver\s+(\S+)", open("xu.xun", encoding="utf-8").read(), re.M).group(1))')" --out-dir dist
 
 verify-installer: iso iso-arm64
 	$(PYTHON) scripts/verify_installer.py --arch x86_64 --iso "dist/xuos-v$$(python3 -c 'import re; print(re.search(r"^version:\s*!ver\s+(\S+)", open("xu.xun", encoding="utf-8").read(), re.M).group(1))')-x86_64.iso"

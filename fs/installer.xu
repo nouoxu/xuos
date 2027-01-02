@@ -12,6 +12,7 @@ $freestanding
 pub const DISK_BUS_VIRTIO_BLK = u8(1)
 pub const DISK_BUS_NVME       = u8(2)
 pub const DISK_BUS_AHCI       = u8(3)
+pub const DISK_BUS_USB        = u8(4)
 
 pub const INSTALL_BOOT_DESKTOP = 0
 pub const INSTALL_BOOT_CONSOLE = 1

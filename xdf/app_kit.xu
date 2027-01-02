@@ -49,8 +49,8 @@ pub const XU_WC_INSET = 51
 pub const XU_RADIUS_SM = 4
 pub const XU_RADIUS_MD = 8
 pub const XU_RADIUS_LG = 12
-pub const XU_OS_VERSION = "v0.83.3"
-pub const XU_TOOLCHAIN_VERSION = "v0.21.13"
+pub const XU_OS_VERSION = "v0.83.4"
+pub const XU_TOOLCHAIN_VERSION = "v0.21.15"
 
 // Standard Keyboard & Modifier Codes
 pub const KEY_UP = 256

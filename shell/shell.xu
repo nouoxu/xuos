@@ -21,7 +21,7 @@ drv_in #xuos/drivers/input
 
 const SHELL_BUF_CAP = 120
 const SHELL_RING_CAP = 256
-const NUM_CORE_SHELL_CMDS = 11
+const NUM_CORE_SHELL_CMDS = 12
 @repr("C")
 pub struct ShellState {
     pub line_len int
@@ -799,13 +799,16 @@ fn cmd_sync_h(coop_ok bool) {
     }
 }
 
+fn cmd_hwprobe_h(coop_ok bool) {
+    _ := coop_ok
+    shell_hwprobe_cmd()
+}
+
 fn cmd_poweroff_h(coop_ok bool) {
+    _ := coop_ok
     _ := xkernel.vfs_sync_all()
-    x64.serial_puts("[KERNEL] Powering off QEMU...\n")
-    unsafe {
-        arch.out16(u16(0x0604), u16(0x2000))
-        arch.out16(u16(0xB004), u16(0x2000))
-    }
+    x64.serial_puts("[KERNEL] Powering off...\n")
+    x64.x64_acpi_power_off()
     arch.cli()
     x64.kernel_halt_forever()
 }
@@ -819,9 +822,10 @@ static shell_core_cmds [NUM_CORE_SHELL_CMDS]ShellCmd = [
     ShellCmd{name: "ls",          desc: "List files in persistent XuFS filesystem",          handler: (cmd_ls_h) as *raw u8},
     ShellCmd{name: "cat",         desc: "Print /etc/motd from XuFS",                         handler: (cmd_cat_h) as *raw u8},
     ShellCmd{name: "lspci",       desc: "Enumerate PCI Bus 0 devices (#core/pci)",           handler: (cmd_lspci_h) as *raw u8},
+    ShellCmd{name: "hwprobe",     desc: "Dump hardware report & save /XUOS_HW.TXT to USB",   handler: (cmd_hwprobe_h) as *raw u8},
     ShellCmd{name: "clear",       desc: "Clear GUI terminal screen",                         handler: (cmd_clear_h) as *raw u8},
     ShellCmd{name: "sync",        desc: "Flush 64 KiB write-back block cache dirty sectors",  handler: (cmd_sync_h) as *raw u8},
-    ShellCmd{name: "poweroff",    desc: "Flush block cache and cleanly shut down QEMU",       handler: (cmd_poweroff_h) as *raw u8}
+    ShellCmd{name: "poweroff",    desc: "Flush block cache and cleanly shut down system",    handler: (cmd_poweroff_h) as *raw u8}
 ]
 
 fn shell_lookup_disk_ops(target_idx int, out_ops *raw xkernel.BlkDevOps) bool {
@@ -2015,10 +2019,18 @@ fn shell_dispatch(buf *raw u8, len int, coop_ok bool) {
             $mbuf := [16]u8{}
             for hi in 0:hb.len { hbuf[hi] = u8(hb[hi] & 255) }
             for mi in 0:hm.len { mbuf[mi] = u8(hm[mi] & 255) }
+            $hpid := u32(0)
+            $drc := u64(0)
+            $hsys := u64(0)
+            $hfv := u64(0)
             unsafe {
                 x64.serial_puts("[PID1] Launching XuHerald 11-daemon UI supervisor...\n")
-                _ := kproc.user_exec_xapp_nested_msg(($&hbuf[0]) as *raw u8, hb.len, ($&mbuf[0]) as *raw u8, hm.len, false, false)
+                tid := kproc.user_spawn_xapp_async_root(($&hbuf[0]) as *raw u8, hb.len, ($&mbuf[0]) as *raw u8, hm.len, ($&hpid) as *raw u32)
+                if tid > 0 && hpid != u32(0) {
+                    _ := kproc.user_wait_pid_reap(hpid, u64(0), ($&drc) as *raw u64, ($&hsys) as *raw u64, ($&hfv) as *raw u64)
+                }
             }
+            display.fb_console_set_active(true)
             <<
         }
     }
@@ -2074,13 +2086,14 @@ pub fn shell_run() {
             kproc.user_run_installer_session()
         }
         kproc.user_run_desktop_session(false)
-        cmd_poweroff_h(coop_ok)
+        display.fb_console_set_active(true)
     }
 
     x64.serial_puts("\nxu-os> ")
     $esc_state := 0
 
     while true {
+        bus.xhci_poll_all()
         $ch := x64.serial_try_getc()
         if ch < 0 {
             ch = drv_in.kbd_try_getc()
