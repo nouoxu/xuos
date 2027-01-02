@@ -1,5 +1,5 @@
 module: xudisplayd
-version: !ver 0.1.6
+version: !ver 0.1.7
 xu: !ver 0.21.12
 
 require:

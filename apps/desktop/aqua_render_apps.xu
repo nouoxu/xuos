@@ -1312,6 +1312,21 @@ fn (d $&AqDesktop) render_settings_window(base *raw u32, fstack &font.FontStack,
         hov_rst := mx >= px + 296 && mx <= px + 440 && my >= py + 268 && my <= py + 296
         aq_fill_rrect(base, f64(px + 296), f64(py + 268), 144.0, 28.0, 7.0, aq_sel_i(hov_rst, acc_r, bg), 240)
         aq_text(base, fstack, atl, f64(px + 314), f64(py + 275), 11.6, aq_sel_i(hov_rst, 0xFFFFFF, fg), 255, true, aq_tr(d.is_zh, "Reset Dock Order", "恢复默认顺序"))
+        aq_fill_rrect(base, f64(px), f64(py + 314), f64(pw), 58.0, 10.0, card, 236)
+        aq_stroke_rrect(base, f64(px), f64(py + 314), f64(pw), 58.0, 10.0, 1.0, bdr, 180)
+        aq_text(base, fstack, atl, f64(px + 12), f64(py + 320), 10.4, sub, 235, false, aq_tr(d.is_zh, "Pinned Apps (Click icon to Keep / Remove in Dock)", "固定应用（点击图标切换在程序坞中保留 / 移除）"))
+        for ai in 0:AQ_NUM_DOCK_APPS {
+            tx := px + 10 + ai * 48
+            ty := py + 336
+            pinned := d.is_app_pinned(ai)
+            hov_t := mx >= tx && mx <= tx + 42 && my >= ty && my <= ty + 32
+            aq_fill_rrect(base, f64(tx), f64(ty), 42.0, 32.0, 7.0, aq_sel_i(pinned, acc_r, bg), aq_sel_i(pinned, 56, aq_sel_i(hov_t, 240, 180)))
+            aq_stroke_rrect(base, f64(tx), f64(ty), 42.0, 32.0, 7.0, aq_sel_f(pinned, 1.6, 1.0), aq_sel_i(pinned, acc_b, bdr), aq_sel_i(pinned, 240, 150))
+            aq_blit_dock_sprite_scaled(base, &d.dock_sprites, ai, f64(tx + 9), f64(ty + 4), 24.0)
+            if pinned {
+                aq_fill_circle(base, f64(tx + 36), f64(ty + 6), 3.0, acc_b, 255)
+            }
+        }
     } else if d.settings_tab == 2 {
         aq_text(base, fstack, atl, f64(px), f64(py), 13.8, fg, 255, true, aq_tr(d.is_zh, "Bottom Workspaces Bar", "底部工作区与边缘手势"))
         aq_draw_switch_row(base, fstack, atl, px, py + 28, pw, 48, aq_tr(d.is_zh, "Auto-Hide Bottom Workspaces (Default ON)", "底部工作区自动隐藏（默认开启）"), aq_tr(d.is_zh, "Show 3-segment micro-handle; reveal on bottom edge", "仅保留底部三段微指示条，指针移至底边展示"), d.ws_auto_hide, dark, acc_r, mx, my)

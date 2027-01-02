@@ -15,7 +15,9 @@ const AQ_W_DEFAULT = 1280
 const AQ_H_DEFAULT = 800
 const AQ_MENUBAR_H = 28
 const AQ_NUM_WINS = 6
-const AQ_NUM_DOCK = 9
+const AQ_NUM_DOCK_APPS = 9
+const AQ_DOCK_POWER_ID = 9
+const AQ_NUM_DOCK = 10
 const AQ_NUM_DESK = 4
 
 // Special key codes & modifier bits from input.xu
@@ -85,7 +87,7 @@ const AQ_BAYER4 [16]f64 = [16]f64{
     15.0 / 16.0 - 0.46875, 7.0 / 16.0 - 0.46875, 13.0 / 16.0 - 0.46875, 5.0 / 16.0 - 0.46875
 }
 
-const AQ_DOCK_LABELS [9]string = [9]string{
+const AQ_DOCK_LABELS [10]string = [10]string{
     "Folio · Files",
     "Horizon · Web Browser",
     "Prompt · Terminal",
@@ -94,10 +96,11 @@ const AQ_DOCK_LABELS [9]string = [9]string{
     "Hallmark · About XUOS",
     "App Store · Xu Settings",
     "Install XUOS · Disk Installer",
+    "Atelier · XUUI Studio",
     "Shut Down XUOS"
 }
 
-const AQ_DOCK_LABELS_ZH [9]string = [9]string{
+const AQ_DOCK_LABELS_ZH [10]string = [10]string{
     "归藏 · 文件管理",
     "观澜 · 网页浏览器",
     "令台 · 终端",
@@ -106,6 +109,7 @@ const AQ_DOCK_LABELS_ZH [9]string = [9]string{
     "器铭 · 关于 XUOS",
     "锐派商店 · 系统设置",
     "安装 XUOS · 系统安装向导",
+    "营造 · XUUI 组件工作室",
     "关闭 XUOS"
 }
 
@@ -181,7 +185,8 @@ pub struct AqDesktop {
     pub menu_open int      // -1 = none, 0=XU, 1=App, 2=File, 3=Edit, 4=View, 5=Go, 6=Window, 7=Help
     pub menu_dragged bool
     pub ctx_open bool
-    pub ctx_kind int       // 0 = desktop, 1 = finder file
+    pub ctx_kind int       // 0 = desktop, 1 = finder file, 10 = dock app, 19 = dock power, 20 = tray
+    pub ctx_dock_app int
     pub ctx_x int
     pub ctx_y int
     pub ql_open bool
@@ -242,11 +247,16 @@ pub struct AqDesktop {
     pub dock_magnify bool
     pub dock_reorder bool
     pub dock_order []int
+    pub dock_recent_run []int
     pub dock_drag_pos int
+    pub dock_drag_app int
     pub dock_drag_sy int
+    pub dock_drag_x int
     pub dock_drag_y int
     pub dock_drag_insert int
     pub dock_drag_active bool
+    pub dock_drag_remove bool
+    pub dock_press_ms int
     pub active_ws int
     pub ws_vis_saved []int
     pub ws_auto_hide bool
@@ -471,10 +481,106 @@ pub fn (d &AqDesktop) accent_bright() int {
     << XU_BRAND_GLOW
 }
 
+fn aq_dock_win_map(app_id int) int {
+    if app_id == 0 { << 0 }
+    if app_id == 1 { << 5 }
+    if app_id == 2 { << 2 }
+    if app_id == 3 { << 4 }
+    if app_id == 4 { << 3 }
+    if app_id == 5 { << 1 }
+    << -1
+}
+
+pub fn (d &AqDesktop) pinned_index_of(app_id int) int {
+    for i in 0:d.dock_order.len {
+        if d.dock_order[i] == app_id { << i }
+    }
+    << -1
+}
+
+pub fn (d &AqDesktop) is_app_pinned(app_id int) bool {
+    << d.pinned_index_of(app_id) >= 0
+}
+
+pub fn (d &AqDesktop) dock_app_run_state(app_id int) int {
+    if app_id < 0 || app_id >= AQ_NUM_DOCK_APPS { << 0 }
+    if xu_target_os() == 6 && aq_async_wm_is_enabled() {
+        << aq_wm_dock_app_state(app_id)
+    }
+    w_map := aq_dock_win_map(app_id)
+    if w_map >= 0 && w_map < d.wins.len {
+        vs := d.wins[w_map].vis
+        if vs == 1 {
+            if w_map == d.top_win() { << 3 }
+            << 1
+        }
+        if vs == 2 { << 2 }
+        << 0
+    }
+    if app_id == 6 && d.settings_open { << 3 }
+    << 0
+}
+
+pub fn (d &AqDesktop) is_app_running(app_id int) bool {
+    << d.dock_app_run_state(app_id) > 0
+}
+
+pub fn (d &AqDesktop) dock_running_unpinned() []int {
+    $out := []int{}
+    $seen := [false, false, false, false, false, false, false, false, false]
+    for i in 0:d.dock_recent_run.len {
+        id := d.dock_recent_run[i]
+        if id >= 0 && id < AQ_NUM_DOCK_APPS && !seen[id] && !d.is_app_pinned(id) && d.is_app_running(id) {
+            seen[id] = true
+            out.push(id)
+        }
+    }
+    for id in 0:AQ_NUM_DOCK_APPS {
+        if !seen[id] && !d.is_app_pinned(id) && d.is_app_running(id) {
+            seen[id] = true
+            out.push(id)
+        }
+    }
+    << out
+}
+
+pub fn (d $&AqDesktop) sync_dock_running_order() {
+    d.dock_recent_run = d.dock_running_unpinned()
+}
+
+pub fn (d &AqDesktop) dock_visible_apps() []int {
+    $out := []int{}
+    for i in 0:d.dock_order.len {
+        id := d.dock_order[i]
+        if id >= 0 && id < AQ_NUM_DOCK_APPS {
+            out.push(id)
+        }
+    }
+    run_u := d.dock_running_unpinned()
+    for i in 0:run_u.len {
+        out.push(run_u[i])
+    }
+    out.push(AQ_DOCK_POWER_ID)
+    << out
+}
+
 pub fn (d &AqDesktop) dock_item_sz() int {
-    if d.dock_size == 0 { << 40 }
-    if d.dock_size == 2 { << 48 }
-    << 44
+    $base := 44
+    if d.dock_size == 0 { base = 40 }
+    else if d.dock_size == 2 { base = 48 }
+    n_pin := d.dock_order.len
+    n_run := d.dock_running_unpinned().len
+    n_apps := n_pin + n_run
+    run_gap := aq_sel_i(n_pin > 0 && n_run > 0, 10, 0)
+    pwr_gap := aq_sel_i(n_apps > 0, 12, 0)
+    avail := aq_h() - AQ_MENUBAR_H - 16
+    while base > 32 {
+        pitch := base + 8
+        est_h := aq_sel_i(n_apps == 0, 20 + base, 20 + n_apps * pitch + run_gap + pwr_gap + base)
+        if est_h <= avail { << base }
+        base -= 2
+    }
+    << base
 }
 
 pub fn (d &AqDesktop) dock_pitch() int {
@@ -486,7 +592,15 @@ pub fn (d &AqDesktop) dock_bar_w() int {
 }
 
 pub fn (d &AqDesktop) dock_bar_h() int {
-    << 16 + 8 * d.dock_pitch() + 12 + d.dock_item_sz() + 12
+    n_pin := d.dock_order.len
+    n_run := d.dock_running_unpinned().len
+    n_apps := n_pin + n_run
+    isz := d.dock_item_sz()
+    if n_apps == 0 {
+        << 20 + isz
+    }
+    run_gap := aq_sel_i(n_pin > 0 && n_run > 0, 10, 0)
+    << 20 + n_apps * d.dock_pitch() + run_gap + 12 + isz
 }
 
 pub fn (d &AqDesktop) dock_bar_x() int {
@@ -499,10 +613,40 @@ pub fn (d &AqDesktop) dock_bar_y() int {
 
 pub fn (d &AqDesktop) dock_slot_y(pos int) int {
     by := d.dock_bar_y()
-    if pos >= 8 {
-        << by + 10 + 8 * d.dock_pitch() + 12
+    n_pin := d.dock_order.len
+    n_run := d.dock_running_unpinned().len
+    n_apps := n_pin + n_run
+    run_gap := aq_sel_i(n_pin > 0 && n_run > 0, 10, 0)
+    pitch := d.dock_pitch()
+    if pos < n_pin {
+        << by + 10 + pos * pitch
     }
-    << by + 10 + pos * d.dock_pitch()
+    if pos < n_apps {
+        << by + 10 + pos * pitch + run_gap
+    }
+    if n_apps == 0 {
+        << by + 10
+    }
+    << by + 10 + n_apps * pitch + run_gap + 12
+}
+
+pub fn (d &AqDesktop) dock_hit_slot(mx int, my int) int {
+    dock_x := d.dock_bar_x()
+    dock_w := d.dock_bar_w()
+    dock_y := d.dock_bar_y()
+    dock_h := d.dock_bar_h()
+    if mx < dock_x - 4 || mx > dock_x + dock_w + 6 || my < dock_y || my > dock_y + dock_h {
+        << -1
+    }
+    slots := d.dock_visible_apps()
+    isz := d.dock_item_sz()
+    for pos in 0:slots.len {
+        sy := d.dock_slot_y(pos)
+        if my >= sy - 3 && my <= sy + isz + 3 {
+            << pos
+        }
+    }
+    << -1
 }
 
 pub fn (d &AqDesktop) dock_is_visible() bool {
@@ -1773,9 +1917,31 @@ fn aq_bake_dock_sprites() []u32 {
         aq_spr_seg($&sp, o7, 18.0, 47.0, 46.0, 47.0, 3.6, 0xFFFFFF, 245)
     }
 
-    // 8: Shut Down XUOS
-    o8 := 8 * 4096
-    aq_spr_squircle($&sp, o8, XU_BRAND_GLOW, XU_BRAND_600)
+    // 8: Atelier · XUUI Studio (Authentic .xapp/logo.png if present, else vector fallback)
+    raw8 := aq_try_load_dock_png_bytes("/apps/XuAtelier.xapp/logo.png", "", "", "")
+    if !aq_try_bake_dock_png_sprite($&sp, 8, &raw8) {
+        o8 := 8 * 4096
+        aq_spr_squircle($&sp, o8, 0x261731, 0x0E0A16)
+        // Four-tile XUUI studio widget grid
+        for py in 15:30 {
+            for px in 15:30 { aq_spr_blend($&sp, o8, px, py, XU_BRAND_GLOW, 245) }
+        }
+        for py in 15:30 {
+            for px in 34:49 { aq_spr_blend($&sp, o8, px, py, XU_SKY, 235) }
+        }
+        for py in 34:49 {
+            for px in 15:30 { aq_spr_blend($&sp, o8, px, py, XU_AMBER, 235) }
+        }
+        for py in 34:49 {
+            for px in 34:49 { aq_spr_blend($&sp, o8, px, py, XU_SUCCESS, 235) }
+        }
+        aq_spr_circle($&sp, o8, 32.0, 32.0, 5.2, 1.8, true, 0x111114, 255)
+        aq_spr_circle($&sp, o8, 32.0, 32.0, 3.0, 1.2, true, 0xFFFFFF, 250)
+    }
+
+    // 9: Shut Down XUOS
+    o9 := 9 * 4096
+    aq_spr_squircle($&sp, o9, XU_BRAND_GLOW, XU_BRAND_600)
     for py in 0:64 {
         dy := (f64(py) + 0.5) - 34.0
         for px in 0:64 {
@@ -1785,12 +1951,12 @@ fn aq_bake_dock_sprites() []u32 {
                 if d < 0.5 {
                     $cov := 1.0
                     if d > -0.5 { cov = 0.5 - d }
-                    aq_spr_blend($&sp, o8, px, py, 0xFFFFFF, int(cov * 250.0 + 0.5))
+                    aq_spr_blend($&sp, o9, px, py, 0xFFFFFF, int(cov * 250.0 + 0.5))
                 }
             }
         }
     }
-    aq_spr_seg($&sp, o8, 32.0, 13.5, 32.0, 32.5, 3.6, 0xFFFFFF, 255)
+    aq_spr_seg($&sp, o9, 32.0, 13.5, 32.0, 32.5, 3.6, 0xFFFFFF, 255)
 
     << sp
 }
@@ -3719,12 +3885,16 @@ fn (d &AqDesktop) dock_label(idx int) string {
         nm := d.xapp_display_name_cached("/apps/XuAssets.xapp", aq_tr3(&d.locale_code, "Xu Settings", "系统设置", "システム設定"))
         << aq_tr3(&d.locale_code, "App Store · ", "锐派商店 · ", "App Store · ") + nm
     }
-    if d.is_zh {
-        if idx >= 0 && idx < 8 { << AQ_DOCK_LABELS_ZH[idx] }
-        << AQ_DOCK_LABELS_ZH[8]
+    if idx == 8 {
+        nm := d.xapp_display_name_cached("/apps/XuAtelier.xapp", aq_tr3(&d.locale_code, "Atelier", "营造", "Atelier"))
+        << nm + aq_tr3(&d.locale_code, " · XUUI Studio", " · 组件工作室", " · XUUI スタジオ")
     }
-    if idx >= 0 && idx < 8 { << AQ_DOCK_LABELS[idx] }
-    << AQ_DOCK_LABELS[8]
+    if d.is_zh {
+        if idx >= 0 && idx < AQ_NUM_DOCK_APPS { << AQ_DOCK_LABELS_ZH[idx] }
+        << AQ_DOCK_LABELS_ZH[AQ_DOCK_POWER_ID]
+    }
+    if idx >= 0 && idx < AQ_NUM_DOCK_APPS { << AQ_DOCK_LABELS[idx] }
+    << AQ_DOCK_LABELS[AQ_DOCK_POWER_ID]
 }
 
 fn aq_fmt_size(sz int) string {

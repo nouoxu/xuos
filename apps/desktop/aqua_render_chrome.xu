@@ -567,7 +567,7 @@ fn (d $&AqDesktop) render_context_menu(base *raw u32, fstack &font.FontStack, at
         items.push(aq_tr(d.is_zh, "Switch XU Wallpaper", "切换桌面壁纸纹理"))
         items.push(aq_tr(d.is_zh, "System Settings...", "系统设置..."))
     }
-    cw := 244
+    cw := 256
     ch := 12 + aq_max_i(1, items.len) * 28
     cx := aq_clamp_i(d.ctx_x, 12, aq_w() - cw - 12)
     cy := aq_clamp_i(d.ctx_y, AQ_MENUBAR_H + 6, d.work_bottom() - ch - 8)
@@ -579,7 +579,17 @@ fn (d $&AqDesktop) render_context_menu(base *raw u32, fstack &font.FontStack, at
     sep_c := aq_sel_i(d.dark_mode, XU_DARK_BORDER, XU_LIGHT_BORDER)
     aq_fill_rrect(base, f64(cx), f64(cy), f64(cw), f64(ch), 11.0, bg, 232)
 
-    dock_div_idx := aq_sel_i(d.ctx_kind >= 10 && d.ctx_kind < 20 && items.len > 2, items.len - 2, -1)
+    $dock_div_idx := -1
+    if d.ctx_kind == 10 {
+        for ai in 0:acts.len {
+            if aq_starts_with(&acts[ai], "dock_open:") {
+                dock_div_idx = ai
+                <-
+            }
+        }
+    } else if d.ctx_kind == 19 && items.len > 1 {
+        dock_div_idx = items.len - 1
+    }
     for i in 0:items.len {
         iy := cy + 6 + i * 28
         if i == dock_div_idx {
@@ -768,7 +778,8 @@ fn aq_spot_cmd_dock_slot(cmd &string) int {
     if *cmd == "app_about" { << 5 }
     if *cmd == "app_assets" || *cmd == "open_settings:0" || *cmd == "open_settings:1" { << 6 }
     if *cmd == "app_installer" { << 7 }
-    if *cmd == "poweroff" { << 8 }
+    if *cmd == "open_xuui" { << 8 }
+    if *cmd == "poweroff" { << AQ_DOCK_POWER_ID }
     << -1
 }
 
@@ -963,11 +974,19 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
         <<
     }
 
+    d.sync_dock_running_order()
+    slots := d.dock_visible_apps()
+    n_pin := d.dock_order.len
+    n_run := d.dock_running_unpinned().len
+    n_apps := n_pin + n_run
+    run_gap := aq_sel_i(n_pin > 0 && n_run > 0, 10, 0)
+
     dock_x := d.dock_bar_x()
     dock_y := d.dock_bar_y()
     dock_w := d.dock_bar_w()
     dock_h := d.dock_bar_h()
     item_sz := d.dock_item_sz()
+    pitch := d.dock_pitch()
 
     aq_drop_shadow(base, f64(dock_x + 4), f64(dock_y + 6), f64(dock_w), f64(dock_h), 18.0, 14.0, 130)
     aq_blur_rrect(base, $&d.blur_tmp, dock_x, dock_y, dock_w, dock_h, 18.0, 10)
@@ -976,25 +995,30 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
     aq_fill_rrect(base, f64(dock_x), f64(dock_y), f64(dock_w), f64(dock_h), 18.0, dock_tint, dock_a)
     aq_stroke_rrect(base, f64(dock_x), f64(dock_y), f64(dock_w), f64(dock_h), 18.0, 1.0, aq_sel_i(d.dark_mode, 0x4C4663, 0xCBD5E1), 175)
 
-    sep_y := f64(dock_y + 10 + 8 * d.dock_pitch() + 3)
-    aq_fill_rrect(base, f64(dock_x + 12), sep_y, f64(dock_w - 24), 1.0, 0.5, aq_sel_i(d.dark_mode, 0xFFFFFF, 0x475569), 130)
+    // Divider #1: Pinned ("Kept in Dock") vs Transient Unpinned Running Apps
+    if n_pin > 0 && n_run > 0 {
+        run_sep_y := f64(dock_y + 10 + n_pin * pitch + 1)
+        aq_fill_rrect(base, f64(dock_x + 12), run_sep_y, f64(dock_w - 24), 1.0, 0.5, aq_sel_i(d.dark_mode, 0xFFFFFF, 0x475569), 130)
+    }
+
+    // Divider #2: Apps vs System Power Utility
+    if n_apps > 0 {
+        sep_y := f64(dock_y + 10 + n_apps * pitch + run_gap + 2)
+        aq_fill_rrect(base, f64(dock_x + 12), sep_y, f64(dock_w - 24), 1.0, 0.5, aq_sel_i(d.dark_mode, 0xFFFFFF, 0x475569), 130)
+    }
 
     $hov_pos := -1
     $hov_app := -1
     in_dock_col := mx >= dock_x - 4 && mx <= dock_x + dock_w + 8
-    top_w := d.top_win()
-    for pos in 0:AQ_NUM_DOCK {
-        $app_id := 8
-        if pos < 8 && pos < d.dock_order.len {
-            app_id = d.dock_order[pos]
-        }
+    for pos in 0:slots.len {
+        app_id := slots[pos]
         sy := f64(d.dock_slot_y(pos))
         center_y := sy + f64(item_sz) * 0.5
         $scale := 1.0
         $shift_x := 0.0
         if in_dock_col && !d.dock_drag_active {
             dist := math.abs(f64(my) - center_y)
-            if dist < f64(d.dock_pitch()) * 0.52 {
+            if dist < f64(pitch) * 0.52 {
                 hov_pos = pos
                 hov_app = app_id
                 if d.dock_magnify {
@@ -1007,15 +1031,15 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
         ix := f64(dock_x + 9) - (isz - f64(item_sz)) * 0.5 + shift_x
         iy := center_y - isz * 0.5
         if d.dock_drag_active && pos == d.dock_drag_pos {
-            aq_fill_rrect(base, f64(dock_x + 9), sy, f64(item_sz), f64(item_sz), 10.0, acc_b, 42)
-            aq_stroke_rrect(base, f64(dock_x + 9), sy, f64(item_sz), f64(item_sz), 10.0, 1.0, acc_b, 130)
+            aq_fill_rrect(base, f64(dock_x + 9), sy, f64(item_sz), f64(item_sz), 10.0, aq_sel_i(d.dock_drag_remove, XU_BRAND_500, acc_b), 42)
+            aq_stroke_rrect(base, f64(dock_x + 9), sy, f64(item_sz), f64(item_sz), 10.0, 1.0, aq_sel_i(d.dock_drag_remove, XU_BRAND_GLOW, acc_b), 145)
         } else {
             aq_drop_shadow(base, ix, iy + 2.0, isz, isz, isz * 0.22, 5.0, 82)
             aq_blit_dock_sprite_scaled(base, &d.dock_sprites, app_id, ix, iy, isz)
         }
 
-        if xu_target_os() == 6 && aq_async_wm_is_enabled() && pos < 8 {
-            dst := aq_wm_dock_app_state(app_id)
+        if pos < n_apps {
+            dst := d.dock_app_run_state(app_id)
             if dst == 3 {
                 aq_fill_rrect(base, f64(dock_x + 2), center_y - 9.0, 3.2, 18.0, 1.6, acc_b, 255)
             } else if dst == 1 {
@@ -1023,49 +1047,53 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
             } else if dst == 2 {
                 aq_fill_rrect(base, f64(dock_x + 2), center_y - 6.0, 3.2, 12.0, 1.6, XU_AMBER, 245)
             }
-        } else {
-            $w_map := -1
-            if app_id == 0 { w_map = 0 }
-            else if app_id == 1 { w_map = 5 }
-            else if app_id == 2 { w_map = 2 }
-            else if app_id == 3 { w_map = 4 }
-            else if app_id == 4 { w_map = 3 }
-            else if app_id == 5 { w_map = 1 }
-            if w_map >= 0 {
-                vs := d.wins[w_map].vis
-                if vs == 1 {
-                    ind_col := aq_sel_i(w_map == top_w, acc_b, 0x94A3B8)
-                    aq_fill_rrect(base, f64(dock_x + 2), center_y - 9.0, 3.2, 18.0, 1.6, ind_col, 255)
-                } else if vs == 2 {
-                    aq_fill_rrect(base, f64(dock_x + 2), center_y - 6.0, 3.2, 12.0, 1.6, XU_AMBER, 245)
-                }
-            }
         }
     }
 
-    if d.dock_drag_active && d.dock_drag_pos >= 0 && d.dock_drag_pos < 8 {
-        ins := aq_clamp_i(d.dock_drag_insert, 0, 8)
-        $line_y := dock_y + 8
-        if ins < 8 {
-            line_y = d.dock_slot_y(ins) - 4
-        } else {
-            line_y = d.dock_slot_y(7) + item_sz + 3
-        }
-        aq_fill_rrect(base, f64(dock_x + 6), f64(line_y - 1), f64(dock_w - 12), 2.5, 1.2, acc_b, 250)
-        aq_fill_circle(base, f64(dock_x + 6), f64(line_y), 3.2, acc_b, 255)
-        aq_fill_circle(base, f64(dock_x + dock_w - 6), f64(line_y), 3.2, acc_b, 255)
-
-        drag_app := d.dock_order[d.dock_drag_pos]
-        gx := dock_x + 12
+    if d.dock_drag_active && d.dock_drag_app >= 0 && d.dock_drag_app < AQ_NUM_DOCK_APPS {
+        drag_app := d.dock_drag_app
+        drag_pinned := d.is_app_pinned(drag_app)
+        $gx := dock_x + 12
         gy := aq_clamp_i(d.dock_drag_y - item_sz / 2, AQ_MENUBAR_H + 8, aq_h() - item_sz - 8)
-        aq_drop_shadow(base, f64(gx), f64(gy + 4), f64(item_sz + 4), f64(item_sz + 4), 12.0, 10.0, 130)
-        aq_fill_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, acc_r, 64)
-        aq_blit_dock_sprite_scaled(base, &d.dock_sprites, drag_app, f64(gx), f64(gy), f64(item_sz))
-        aq_stroke_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, 1.4, acc_b, 240)
+        if d.dock_drag_remove {
+            gx = aq_clamp_i(d.dock_drag_x - item_sz / 2, dock_x + 12, aq_w() - item_sz - 12)
+            aq_drop_shadow(base, f64(gx), f64(gy + 4), f64(item_sz + 4), f64(item_sz + 4), 12.0, 10.0, 130)
+            aq_fill_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, XU_BRAND_500, 72)
+            aq_blit_dock_sprite_scaled(base, &d.dock_sprites, drag_app, f64(gx), f64(gy), f64(item_sz))
+            aq_stroke_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, 1.6, XU_BRAND_GLOW, 245)
+            rem_lbl := aq_tr(d.is_zh, "Remove from Dock", "从程序坞移除")
+            aq_draw_tooltip_right(base, fstack, atl, gx + item_sz + 10, gy + item_sz / 2, rem_lbl, d.dark_mode)
+        } else {
+            in_pin_drop := drag_pinned || d.dock_drag_y <= dock_y + 10 + n_pin * pitch + 28
+            if in_pin_drop {
+                ins := aq_clamp_i(d.dock_drag_insert, 0, n_pin)
+                $line_y := dock_y + 8
+                if n_pin == 0 {
+                    line_y = dock_y + 6
+                } else if ins < n_pin {
+                    line_y = d.dock_slot_y(ins) - 4
+                } else {
+                    line_y = d.dock_slot_y(n_pin - 1) + item_sz + 3
+                }
+                aq_fill_rrect(base, f64(dock_x + 6), f64(line_y - 1), f64(dock_w - 12), 2.5, 1.2, acc_b, 250)
+                aq_fill_circle(base, f64(dock_x + 6), f64(line_y), 3.2, acc_b, 255)
+                aq_fill_circle(base, f64(dock_x + dock_w - 6), f64(line_y), 3.2, acc_b, 255)
+            }
+            aq_drop_shadow(base, f64(gx), f64(gy + 4), f64(item_sz + 4), f64(item_sz + 4), 12.0, 10.0, 130)
+            aq_fill_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, acc_r, 64)
+            aq_blit_dock_sprite_scaled(base, &d.dock_sprites, drag_app, f64(gx), f64(gy), f64(item_sz))
+            aq_stroke_rrect(base, f64(gx - 2), f64(gy - 2), f64(item_sz + 4), f64(item_sz + 4), 11.0, 1.4, acc_b, 240)
+            if !drag_pinned && in_pin_drop {
+                pin_lbl := aq_tr(d.is_zh, "Keep in Dock", "松手固定到程序坞")
+                aq_draw_tooltip_right(base, fstack, atl, gx + item_sz + 10, gy + item_sz / 2, pin_lbl, d.dark_mode)
+            }
+        }
     } else if hov_pos >= 0 && hov_app >= 0 {
         $lbl := d.dock_label(hov_app)
-        if hov_pos < 8 && d.dock_reorder {
-            lbl = lbl + aq_tr(d.is_zh, " · Drag Reorder", " · 拖拽重排")
+        if hov_pos >= n_pin && hov_pos < n_apps {
+            lbl = lbl + aq_tr(d.is_zh, " · Running (Right-click to Keep)", " · 运行中（右键保留）")
+        } else if hov_pos < n_pin && d.dock_reorder {
+            lbl = lbl + aq_tr(d.is_zh, " · Drag / Right-click", " · 拖拽 / 右键")
         }
         cy_d := d.dock_slot_y(hov_pos) + item_sz / 2
         aq_draw_tooltip_right(base, fstack, atl, dock_x + dock_w + 10, cy_d, lbl, d.dark_mode)
@@ -1256,12 +1284,24 @@ pub fn (d &AqDesktop) active_shell_overlay_rect(out_x0 $&int, out_y0 $&int, out_
         has_ov = true
     }
     if d.ctx_open {
-        cx := aq_clamp_i(d.ctx_x, 12, aq_w() - 256)
-        cy := aq_clamp_i(d.ctx_y, AQ_MENUBAR_H + 6, aq_max_i(AQ_MENUBAR_H + 6, d.work_bottom() - 240))
+        ch := 12 + d.ctx_menu_item_count() * 28
+        cx := aq_clamp_i(d.ctx_x, 12, aq_w() - 256 - 12)
+        cy := aq_clamp_i(d.ctx_y, AQ_MENUBAR_H + 6, aq_max_i(AQ_MENUBAR_H + 6, d.work_bottom() - ch - 8))
         x0 := aq_max_i(0, cx - 18)
         y0 := aq_max_i(0, cy - 16)
-        x1 := aq_min_i(aq_w(), cx + 262)
-        y1 := aq_min_i(aq_h(), cy + 286)
+        x1 := aq_min_i(aq_w(), cx + 256 + 18)
+        y1 := aq_min_i(aq_h(), cy + ch + 18)
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if d.dock_drag_active {
+        x0 := 0
+        y0 := AQ_MENUBAR_H
+        x1 := aq_min_i(aq_w(), aq_max_i(d.dock_bar_x() + d.dock_bar_w() + 220, d.dock_drag_x + 220))
+        y1 := aq_h()
         if x0 < rx0 { rx0 = x0 }
         if y0 < ry0 { ry0 = y0 }
         if x1 > rx1 { rx1 = x1 }

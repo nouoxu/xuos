@@ -281,4 +281,8 @@ fn aq_wm_sync_overlay(x0 int, y0 int, x1 int, y1 int) {
     _ := y1
 }
 fn aq_wm_take_focus_lost() bool { << false }
+fn aq_xapp_quit_app(dock_app_id int) bool {
+    _ := dock_app_id
+    << false
+}
 fn aq_xapp_cleanup_all() {}

@@ -193,7 +193,7 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
         } else if ck == 4 {
             n_ctx = 8
         }
-        cw := 244
+        cw := 256
         ch := 12 + n_ctx * 28
         cx := aq_clamp_i(d.ctx_x, 12, aq_w() - cw - 12)
         cy := aq_clamp_i(d.ctx_y, AQ_MENUBAR_H + 6, d.work_bottom() - ch - 8)
@@ -495,29 +495,30 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
         }
     }
 
-    // 7. Left Vertical Floating Dock + Drag-to-Reorder Arming
+    // 7. Left Vertical Floating Dock + Secondary Click (Ctrl+Click) + Drag Pin/Unpin/Reorder Arming
     if d.dock_is_visible() {
-        dock_x := d.dock_bar_x()
-        dock_w := d.dock_bar_w()
-        dock_y := d.dock_bar_y()
-        dock_h := d.dock_bar_h()
-        isz := d.dock_item_sz()
-        if mx >= dock_x - 4 && mx <= dock_x + dock_w + 6 && my >= dock_y && my <= dock_y + dock_h {
-            for pos in 0:AQ_NUM_DOCK {
-                sy := d.dock_slot_y(pos)
-                if my >= sy - 3 && my <= sy + isz + 3 {
-                    if pos == 8 {
-                        write_cmd("poweroff")
-                        << true
-                    }
-                    d.dock_drag_pos = pos
-                    d.dock_drag_sy = my
-                    d.dock_drag_y = my
-                    d.dock_drag_insert = pos
-                    d.dock_drag_active = false
-                    << true
-                }
+        pos := d.dock_hit_slot(mx, my)
+        if pos >= 0 {
+            slots := d.dock_visible_apps()
+            app_id := slots[pos]
+            if (mods & AQ_MOD_CTRL) != 0 {
+                _ := d.open_dock_context_menu(pos)
+                << true
             }
+            if app_id == AQ_DOCK_POWER_ID {
+                write_cmd("poweroff")
+                << true
+            }
+            d.dock_drag_pos = pos
+            d.dock_drag_app = app_id
+            d.dock_drag_sy = my
+            d.dock_drag_x = mx
+            d.dock_drag_y = my
+            d.dock_drag_insert = aq_min_i(pos, d.dock_order.len)
+            d.dock_drag_active = false
+            d.dock_drag_remove = false
+            d.dock_press_ms = cur_ms
+            << true
         }
     }
 
@@ -1095,21 +1096,28 @@ pub fn (d $&AqDesktop) on_mouse_move(mx int, my int, btns int) bool {
         << false
     }
 
-    // 0b. Live Left Dock Drag-to-Reorder
-    if (btns & 1) != 0 && d.dock_drag_pos >= 0 {
-        if !d.dock_drag_active && d.dock_reorder && aq_abs_i(my - d.dock_drag_sy) >= 6 {
+    // 0b. Live Left Dock Drag (Reorder, Drag-Up-to-Pin, Drag-Out-to-Remove)
+    if (btns & 1) != 0 && d.dock_drag_pos >= 0 && d.dock_drag_app >= 0 && d.dock_drag_app < AQ_NUM_DOCK_APPS {
+        dock_x := d.dock_bar_x()
+        dock_w := d.dock_bar_w()
+        dock_cx := dock_x + dock_w / 2
+        is_pin := d.is_app_pinned(d.dock_drag_app)
+        if !d.dock_drag_active && (((d.dock_reorder || !is_pin) && aq_abs_i(my - d.dock_drag_sy) >= 6) || aq_abs_i(mx - dock_cx) >= 26) {
             d.dock_drag_active = true
+            d.dock_press_ms = 0
         }
         if d.dock_drag_active {
+            d.dock_drag_x = mx
             d.dock_drag_y = my
+            d.dock_drag_remove = is_pin && mx > dock_x + dock_w + 54
             $ins := 0
             isz := d.dock_item_sz()
-            for pi in 0:8 {
+            for pi in 0:d.dock_order.len {
                 cy := d.dock_slot_y(pi) + isz / 2
                 if my > cy { ins = pi + 1 }
             }
             d.dock_drag_insert = ins
-            d.invalidate_rows(aq_max_i(AQ_MENUBAR_H, d.dock_bar_y() - 24), aq_min_i(aq_h(), d.dock_bar_y() + d.dock_bar_h() + 24))
+            d.invalidate_rows(AQ_MENUBAR_H, aq_h())
             << true
         }
         << false
@@ -1331,7 +1339,7 @@ pub fn (d $&AqDesktop) on_mouse_move(mx int, my int, btns int) bool {
         } else if d.ctx_kind == 4 {
             n_ctx = 8
         }
-        cw := 244
+        cw := 256
         ch := 12 + n_ctx * 28
         cx := aq_clamp_i(d.ctx_x, 12, aq_w() - cw - 12)
         cy := aq_clamp_i(d.ctx_y, AQ_MENUBAR_H + 6, d.work_bottom() - ch - 8)
@@ -1483,9 +1491,9 @@ pub fn (d $&AqDesktop) on_mouse_move(mx int, my int, btns int) bool {
         else if mx >= aq_rx(1072) && mx <= aq_rx(1108) { sig = 124 }
         else { sig = 100 }
     } else if d.dock_is_visible() && mx >= dock_x - 4 && mx <= dock_x + dock_w + 8 && my >= dock_y && my <= dock_y + dock_h {
-        dp := d.dock_pitch()
-        if dp > 0 {
-            sig = 5000 + aq_clamp_i((my - dock_y) / dp, 0, AQ_NUM_DOCK - 1)
+        hit_p := d.dock_hit_slot(mx, my)
+        if hit_p >= 0 {
+            sig = 5001 + hit_p
         } else {
             sig = 5000
         }
@@ -1547,38 +1555,57 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
     d.settings_drag = false
 
     if d.dock_drag_pos >= 0 {
-        from_p := d.dock_drag_pos
+        drag_app := d.dock_drag_app
         was_drag := d.dock_drag_active
+        was_rem := d.dock_drag_remove
         ins_p := d.dock_drag_insert
         d.dock_drag_pos = -1
+        d.dock_drag_app = -1
         d.dock_drag_active = false
-        if was_drag && from_p < 8 {
-            $tgt := ins_p
-            if tgt > from_p { tgt -= 1 }
-            tgt = aq_clamp_i(tgt, 0, 7)
-            if tgt != from_p {
-                moved_id := d.dock_order[from_p]
-                $rest := []int{}
-                for pi in 0:8 {
-                    if pi != from_p { rest.push(d.dock_order[pi]) }
+        d.dock_drag_remove = false
+        d.dock_press_ms = 0
+        if was_drag && drag_app >= 0 && drag_app < AQ_NUM_DOCK_APPS {
+            if was_rem && d.is_app_pinned(drag_app) {
+                d.unpin_dock_app(drag_app)
+            } else if !d.is_app_pinned(drag_app) {
+                drop_limit_y := d.dock_bar_y() + 10 + d.dock_order.len * d.dock_pitch() + 28
+                if my <= drop_limit_y {
+                    d.pin_dock_app_at(drag_app, ins_p)
+                } else {
+                    d.invalidate_scene()
                 }
-                $n_ord := []int{}
-                for ri in 0:rest.len {
-                    if ri == tgt { n_ord.push(moved_id) }
-                    n_ord.push(rest[ri])
+            } else if d.dock_reorder && d.dock_order.len > 1 {
+                from_idx := d.pinned_index_of(drag_app)
+                if from_idx >= 0 {
+                    $tgt := ins_p
+                    if tgt > from_idx { tgt -= 1 }
+                    tgt = aq_clamp_i(tgt, 0, d.dock_order.len - 1)
+                    if tgt != from_idx {
+                        $rest := []int{}
+                        for pi in 0:d.dock_order.len {
+                            if pi != from_idx { rest.push(d.dock_order[pi]) }
+                        }
+                        $n_ord := []int{}
+                        for ri in 0:rest.len {
+                            if ri == tgt { n_ord.push(drag_app) }
+                            n_ord.push(rest[ri])
+                        }
+                        if tgt >= rest.len { n_ord.push(drag_app) }
+                        d.dock_order = []int{}
+                        for di in 0:n_ord.len {
+                            d.dock_order.push(n_ord[di])
+                        }
+                        d.save_desktop_prefs()
+                        d.show_hud(aq_tr(d.is_zh, "Reordered Dock: ", "已调整 Dock 顺序：") + d.dock_label(drag_app))
+                    }
                 }
-                if tgt >= rest.len { n_ord.push(moved_id) }
-                for di in 0:8 {
-                    d.dock_order[di] = n_ord[di]
-                }
-                d.save_desktop_prefs()
-                d.show_hud(aq_tr(d.is_zh, "Reordered Dock: ", "已调整 Dock 顺序：") + d.dock_label(moved_id))
+                d.invalidate_scene()
+            } else {
+                d.invalidate_scene()
             }
-            d.invalidate_scene()
             << true
         }
-        app_id := aq_sel_i(from_p < 8 && from_p < d.dock_order.len, d.dock_order[from_p], 8)
-        d.activate_dock_app(app_id)
+        d.activate_dock_app(drag_app)
         << true
     }
 
@@ -1723,26 +1750,24 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
             d.browser_open_url("file://" + fp, false)
             changed = true
         } else if d.dock_is_visible() && mx >= dock_x - 6 && mx <= dock_x + dock_w + 8 && my >= dock_y && my <= dock_y + dock_h {
-            for pos in 0:8 {
-                sy := d.dock_slot_y(pos)
-                if my >= sy - 3 && my <= sy + isz + 3 {
-                    app_id := d.dock_order[pos]
-                    if app_id == 1 {
-                        d.browser_open_url("file://" + fp, false)
-                        changed = true
-                    } else if app_id == 2 {
-                        if xu_target_os() == 6 {
-                            d.launch_xuos_prompt(d.term_cwd, "cat " + fp)
-                        } else {
-                            d.focus_win(2)
-                            d.exec_term_cmd("cat " + fp)
-                        }
-                        changed = true
-                    } else if app_id == 3 {
-                        d.open_in_xu_editor(fp)
-                        changed = true
+            hit_d := d.dock_hit_slot(mx, my)
+            if hit_d >= 0 {
+                d_slots := d.dock_visible_apps()
+                app_id := d_slots[hit_d]
+                if app_id == 1 {
+                    d.browser_open_url("file://" + fp, false)
+                    changed = true
+                } else if app_id == 2 {
+                    if xu_target_os() == 6 {
+                        d.launch_xuos_prompt(d.term_cwd, "cat " + fp)
+                    } else {
+                        d.focus_win(2)
+                        d.exec_term_cmd("cat " + fp)
                     }
-                    <-
+                    changed = true
+                } else if app_id == 3 {
+                    d.open_in_xu_editor(fp)
+                    changed = true
                 }
             }
         } else if dropped_wid < 0 && aq_is_writable_vfs_path(&fp) {
@@ -1782,6 +1807,17 @@ pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
     d.br.drag_sel = false
     d.cc_drag_slider = 0
     << changed
+}
+
+pub fn (d $&AqDesktop) tick_dock_hold(cur_ms int) bool {
+    if d.dock_drag_pos >= 0 && !d.dock_drag_active && !d.ctx_open && d.dock_press_ms > 0 && cur_ms >= d.dock_press_ms && (cur_ms - d.dock_press_ms) >= 480 {
+        pos := d.dock_drag_pos
+        d.dock_drag_pos = -1
+        d.dock_drag_app = -1
+        d.dock_press_ms = 0
+        << d.open_dock_context_menu(pos)
+    }
+    << false
 }
 
 pub fn (d $&AqDesktop) on_key(raw_eval int) bool {

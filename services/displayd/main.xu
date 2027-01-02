@@ -1232,6 +1232,30 @@ fn displayd_serve_loop() int {
                                 deny_rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
                                 _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
                             }
+                        } else if mode == compositor.WM_MODE_DESTROY_TARGET {
+                            sidx := find_surface_by_id(&surfs, req.surface_id)
+                            if is_shell && sidx >= 0 && surfs[sidx].active && surfs[sidx].surface_id != u32(701) && surfs[sidx].surface_id != u32(777) {
+                                old_ov := shell_overlay_clear()
+                                if old_ov.w > 0 && old_ov.h > 0 {
+                                    _ := composite_clipped_present($&ds, $&dt, &surfs, old_ov, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                }
+                                if focus_sidx == sidx {
+                                    focus_sidx = -1
+                                    focus_sid = u32(0)
+                                }
+                                if drag_sidx == sidx { drag_sidx = -1 }
+                                if last_down_sidx == sidx { last_down_sidx = -1 }
+                                old_b := surfs[sidx].bounds
+                                _ := compositor.scene_remove($&sc, int(surfs[sidx].surface_id))
+                                release_surface_slot($&surfs[sidx])
+                                fallback_focus_after_hide($&surfs, -1, $&focus_sidx, $&focus_sid, $&focus_switches, $&routed_events)
+                                _ := composite_clipped_present($&ds, $&dt, &surfs, old_b, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(1), req.fence_seq)
+                                _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                            } else {
+                                deny_rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                                _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                            }
                         } else if mode == compositor.WM_MODE_ACTIVATE || mode == compositor.WM_MODE_TOGGLE_DOCK || mode == compositor.WM_MODE_MINIMIZE_TARGET {
                             $sidx := -1
                             if mode == compositor.WM_MODE_MINIMIZE_TARGET && req.surface_id == u32(0) {

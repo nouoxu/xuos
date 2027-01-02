@@ -2561,6 +2561,13 @@ fn main() int {
             if aqua.tick_hud() {
                 aqua_dirty = true
             }
+            if aqua.dock_drag_pos >= 0 && !aqua.dock_drag_active && aqua.dock_press_ms > 0 {
+                $hold_ms := time.now() / 1000000
+                if hold_ms <= 0 { hold_ms = 1 }
+                if aqua.tick_dock_hold(hold_ms) {
+                    aqua_dirty = true
+                }
+            }
             if frame_seq % 120 == 0 {
                 st_q := try_read("/proc/stat", "")
                 t_q := parse_stat_field(&st_q, "ticks")

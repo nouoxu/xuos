@@ -723,6 +723,47 @@ fn aq_wm_take_focus_lost() bool {
     << compositor.comp_client_take_focus_lost()
 }
 
+fn aq_xapp_quit_app(dock_app_id int) bool {
+    sid := aq_dock_app_surface_id(dock_app_id)
+    if sid == u32(0) { << false }
+    $found := false
+    unsafe {
+        for i in 0:12 {
+            if g_children[i].active && g_children[i].surface_id == sid {
+                found = true
+                $rep := aq_bytes_to_str(($&g_children[i].reply_buf[0]) as *raw u8, g_children[i].reply_len)
+                aq_xapp_drain_boot(g_children[i].boot_h, $&rep)
+                if rep.len > 0 {
+                    k_str := aq_bytes_to_str(($&g_children[i].key_buf[0]) as *raw u8, g_children[i].key_len)
+                    aq_xapp_push_reply(&k_str, &rep)
+                }
+                if g_children[i].proc_h > 0 {
+                    _ := sys.proc_kill(g_children[i].proc_h, i64(-15))
+                    $ec := i64(0)
+                    _ := sys.proc_wait(g_children[i].proc_h, $&ec, u64(0))
+                    _ := sys.handle_close(g_children[i].proc_h)
+                }
+                if g_children[i].boot_h > 0 { _ := sys.handle_close(g_children[i].boot_h) }
+                g_children[i].active = false
+                g_children[i].key_len = 0
+                g_children[i].bundle_len = 0
+                g_children[i].surface_id = u32(0)
+                g_children[i].proc_h = 0
+                g_children[i].boot_h = 0
+                g_children[i].reply_len = 0
+            }
+        }
+    }
+    if compositor.comp_client_is_active() {
+        $pk := u32(0)
+        $ts := u32(0)
+        res := compositor.comp_client_shell_wm(sid, compositor.WM_MODE_DESTROY_TARGET, 0, 0, 0, 0, $&pk, $&ts)
+        if res > u32(0) { found = true }
+    }
+    _ := aq_wm_refresh_states()
+    << found
+}
+
 fn aq_xapp_cleanup_all() {
     unsafe {
         for i in 0:12 {
