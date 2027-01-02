@@ -1,0 +1,445 @@
+@xuos/xdf
+
+// Shared Anti-Aliased Operate-Mode UI Component Kit (`#xuos/xdf`).
+// Provides rounded geometry, 46px unified headers, cards, inset panels,
+// buttons, icon buttons, badges, segmented tab bars, progress bars,
+// tooltips, and 32px status bars consumed across all XUOS native apps.
+
+#ui/font
+
+pub const BTN_PRIMARY = 0
+pub const BTN_SECONDARY = 1
+pub const BTN_GHOST = 2
+pub const BTN_DANGER = 3
+
+fn rrect_cov4(px int, py int, x int, y int, w int, h int, r int) int {
+    if r <= 0 { << 16 }
+    if px >= x + r && px < x + w - r { << 16 }
+    if py >= y + r && py < y + h - r { << 16 }
+    $cx := x + r
+    if px >= x + w - r { cx = x + w - r }
+    $cy := y + r
+    if py >= y + h - r { cy = y + h - r }
+    rr := f64(r * r)
+    $hits := 0
+    for sy in 0:4 {
+        dy := f64(py) + (f64(sy) + 0.5) * 0.25 - f64(cy)
+        dy2 := dy * dy
+        for sx in 0:4 {
+            dx := f64(px) + (f64(sx) + 0.5) * 0.25 - f64(cx)
+            if dx * dx + dy2 <= rr { hits += 1 }
+        }
+    }
+    << hits
+}
+
+pub fn fill_rrect_clipped(
+    base *raw u32,
+    stride_w int,
+    clip_w int,
+    clip_h int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    rgb int,
+    alpha int
+) {
+    if w <= 0 || h <= 0 || alpha <= 0 { << }
+    $r := rad
+    if r > w / 2 { r = w / 2 }
+    if r > h / 2 { r = h / 2 }
+    if r <= 0 {
+        fill_rect_clipped(base, stride_w, clip_w, clip_h, x, y, w, h, rgb, alpha)
+        <<
+    }
+    x0 := clamp_i(x, 0, clip_w)
+    y0 := clamp_i(y, 0, clip_h)
+    x1 := clamp_i(x + w, 0, clip_w)
+    y1 := clamp_i(y + h, 0, clip_h)
+    if x0 >= x1 || y0 >= y1 { << }
+    // Fast solid middle band (no corner math)
+    mid_y0 := clamp_i(y + r, y0, y1)
+    mid_y1 := clamp_i(y + h - r, mid_y0, y1)
+    if mid_y1 > mid_y0 {
+        fill_rect_clipped(base, stride_w, clip_w, clip_h, x, mid_y0, w, mid_y1 - mid_y0, rgb, alpha)
+    }
+    // Top & bottom corner bands
+    for py in y0:y1 {
+        if py >= mid_y0 && py < mid_y1 { -> }
+        row := py * stride_w
+        inner_x0 := clamp_i(x + r, x0, x1)
+        inner_x1 := clamp_i(x + w - r, inner_x0, x1)
+        if inner_x1 > inner_x0 {
+            fill_rect_clipped(base, stride_w, clip_w, clip_h, inner_x0, py, inner_x1 - inner_x0, 1, rgb, alpha)
+        }
+        for px in x0:inner_x0 {
+            cov := rrect_cov4(px, py, x, y, w, h, r)
+            if cov > 0 {
+                blend_px_rgb(base, row + px, rgb, (alpha * cov + 8) >> 4)
+            }
+        }
+        for px in inner_x1:x1 {
+            cov := rrect_cov4(px, py, x, y, w, h, r)
+            if cov > 0 {
+                blend_px_rgb(base, row + px, rgb, (alpha * cov + 8) >> 4)
+            }
+        }
+    }
+}
+
+pub fn stroke_rrect_clipped(
+    base *raw u32,
+    stride_w int,
+    clip_w int,
+    clip_h int,
+    x int,
+    y int,
+    w int,
+    h int,
+    rad int,
+    rgb int,
+    alpha int
+) {
+    if w <= 2 || h <= 2 || alpha <= 0 { << }
+    $r := rad
+    if r > w / 2 { r = w / 2 }
+    if r > h / 2 { r = h / 2 }
+    if r <= 0 {
+        stroke_rect_clipped(base, stride_w, clip_w, clip_h, x, y, w, h, rgb, alpha)
+        <<
+    }
+    // Straight edges
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x + r, y, w - 2 * r, 1, rgb, alpha)
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x + r, y + h - 1, w - 2 * r, 1, rgb, alpha)
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x, y + r, 1, h - 2 * r, rgb, alpha)
+    fill_rect_clipped(base, stride_w, clip_w, clip_h, x + w - 1, y + r, 1, h - 2 * r, rgb, alpha)
+    // Anti-aliased 1px rounded corner arcs (outer cov - inner cov)
+    x0 := clamp_i(x, 0, clip_w)
+    y0 := clamp_i(y, 0, clip_h)
+    x1 := clamp_i(x + w, 0, clip_w)
+    y1 := clamp_i(y + h, 0, clip_h)
+    ir := r - 1
+    for py in y0:y1 {
+        if py >= y + r && py < y + h - r { -> }
+        row := py * stride_w
+        for px in x0:x1 {
+            if px >= x + r && px < x + w - r { -> }
+            oc := rrect_cov4(px, py, x, y, w, h, r)
+            if oc <= 0 { -> }
+            $ic := 0
+            if ir > 0 && px >= x + 1 && px < x + w - 1 && py >= y + 1 && py < y + h - 1 {
+                ic = rrect_cov4(px, py, x + 1, y + 1, w - 2, h - 2, ir)
+            }
+            ring := oc - ic
+            if ring > 0 {
+                blend_px_rgb(base, row + px, rgb, (alpha * ring + 8) >> 4)
+            }
+        }
+    }
+}
+
+pub fn fill_circle_clipped(
+    base *raw u32,
+    stride_w int,
+    clip_w int,
+    clip_h int,
+    cx int,
+    cy int,
+    rad int,
+    rgb int,
+    alpha int
+) {
+    if rad <= 0 || alpha <= 0 { << }
+    fill_rrect_clipped(base, stride_w, clip_w, clip_h, cx - rad, cy - rad, rad * 2, rad * 2, rad, rgb, alpha)
+}
+
+pub fn draw_app_header(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    title string,
+    title_max_x int
+) {
+    fill_rect_clipped(base, sw, sw, sh, 0, 0, sw, XU_HEADER_H, th.surface, 255)
+    fill_rect_clipped(base, sw, sw, sh, 0, XU_HEADER_H - 1, sw, 1, th.border, 255)
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, 51.0, 14.0, 15.0, th.text, 255, true, title, 48, 0, title_max_x, XU_HEADER_H)
+}
+
+pub fn draw_card(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    x int,
+    y int,
+    w int,
+    h int
+) {
+    fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_lg, th.surface, 255)
+    stroke_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_lg, th.border, 255)
+}
+
+pub fn draw_inset_panel(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    x int,
+    y int,
+    w int,
+    h int,
+    use_canvas bool
+) {
+    bg := sel_i(use_canvas, th.canvas, th.elevated)
+    fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, bg, 255)
+    stroke_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, th.border, 255)
+}
+
+pub fn draw_button(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    x int,
+    y int,
+    w int,
+    h int,
+    label string,
+    variant int,
+    hov bool,
+    disabled bool
+) {
+    $bg := th.elevated
+    $bdr := th.border
+    $fg := th.text
+    $bold := false
+    if disabled {
+        bg = th.subtle
+        bdr = th.border
+        fg = th.muted
+    } else if variant == BTN_PRIMARY {
+        bg = sel_i(hov, th.accent_hover, th.accent)
+        bdr = bg
+        fg = th.on_accent
+        bold = true
+    } else if variant == BTN_DANGER {
+        bg = sel_i(hov, th.danger, th.danger_soft)
+        bdr = th.danger
+        fg = sel_i(hov, 0xFFFFFF, th.danger)
+        bold = true
+    } else if variant == BTN_GHOST {
+        bg = sel_i(hov, th.elevated, th.surface)
+        bdr = sel_i(hov, th.border, th.surface)
+        fg = sel_i(hov, th.text, th.muted)
+    } else {
+        bg = sel_i(hov, th.subtle, th.elevated)
+        bdr = sel_i(hov, th.ctrl_border, th.border)
+        fg = th.text
+    }
+    if variant != BTN_GHOST || hov {
+        fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, bg, 255)
+        if variant != BTN_PRIMARY || disabled {
+            stroke_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, bdr, 255)
+        }
+    }
+    tw := text_width(fstack, atl, 12.6, &label)
+    $tx := f64(x) + (f64(w) - tw) * 0.5
+    if tx < f64(x + 8) { tx = f64(x + 8) }
+    ty := f64(y) + f64(h - 14) * 0.5 - 1.5
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, tx, ty, 12.6, fg, 255, bold, label, x + 4, y + 2, x + w - 4, y + h - 2)
+}
+
+pub fn draw_icon_button(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    x int,
+    y int,
+    w int,
+    h int,
+    glyph string,
+    active bool,
+    hov bool
+) {
+    $bg := th.elevated
+    $bdr := th.border
+    $fg := th.muted
+    if active {
+        bg = th.accent_soft
+        bdr = th.accent
+        fg = th.accent
+    } else if hov {
+        bg = th.subtle
+        bdr = th.ctrl_border
+        fg = th.text
+    }
+    fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, bg, 255)
+    stroke_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, bdr, 255)
+    gw := text_width(fstack, atl, 14.5, &glyph)
+    gx := f64(x) + (f64(w) - gw) * 0.5
+    gy := f64(y) + f64(h - 15) * 0.5 - 1.0
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, gx, gy, 14.5, fg, 255, false, glyph, x + 2, y + 2, x + w - 2, y + h - 2)
+}
+
+pub fn draw_badge(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    x int,
+    y int,
+    h int,
+    label string,
+    fg_rgb int,
+    bg_rgb int
+) int {
+    tw := int(text_width(fstack, atl, 11.2, &label) + 0.5)
+    w := tw + 18
+    fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_sm, bg_rgb, 255)
+    stroke_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_sm, fg_rgb, 90)
+    ty := f64(y) + f64(h - 12) * 0.5 - 1.0
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, f64(x + 9), ty, 11.2, fg_rgb, 255, true, label, x + 2, y, x + w - 2, y + h)
+    << w
+}
+
+pub fn draw_progress_bar(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    x int,
+    y int,
+    w int,
+    h int,
+    pct int,
+    fill_rgb int
+) {
+    fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_sm, th.elevated, 255)
+    stroke_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_sm, th.border, 255)
+    cp := clamp_i(pct, 0, 100)
+    if cp > 0 && w > 4 {
+        fw := clamp_i(((w - 2) * cp) / 100, th.radius_sm * 2, w - 2)
+        fill_rrect_clipped(base, sw, sw, sh, x + 1, y + 1, fw, h - 2, clamp_i(th.radius_sm - 1, 2, h / 2), fill_rgb, 255)
+    }
+}
+
+pub fn draw_segmented_frame(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    x int,
+    y int,
+    w int,
+    h int
+) {
+    fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, th.elevated, 255)
+    stroke_rrect_clipped(base, sw, sw, sh, x, y, w, h, th.radius_md, th.border, 255)
+}
+
+pub fn draw_segmented_item(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    x int,
+    y int,
+    w int,
+    h int,
+    label string,
+    selected bool,
+    hov bool
+) {
+    if selected {
+        fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, clamp_i(th.radius_md - 2, 3, 10), th.accent, 255)
+    } else if hov {
+        fill_rrect_clipped(base, sw, sw, sh, x, y, w, h, clamp_i(th.radius_md - 2, 3, 10), th.subtle, 255)
+    }
+    fg := sel_i(selected, th.on_accent, sel_i(hov, th.text, th.muted))
+    tw := text_width(fstack, atl, 12.2, &label)
+    $tx := f64(x) + (f64(w) - tw) * 0.5
+    if tx < f64(x + 8) { tx = f64(x + 8) }
+    ty := f64(y) + f64(h - 13) * 0.5 - 1.5
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, tx, ty, 12.2, fg, 255, selected, label, x + 4, y, x + w - 4, y + h)
+}
+
+pub fn draw_status_bar(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    mfstack &font.FontStack,
+    matl $&font.GlyphAtlas,
+    dot_rgb int,
+    left_msg string,
+    right_meta string
+) {
+    sy := sh - XU_STATUS_H
+    fill_rect_clipped(base, sw, sw, sh, 0, sy, sw, XU_STATUS_H, th.surface, 255)
+    fill_rect_clipped(base, sw, sw, sh, 0, sy, sw, 1, th.border, 255)
+    fill_circle_clipped(base, sw, sw, sh, 20, sy + XU_STATUS_H / 2, 4, dot_rgb, 255)
+    rw := int(text_width(mfstack, matl, 11.4, &right_meta) + 0.5)
+    $split_x := sw - rw - 34
+    if split_x < 240 { split_x = 240 }
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, 32.0, f64(sy + 8), 11.6, th.muted, 255, false, left_msg, 30, sy + 2, split_x, sh - 2)
+    draw_text_clipped(base, sw, sw, sh, mfstack, matl, f64(sw - rw - 16), f64(sy + 9), 11.4, th.muted, 255, false, right_meta, split_x + 4, sy + 2, sw - 12, sh - 2)
+}
+
+pub fn draw_status_bar_single(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    dot_rgb int,
+    left_msg string,
+    right_meta string
+) {
+    sy := sh - XU_STATUS_H
+    fill_rect_clipped(base, sw, sw, sh, 0, sy, sw, XU_STATUS_H, th.surface, 255)
+    fill_rect_clipped(base, sw, sw, sh, 0, sy, sw, 1, th.border, 255)
+    fill_circle_clipped(base, sw, sw, sh, 20, sy + XU_STATUS_H / 2, 4, dot_rgb, 255)
+    rw := int(text_width(fstack, atl, 11.4, &right_meta) + 0.5)
+    $split_x := sw - rw - 34
+    if split_x < 240 { split_x = 240 }
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, 32.0, f64(sy + 8), 11.6, th.muted, 255, false, left_msg, 30, sy + 2, split_x, sh - 2)
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, f64(sw - rw - 16), f64(sy + 9), 11.4, th.muted, 255, false, right_meta, split_x + 4, sy + 2, sw - 12, sh - 2)
+}
+
+pub fn draw_tooltip(
+    base *raw u32,
+    sw int,
+    sh int,
+    th &XuTheme,
+    fstack &font.FontStack,
+    atl $&font.GlyphAtlas,
+    anchor_x int,
+    y int,
+    txt string
+) {
+    if txt.len == 0 { << }
+    tw := int(text_width(fstack, atl, 11.4, &txt) + 0.5) + 18
+    th_h := 26
+    tx := clamp_i(anchor_x - tw / 2, 10, sw - tw - 10)
+    fill_rrect_clipped(base, sw, sw, sh, tx, y + 2, tw, th_h, th.radius_md, 0x000000, sel_i(th.dark, 96, 36))
+    fill_rrect_clipped(base, sw, sw, sh, tx, y, tw, th_h, th.radius_md, th.elevated, 255)
+    stroke_rrect_clipped(base, sw, sw, sh, tx, y, tw, th_h, th.radius_md, th.border, 255)
+    draw_text_clipped(base, sw, sw, sh, fstack, atl, f64(tx + 9), f64(y + 6), 11.4, th.text, 255, false, txt, tx + 2, y, tx + tw - 2, y + th_h)
+}

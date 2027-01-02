@@ -10,9 +10,9 @@ $freestanding
 #core/sync
 #core/virtio
 #xuos/drivers
-#xuos/hal
 #xuos/hal/pmm
 #xuos/xkernel
+#xuos/xucore
 rv64hal #xuos/arch/riscv64/hal
 rv64drv #xuos/arch/riscv64/drivers
 
@@ -62,21 +62,7 @@ fn rv64_kerr(err int) u64 {
 }
 
 fn rv64_drv_resolve(drv_h u64, req_rights u8, out_hid *raw u16) int {
-    if drv_h == u64(0) || drv_h > u64(0x7FFFFFFF) || (out_hid as usize) == usize(0) {
-        << xkernel.KERR_BAD_HANDLE
-    }
-    $oid := u32(0)
-    $rc := xkernel.KERR_OK
-    unsafe {
-        rc = xkernel.syscall_resolve_drvhost_retain(int(drv_h), req_rights, ($&oid) as *raw u32)
-    }
-    if rc != xkernel.KERR_OK { << rc }
-    if oid == u32(0) || oid > u32(0xFFFF) {
-        xkernel.cap_release_object(xkernel.OBJ_DRVHOST, oid)
-        << xkernel.KERR_BAD_HANDLE
-    }
-    unsafe { *out_hid = u16(oid) }
-    << xkernel.KERR_OK
+    << xucore.xucore_drv_resolve_handle(drv_h, req_rights, out_hid)
 }
 
 fn rv64_drv_free_dma_slot(idx int, unmap_user bool) {
@@ -559,202 +545,18 @@ fn rv64_drv_dma_sync(drv_h u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
     << res
 }
 
-fn rv64_drv_pci_cfg(drv_h u64, bdf u64, reg_off u64, is_write u64, val u64) u64 {
-    if reg_off >= u64(256) || (reg_off & u64(3)) != u64(0) {
-        << rv64_kerr(xkernel.KERR_INVALID_ARG)
-    }
-    $req_rights := xkernel.RIGHT_READ
-    if is_write != u64(0) {
-        req_rights = xkernel.RIGHT_READ | xkernel.RIGHT_WRITE
-    }
-    $hid := u16(0)
-    unsafe {
-        rc := rv64_drv_resolve(drv_h, req_rights, ($&hid) as *raw u16)
-        if rc != xkernel.KERR_OK { << rv64_kerr(rc) }
-    }
-    $res := rv64_kerr(xkernel.KERR_ACCESS_DENIED)
-    if drivers.global_drvhost_has_right(hid, drivers.DRV_CAP_RIGHT_PCI_CFG) &&
-       drivers.global_drvhost_validate_pci_bdf(hid, u32(bdf & u64(0xFFFFFFFF))) {
-        bus := u8((bdf >> u64(16)) & u64(0xFF))
-        dev := u8((bdf >> u64(8)) & u64(0x1F))
-        func := u8(bdf & u64(7))
-        off := u16(reg_off & u64(0xFC))
-        if is_write != u64(0) {
-            $allow_w := off == u16(0x04) || off >= u16(0x40)
-            if off == u16(0x04) && (val & u64(0x0004)) != u64(0) &&
-               !drivers.global_drvhost_has_right(hid, drivers.DRV_CAP_RIGHT_DMA_BUS_DIRECT) {
-                allow_w = false
-            }
-            hdr_reg := u64(hal.hal_pci_cfg_r32(bus, dev, func, u16(0x0C)))
-            hdr_type := (hdr_reg >> u64(16)) & u64(0x7F)
-            if hdr_type == u64(1) && off >= u16(0x18) && off <= u16(0x3C) {
-                allow_w = false
-            }
-            if allow_w {
-                hal.hal_pci_cfg_w32(bus, dev, func, off, u32(val & u64(0xFFFFFFFF)))
-                res = u64(0)
-            }
-        } else {
-            res = u64(hal.hal_pci_cfg_r32(bus, dev, func, off))
-        }
-    }
-    xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-    << res
-}
-
-fn rv64_drv_proxy_reg(drv_h u64, dev_class u64, chan_h u64, name_uptr u64, name_len u64) u64 {
-    if (dev_class & 0xFFFFFFFFFFFFFF00u64) != u64(0) {
-        << rv64_kerr(xkernel.KERR_INVALID_ARG)
-    }
-    raw_cls := u8(dev_class & u64(0xFF))
-    cls := raw_cls & drivers.DRV_PROXY_CLASS_MASK
-    if cls == u8(0) || cls > u8(16) || name_len == u64(0) || name_len > u64(24) || name_uptr == u64(0) {
-        << rv64_kerr(xkernel.KERR_INVALID_ARG)
-    }
-    $hid := u16(0)
-    unsafe {
-        rc := rv64_drv_resolve(drv_h, xkernel.RIGHT_WRITE, ($&hid) as *raw u16)
-        if rc != xkernel.KERR_OK { << rv64_kerr(rc) }
-    }
-    want_live := (raw_cls & drivers.DRV_PROXY_LIVE_FLAG) != u8(0)
-    $ep_id := u32(0)
-    $live_ep := u32(0)
-    $nbuf := [24]u8{}
-    $res := rv64_kerr(xkernel.KERR_ACCESS_DENIED)
-    unsafe {
-        crc := xkernel.syscall_resolve_channel(int(chan_h), xkernel.RIGHT_READ | xkernel.RIGHT_WRITE, ($&ep_id) as *raw u32)
-        if crc != xkernel.KERR_OK {
-            res = rv64_kerr(crc)
-        } else if want_live && !xkernel.chan_retain_ep(ep_id) {
-            res = rv64_kerr(xkernel.KERR_BAD_HANDLE)
-        } else {
-            if want_live {
-                live_ep = ep_id
-            }
-            if !rv64_copy_from_user(($&nbuf[0]) as *raw u8, name_uptr, usize(name_len)) {
-                if live_ep != u32(0) {
-                    xkernel.chan_release_ep(live_ep)
-                }
-                res = rv64_kerr(xkernel.KERR_BAD_ADDRESS)
-            } else {
-                pidx := drivers.global_drvhost_proxy_register_ep_raw(hid, raw_cls, u32(chan_h), live_ep, ($&nbuf[0]) as *raw u8, int(name_len))
-                if pidx < 0 {
-                    if live_ep != u32(0) {
-                        xkernel.chan_release_ep(live_ep)
-                    }
-                    res = rv64_kerr(xkernel.KERR_ACCESS_DENIED)
-                } else {
-                    res = u64(pidx)
-                }
-            }
-        }
-    }
-    xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-    << res
-}
-
 pub fn rv64_drvhost_syscall_dispatch(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64) u64 {
     if nr == xkernel.XU_SYS_DRV_MAP_MMIO { << rv64_drv_map_mmio(a0, a1, a2) }
     if nr == xkernel.XU_SYS_DRV_UNMAP_MMIO { << rv64_drv_unmap_mmio(a0, a1, a2) }
     if nr == xkernel.XU_SYS_DRV_ALLOC_DMA { << rv64_drv_alloc_dma(a0, a1, a2, a3) }
     if nr == xkernel.XU_SYS_DRV_FREE_DMA { << rv64_drv_free_dma(a0, a1) }
     if nr == xkernel.XU_SYS_DRV_DMA_SYNC { << rv64_drv_dma_sync(a0, a1, a2, a3, a4) }
-    if nr == xkernel.XU_SYS_DRV_PCI_CFG { << rv64_drv_pci_cfg(a0, a1, a2, a3, a4) }
-    if nr == xkernel.XU_SYS_DRV_PROXY_REG { << rv64_drv_proxy_reg(a0, a1, a2, a3, a4) }
-    if nr == xkernel.XU_SYS_DRV_HEARTBEAT {
-        $hid := u16(0)
-        unsafe {
-            rc := rv64_drv_resolve(a0, xkernel.RIGHT_READ, ($&hid) as *raw u16)
-            if rc != xkernel.KERR_OK { << rv64_kerr(rc) }
-        }
-        $res := rv64_kerr(xkernel.KERR_ACCESS_DENIED)
-        if drivers.global_drvhost_heartbeat(hid, rv64hal.trap_ticks()) {
-            res = u64(0)
-        }
-        xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-        << res
-    }
-    if nr == xkernel.XU_SYS_DRV_INFO {
-        $hid := u16(0)
-        unsafe {
-            rc := rv64_drv_resolve(a0, xkernel.RIGHT_READ, ($&hid) as *raw u16)
-            if rc != xkernel.KERR_OK { << rv64_kerr(rc) }
-        }
-        $ent := drivers.empty_host_entry()
-        $res := rv64_kerr(xkernel.KERR_NOT_FOUND)
-        if drivers.global_drvhost_get_by_id(hid, $&ent) && !ent.revoked {
-            if a1 != u64(0) {
-                $dn := drivers.empty_device_node()
-                $bdf := u32(0)
-                if drivers.global_devmgr_get_device_by_id(ent.dev_id, $&dn) {
-                    bdf = dn.bus_addr
-                }
-                $info := xkernel.XuDrvHostInfo{
-                    mmio_base: ent.grant.mmio_base,
-                    mmio_size: ent.grant.mmio_size,
-                    rights: ent.grant.rights,
-                    pci_bdf: bdf,
-                    host_id: ent.host_id,
-                    dev_id: ent.dev_id,
-                    irq_vec: ent.grant.irq_vec,
-                    state: ent.state,
-                    isolation: ent.isolation
-                }
-                unsafe {
-                    if rv64_copy_to_user(a1, ($&info) as *raw u8, usize(sizeof(xkernel.XuDrvHostInfo))) {
-                        res = u64(0)
-                    } else {
-                        res = rv64_kerr(xkernel.KERR_BAD_ADDRESS)
-                    }
-                }
-            } else {
-                res = (u64(ent.dev_id) << u64(32)) | u64(ent.state)
-            }
-        }
-        xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-        << res
-    }
-    if nr == xkernel.XU_SYS_DRV_IRQ_ACK {
-        if a1 == u64(0) || a1 > u64(0xFFFF) {
-            << rv64_kerr(xkernel.KERR_INVALID_ARG)
-        }
-        $hid := u16(0)
-        unsafe {
-            rc := rv64_drv_resolve(a0, xkernel.RIGHT_WAIT, ($&hid) as *raw u16)
-            if rc != xkernel.KERR_OK { << rv64_kerr(rc) }
-        }
-        $res := rv64_kerr(xkernel.KERR_ACCESS_DENIED)
-        if drivers.global_drvhost_validate_irq(hid, u16(a1)) {
-            res = u64(xkernel.waitset_irq_seq(u32(a1)))
-        }
-        xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-        << res
-    }
-    if nr == xkernel.XU_SYS_DRV_IRQ_BIND {
-        if a2 == u64(0) || a2 > u64(0xFFFF) {
-            << rv64_kerr(xkernel.KERR_INVALID_ARG)
-        }
-        $hid := u16(0)
-        $ws_id := u32(0)
-        unsafe {
-            rc := rv64_drv_resolve(a0, xkernel.RIGHT_WAIT, ($&hid) as *raw u16)
-            if rc != xkernel.KERR_OK { << rv64_kerr(rc) }
-            if !drivers.global_drvhost_validate_irq(hid, u16(a2)) {
-                xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-                << rv64_kerr(xkernel.KERR_ACCESS_DENIED)
-            }
-            wrc := xkernel.syscall_resolve_waitset_write_retain(int(a1), ($&ws_id) as *raw u32)
-            if wrc != xkernel.KERR_OK {
-                xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-                << rv64_kerr(wrc)
-            }
-        }
-        ws := xkernel.waitset_ref(ws_id)
-        bind_rc := ws.bind_irq(u32(a2), a3)
-        xkernel.cap_release_object(xkernel.OBJ_WAITSET, ws_id)
-        xkernel.cap_release_object(xkernel.OBJ_DRVHOST, u32(hid))
-        << rv64_kerr(bind_rc)
-    }
+    if nr == xkernel.XU_SYS_DRV_PCI_CFG { << xucore.xucore_drv_sys_pci_cfg(a0, a1, a2, a3, a4, false) }
+    if nr == xkernel.XU_SYS_DRV_PROXY_REG { << xucore.xucore_drv_sys_proxy_reg_cb(a0, a1, a2, a3, a4, rv64_active_aspace() != u64(0), rv64_copy_from_user) }
+    if nr == xkernel.XU_SYS_DRV_HEARTBEAT { << xucore.xucore_drv_sys_heartbeat(a0, rv64hal.trap_ticks()) }
+    if nr == xkernel.XU_SYS_DRV_INFO { << xucore.xucore_drv_sys_info_cb(a0, a1, rv64_active_aspace() != u64(0), rv64_copy_to_user) }
+    if nr == xkernel.XU_SYS_DRV_IRQ_ACK { << xucore.xucore_drv_sys_irq_ack(a0, a1) }
+    if nr == xkernel.XU_SYS_DRV_IRQ_BIND { << xucore.xucore_drv_sys_irq_bind(a0, a1, a2, a3) }
     << rv64_kerr(xkernel.KERR_INVALID_ARG)
 }
 

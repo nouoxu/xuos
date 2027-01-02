@@ -116,6 +116,10 @@ fn net_native_tcp_handle() int {
     << -1
 }
 
+fn net_native_netd_dhcp_renew() bool {
+    << false
+}
+
 fn sys_native_telemetry(kind int) string {
     _ := kind
     << ""
@@ -246,3 +250,35 @@ fn audit_native_status(out_tot $&int, out_den $&int) bool {
     *out_den = 0
     << false
 }
+
+fn aq_async_wm_set_enabled(on bool) { _ := on }
+fn aq_async_wm_is_enabled() bool { << false }
+fn aq_xapp_poll_children() bool { << false }
+fn aq_xapp_pop_reply(out_key $&string, out_reply $&string) bool {
+    *out_key = ""
+    *out_reply = ""
+    << false
+}
+fn aq_xapp_launch_or_activate(bundle &string, app_key &string, msg &string, toggle_if_top bool) int {
+    _ := bundle
+    _ := app_key
+    _ := msg
+    _ := toggle_if_top
+    << -1
+}
+fn aq_wm_minimize_dock_app(dock_app_id int) bool {
+    _ := dock_app_id
+    << false
+}
+fn aq_wm_dock_app_state(dock_app_id int) int {
+    _ := dock_app_id
+    << 0
+}
+fn aq_wm_sync_overlay(x0 int, y0 int, x1 int, y1 int) {
+    _ := x0
+    _ := y0
+    _ := x1
+    _ := y1
+}
+fn aq_wm_take_focus_lost() bool { << false }
+fn aq_xapp_cleanup_all() {}

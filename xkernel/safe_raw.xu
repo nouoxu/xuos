@@ -1,0 +1,263 @@
+@xuos/xkernel
+$freestanding
+
+#core/mem
+
+// Audited, null- and bounds-checked freestanding raw-memory and KVA helpers.
+// Centralizes pointer-width dereference and byte-copy trust boundaries so
+// sibling `@xuos/xkernel` modules keep raw pointer operations encapsulated.
+// Note: `PAGE_BYTES` is declared in `xkernel/error.xu`.
+
+fn raw_is_null(p *raw u8) bool {
+    << (p as usize) == usize(0)
+}
+
+fn raw_zero(dst *raw u8, len int) {
+    if raw_is_null(dst) || len <= 0 {
+        <<
+    }
+    unsafe {
+        mem.memset(dst, u8(0), len)
+    }
+}
+
+fn raw_copy(dst *raw u8, src *raw u8, len int) {
+    if raw_is_null(dst) || raw_is_null(src) || len <= 0 {
+        <<
+    }
+    unsafe {
+        mem.memcpy(dst, src, len)
+    }
+}
+
+fn raw_eq(a *raw u8, b *raw u8, len int) bool {
+    if len == 0 {
+        << true
+    }
+    if len < 0 || raw_is_null(a) || raw_is_null(b) {
+        << false
+    }
+    unsafe {
+        << mem.memcmp(a, b, len) == 0
+    }
+}
+
+fn raw_rd8(base *raw u8, off int) u8 {
+    if raw_is_null(base) || off < 0 {
+        << u8(0)
+    }
+    unsafe {
+        << *(((base as usize) + usize(off)) as *raw u8)
+    }
+}
+
+fn raw_wr8(base *raw u8, off int, v u8) {
+    if raw_is_null(base) || off < 0 {
+        <<
+    }
+    unsafe {
+        *(((base as usize) + usize(off)) as *raw u8) = v
+    }
+}
+
+fn raw_wr_u16(dst *raw u16, v u16) {
+    if (dst as usize) == usize(0) {
+        <<
+    }
+    unsafe {
+        *dst = v
+    }
+}
+
+fn raw_wr_u32(dst *raw u32, v u32) {
+    if (dst as usize) == usize(0) {
+        <<
+    }
+    unsafe {
+        *dst = v
+    }
+}
+
+fn raw_wr_u64(dst *raw u64, v u64) {
+    if (dst as usize) == usize(0) {
+        <<
+    }
+    unsafe {
+        *dst = v
+    }
+}
+
+fn raw_wr_int(dst *raw int, v int) {
+    if (dst as usize) == usize(0) {
+        <<
+    }
+    unsafe {
+        *dst = v
+    }
+}
+
+fn raw_wr_bool(dst *raw bool, v bool) {
+    if (dst as usize) == usize(0) {
+        <<
+    }
+    unsafe {
+        *dst = v
+    }
+}
+
+fn raw_copy_cstr(dst *raw u8, dst_cap int, src *raw u8, src_len int) int {
+    if raw_is_null(dst) || dst_cap <= 0 {
+        << 0
+    }
+    $n := src_len
+    if n < 0 || raw_is_null(src) {
+        n = 0
+    }
+    if n >= dst_cap {
+        n = dst_cap - 1
+    }
+    if n > 0 {
+        raw_copy(dst, src, n)
+    }
+    raw_wr8(dst, n, u8(0))
+    << n
+}
+
+fn raw_copy_lit(dst *raw u8, dst_cap int, lit &string) int {
+    if raw_is_null(dst) || dst_cap <= 0 {
+        << 0
+    }
+    $n := lit.len
+    if n >= dst_cap {
+        n = dst_cap - 1
+    }
+    $i := 0
+    while i < n {
+        raw_wr8(dst, i, u8(lit[i] & 255))
+        i += 1
+    }
+    raw_wr8(dst, n, u8(0))
+    << n
+}
+
+fn raw_write_lit(dst *raw u8, dst_cap int, lit &string) int {
+    if raw_is_null(dst) || dst_cap <= 0 {
+        << 0
+    }
+    $n := lit.len
+    if n > dst_cap {
+        n = dst_cap
+    }
+    $i := 0
+    while i < n {
+        raw_wr8(dst, i, u8(lit[i] & 255))
+        i += 1
+    }
+    << n
+}
+
+fn raw_eq_lit(p *raw u8, len int, lit &string) bool {
+    if raw_is_null(p) || len != lit.len {
+        << false
+    }
+    $i := 0
+    while i < len {
+        if int(raw_rd8(p, i)) != (lit[i] & 255) {
+            << false
+        }
+        i += 1
+    }
+    << true
+}
+
+fn raw_starts_with_lit(p *raw u8, len int, pfx &string) bool {
+    if raw_is_null(p) || len < pfx.len {
+        << false
+    }
+    $i := 0
+    while i < pfx.len {
+        if int(raw_rd8(p, i)) != (pfx[i] & 255) {
+            << false
+        }
+        i += 1
+    }
+    << true
+}
+
+fn kva_zero_page(kva u64) {
+    if kva == u64(0) {
+        <<
+    }
+    raw_zero(usize(kva) as *raw u8, PAGE_BYTES)
+}
+
+fn kva_rd8(kva u64, off int) u8 {
+    if kva == u64(0) || off < 0 {
+        << u8(0)
+    }
+    << raw_rd8(usize(kva) as *raw u8, off)
+}
+
+fn kva_wr8(kva u64, off int, v u8) {
+    if kva == u64(0) || off < 0 {
+        <<
+    }
+    raw_wr8(usize(kva) as *raw u8, off, v)
+}
+
+fn kva_rd_u32(kva u64, off int) u32 {
+    if kva == u64(0) || off < 0 {
+        << u32(0)
+    }
+    unsafe {
+        << *(usize(kva + u64(off)) as *raw u32)
+    }
+}
+
+fn kva_wr_u32(kva u64, off int, v u32) {
+    if kva == u64(0) || off < 0 {
+        <<
+    }
+    unsafe {
+        *(usize(kva + u64(off)) as *raw u32) = v
+    }
+}
+
+fn kva_rd_u64(kva u64, off int) u64 {
+    if kva == u64(0) || off < 0 {
+        << u64(0)
+    }
+    unsafe {
+        << *(usize(kva + u64(off)) as *raw u64)
+    }
+}
+
+fn kva_wr_u64(kva u64, off int, v u64) {
+    if kva == u64(0) || off < 0 {
+        <<
+    }
+    unsafe {
+        *(usize(kva + u64(off)) as *raw u64) = v
+    }
+}
+
+fn kva_copy_in(kva u64, off int, src *raw u8, len int) {
+    if kva == u64(0) || off < 0 || len <= 0 || raw_is_null(src) {
+        <<
+    }
+    raw_copy(usize(kva + u64(off)) as *raw u8, src, len)
+}
+
+fn kva_copy_out(kva u64, off int, dst *raw u8, len int) {
+    if kva == u64(0) || off < 0 || len <= 0 || raw_is_null(dst) {
+        <<
+    }
+    raw_copy(dst, usize(kva + u64(off)) as *raw u8, len)
+}
+
+fn kva_copy(dst_kva u64, dst_off int, src_kva u64, src_off int, len int) {
+    if dst_kva == u64(0) || src_kva == u64(0) || dst_off < 0 || src_off < 0 || len <= 0 {
+        <<
+    }
+    raw_copy(usize(dst_kva + u64(dst_off)) as *raw u8, usize(src_kva + u64(src_off)) as *raw u8, len)
+}

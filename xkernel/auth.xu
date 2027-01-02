@@ -14,7 +14,6 @@ $freestanding
 //   - Boot defaults to unlocked `admin` session so non-interactive verification stays compatible
 //     switching to `standard`/`guest` or locking enforces strict privilege separation.
 
-#core/mem
 #core/sync
 
 pub const AUTH_MAX_USERS = 8
@@ -111,11 +110,11 @@ fn auth_rotr32(x u32, n u32) u32 {
 }
 
 fn auth_rd_u8(p *raw u8, i int) u8 {
-    unsafe { << *(((p as usize) + usize(i)) as *raw u8) }
+    << raw_rd8(p, i)
 }
 
 fn auth_wr_u8(p *raw u8, i int, v u8) {
-    unsafe { *(((p as usize) + usize(i)) as *raw u8) = v }
+    raw_wr8(p, i, v)
 }
 
 fn auth_wr_be32(p *raw u8, off int, v u32) {
@@ -126,8 +125,7 @@ fn auth_wr_be32(p *raw u8, off int, v u32) {
 }
 
 fn auth_zero_buf(p *raw u8, n int) {
-    if (p as usize) == usize(0) || n <= 0 { << }
-    unsafe { mem.memset(p, u8(0), n) }
+    raw_zero(p, n)
 }
 
 fn auth_sha256_compress(state *raw u32, block *raw u8) {
@@ -188,7 +186,7 @@ fn auth_sha256_compress(state *raw u32, block *raw u8) {
         *(((state as usize) + usize(24)) as *raw u32) = *(((state as usize) + usize(24)) as *raw u32) + g
         *(((state as usize) + usize(28)) as *raw u32) = *(((state as usize) + usize(28)) as *raw u32) + h
     }
-    unsafe { auth_zero_buf(($&w[0]) as *raw u8, 256) }
+    auth_zero_buf(($&w[0]) as *raw u8, 256)
 }
 
 pub fn auth_sha256(data *raw u8, len int, out32 *raw u8) {
@@ -200,43 +198,41 @@ pub fn auth_sha256(data *raw u8, len int, out32 *raw u8) {
     $n := len
     if n < 0 || (data as usize) == usize(0) { n = 0 }
     $off := 0
-    unsafe {
-        sp := ($&st[0]) as *raw u32
-        while n - off >= 64 {
-            auth_sha256_compress(sp, ((data as usize) + usize(off)) as *raw u8)
-            off += 64
-        }
-        $blk := [64]u8{}
-        bp := ($&blk[0]) as *raw u8
-        rem := n - off
-        $i := 0
-        while i < rem {
-            blk[i] = auth_rd_u8(data, off + i)
-            i += 1
-        }
-        blk[rem] = u8(0x80)
-        if rem >= 56 {
-            auth_sha256_compress(sp, bp)
-            auth_zero_buf(bp, 64)
-        }
-        bit_len := u64(n) * u64(8)
-        blk[56] = u8((bit_len >> u64(56)) & u64(0xFF))
-        blk[57] = u8((bit_len >> u64(48)) & u64(0xFF))
-        blk[58] = u8((bit_len >> u64(40)) & u64(0xFF))
-        blk[59] = u8((bit_len >> u64(32)) & u64(0xFF))
-        blk[60] = u8((bit_len >> u64(24)) & u64(0xFF))
-        blk[61] = u8((bit_len >> u64(16)) & u64(0xFF))
-        blk[62] = u8((bit_len >> u64(8)) & u64(0xFF))
-        blk[63] = u8(bit_len & u64(0xFF))
+    sp := ($&st[0]) as *raw u32
+    while n - off >= 64 {
+        auth_sha256_compress(sp, ((data as usize) + usize(off)) as *raw u8)
+        off += 64
+    }
+    $blk := [64]u8{}
+    bp := ($&blk[0]) as *raw u8
+    rem := n - off
+    $i := 0
+    while i < rem {
+        blk[i] = auth_rd_u8(data, off + i)
+        i += 1
+    }
+    blk[rem] = u8(0x80)
+    if rem >= 56 {
         auth_sha256_compress(sp, bp)
         auth_zero_buf(bp, 64)
     }
+    bit_len := u64(n) * u64(8)
+    blk[56] = u8((bit_len >> u64(56)) & u64(0xFF))
+    blk[57] = u8((bit_len >> u64(48)) & u64(0xFF))
+    blk[58] = u8((bit_len >> u64(40)) & u64(0xFF))
+    blk[59] = u8((bit_len >> u64(32)) & u64(0xFF))
+    blk[60] = u8((bit_len >> u64(24)) & u64(0xFF))
+    blk[61] = u8((bit_len >> u64(16)) & u64(0xFF))
+    blk[62] = u8((bit_len >> u64(8)) & u64(0xFF))
+    blk[63] = u8(bit_len & u64(0xFF))
+    auth_sha256_compress(sp, bp)
+    auth_zero_buf(bp, 64)
     $wi := 0
     while wi < 8 {
         auth_wr_be32(out32, wi * 4, st[wi])
         wi += 1
     }
-    unsafe { auth_zero_buf(($&st[0]) as *raw u8, 32) }
+    auth_zero_buf(($&st[0]) as *raw u8, 32)
 }
 
 fn auth_hmac_finish(kpad *raw u8, opad *raw u8, inner_hash *raw u8, out32 *raw u8) {
@@ -251,10 +247,8 @@ fn auth_hmac_finish(kpad *raw u8, opad *raw u8, inner_hash *raw u8, out32 *raw u
         outer[64 + j] = auth_rd_u8(inner_hash, j)
         j += 1
     }
-    unsafe {
-        auth_sha256(($&outer[0]) as *raw u8, 96, out32)
-        auth_zero_buf(($&outer[0]) as *raw u8, 96)
-    }
+    auth_sha256(($&outer[0]) as *raw u8, 96, out32)
+    auth_zero_buf(($&outer[0]) as *raw u8, 96)
     _ := kpad
 }
 
@@ -263,15 +257,13 @@ pub fn auth_hmac_sha256(key *raw u8, klen int, msg *raw u8, mlen int, out32 *raw
     $kblk := [64]u8{}
     $kn := klen
     if kn < 0 || (key as usize) == usize(0) { kn = 0 }
-    unsafe {
-        if kn > 64 {
-            auth_sha256(key, kn, ($&kblk[0]) as *raw u8)
-        } else {
-            $i := 0
-            while i < kn {
-                kblk[i] = auth_rd_u8(key, i)
-                i += 1
-            }
+    if kn > 64 {
+        auth_sha256(key, kn, ($&kblk[0]) as *raw u8)
+    } else {
+        $i := 0
+        while i < kn {
+            kblk[i] = auth_rd_u8(key, i)
+            i += 1
         }
     }
     $ipad := [64]u8{}
@@ -290,50 +282,48 @@ pub fn auth_hmac_sha256(key *raw u8, klen int, msg *raw u8, mlen int, out32 *raw
     $mn := mlen
     if mn < 0 || (msg as usize) == usize(0) { mn = 0 }
     $inner_hash := [32]u8{}
-    unsafe {
-        sp := ($&st[0]) as *raw u32
-        auth_sha256_compress(sp, ($&ipad[0]) as *raw u8)
-        $off := 0
-        while mn - off >= 64 {
-            auth_sha256_compress(sp, ((msg as usize) + usize(off)) as *raw u8)
-            off += 64
-        }
-        $blk := [64]u8{}
-        bp := ($&blk[0]) as *raw u8
-        rem := mn - off
-        $i := 0
-        while i < rem {
-            blk[i] = auth_rd_u8(msg, off + i)
-            i += 1
-        }
-        blk[rem] = u8(0x80)
-        if rem >= 56 {
-            auth_sha256_compress(sp, bp)
-            auth_zero_buf(bp, 64)
-        }
-        bit_len := u64(64 + mn) * u64(8)
-        blk[56] = u8((bit_len >> u64(56)) & u64(0xFF))
-        blk[57] = u8((bit_len >> u64(48)) & u64(0xFF))
-        blk[58] = u8((bit_len >> u64(40)) & u64(0xFF))
-        blk[59] = u8((bit_len >> u64(32)) & u64(0xFF))
-        blk[60] = u8((bit_len >> u64(24)) & u64(0xFF))
-        blk[61] = u8((bit_len >> u64(16)) & u64(0xFF))
-        blk[62] = u8((bit_len >> u64(8)) & u64(0xFF))
-        blk[63] = u8(bit_len & u64(0xFF))
+    sp := ($&st[0]) as *raw u32
+    auth_sha256_compress(sp, ($&ipad[0]) as *raw u8)
+    $off := 0
+    while mn - off >= 64 {
+        auth_sha256_compress(sp, ((msg as usize) + usize(off)) as *raw u8)
+        off += 64
+    }
+    $blk := [64]u8{}
+    bp := ($&blk[0]) as *raw u8
+    rem := mn - off
+    $i := 0
+    while i < rem {
+        blk[i] = auth_rd_u8(msg, off + i)
+        i += 1
+    }
+    blk[rem] = u8(0x80)
+    if rem >= 56 {
         auth_sha256_compress(sp, bp)
         auth_zero_buf(bp, 64)
-        $wi := 0
-        while wi < 8 {
-            auth_wr_be32(($&inner_hash[0]) as *raw u8, wi * 4, st[wi])
-            wi += 1
-        }
-        auth_hmac_finish(($&ipad[0]) as *raw u8, ($&opad[0]) as *raw u8, ($&inner_hash[0]) as *raw u8, out32)
-        auth_zero_buf(($&kblk[0]) as *raw u8, 64)
-        auth_zero_buf(($&ipad[0]) as *raw u8, 64)
-        auth_zero_buf(($&opad[0]) as *raw u8, 64)
-        auth_zero_buf(($&inner_hash[0]) as *raw u8, 32)
-        auth_zero_buf(($&st[0]) as *raw u8, 32)
     }
+    bit_len := u64(64 + mn) * u64(8)
+    blk[56] = u8((bit_len >> u64(56)) & u64(0xFF))
+    blk[57] = u8((bit_len >> u64(48)) & u64(0xFF))
+    blk[58] = u8((bit_len >> u64(40)) & u64(0xFF))
+    blk[59] = u8((bit_len >> u64(32)) & u64(0xFF))
+    blk[60] = u8((bit_len >> u64(24)) & u64(0xFF))
+    blk[61] = u8((bit_len >> u64(16)) & u64(0xFF))
+    blk[62] = u8((bit_len >> u64(8)) & u64(0xFF))
+    blk[63] = u8(bit_len & u64(0xFF))
+    auth_sha256_compress(sp, bp)
+    auth_zero_buf(bp, 64)
+    $wi := 0
+    while wi < 8 {
+        auth_wr_be32(($&inner_hash[0]) as *raw u8, wi * 4, st[wi])
+        wi += 1
+    }
+    auth_hmac_finish(($&ipad[0]) as *raw u8, ($&opad[0]) as *raw u8, ($&inner_hash[0]) as *raw u8, out32)
+    auth_zero_buf(($&kblk[0]) as *raw u8, 64)
+    auth_zero_buf(($&ipad[0]) as *raw u8, 64)
+    auth_zero_buf(($&opad[0]) as *raw u8, 64)
+    auth_zero_buf(($&inner_hash[0]) as *raw u8, 32)
+    auth_zero_buf(($&st[0]) as *raw u8, 32)
 }
 
 pub fn auth_pbkdf2_sha256(pass *raw u8, plen int, salt *raw u8, slen int, iters u32, out32 *raw u8) {
@@ -357,34 +347,32 @@ pub fn auth_pbkdf2_sha256(pass *raw u8, plen int, salt *raw u8, slen int, iters 
     $u := [32]u8{}
     $t := [32]u8{}
     $u_next := [32]u8{}
-    unsafe {
-        auth_hmac_sha256(pass, plen, ($&sb[0]) as *raw u8, sn + 4, ($&u[0]) as *raw u8)
-        $k := 0
-        while k < 32 {
-            t[k] = u[k]
-            k += 1
-        }
-        $r := u32(1)
-        while r < rounds {
-            auth_hmac_sha256(pass, plen, ($&u[0]) as *raw u8, 32, ($&u_next[0]) as *raw u8)
-            $j := 0
-            while j < 32 {
-                u[j] = u_next[j]
-                t[j] = t[j] ^ u_next[j]
-                j += 1
-            }
-            r += u32(1)
-        }
-        $m := 0
-        while m < 32 {
-            auth_wr_u8(out32, m, t[m])
-            m += 1
-        }
-        auth_zero_buf(($&sb[0]) as *raw u8, 64)
-        auth_zero_buf(($&u[0]) as *raw u8, 32)
-        auth_zero_buf(($&u_next[0]) as *raw u8, 32)
-        auth_zero_buf(($&t[0]) as *raw u8, 32)
+    auth_hmac_sha256(pass, plen, ($&sb[0]) as *raw u8, sn + 4, ($&u[0]) as *raw u8)
+    $k := 0
+    while k < 32 {
+        t[k] = u[k]
+        k += 1
     }
+    $r := u32(1)
+    while r < rounds {
+        auth_hmac_sha256(pass, plen, ($&u[0]) as *raw u8, 32, ($&u_next[0]) as *raw u8)
+        $j := 0
+        while j < 32 {
+            u[j] = u_next[j]
+            t[j] = t[j] ^ u_next[j]
+            j += 1
+        }
+        r += u32(1)
+    }
+    $m := 0
+    while m < 32 {
+        auth_wr_u8(out32, m, t[m])
+        m += 1
+    }
+    auth_zero_buf(($&sb[0]) as *raw u8, 64)
+    auth_zero_buf(($&u[0]) as *raw u8, 32)
+    auth_zero_buf(($&u_next[0]) as *raw u8, 32)
+    auth_zero_buf(($&t[0]) as *raw u8, 32)
 }
 
 fn auth_ct_eq32(a *raw u8, b *raw u8) bool {
@@ -531,7 +519,7 @@ fn auth_find_locked(name *raw u8, nlen int) int {
         $i := 0
         while i < AUTH_MAX_USERS {
             if g_auth_users[i].active != u8(0) && int(g_auth_users[i].name_len) == nlen {
-                if mem.memcmp(auth_slot_name_ptr(i), name, nlen) == 0 {
+                if raw_eq(auth_slot_name_ptr(i), name, nlen) {
                     << i
                 }
             }
@@ -569,7 +557,7 @@ fn auth_count_admins_locked() int {
 fn auth_is_active_name_locked(name *raw u8, nlen int) bool {
     unsafe {
         if int(g_auth_active_name_len) != nlen || nlen <= 0 { << false }
-        << mem.memcmp(($&g_auth_active_name[0]) as *raw u8, name, nlen) == 0
+        << raw_eq(($&g_auth_active_name[0]) as *raw u8, name, nlen)
     }
 }
 
@@ -583,7 +571,7 @@ fn auth_set_active_locked(uid u32, role u8, name *raw u8, nlen int) {
         g_auth_active_name_len = u8(cl)
         auth_zero_buf(($&g_auth_active_name[0]) as *raw u8, 24)
         if cl > 0 {
-            mem.memcpy(($&g_auth_active_name[0]) as *raw u8, name, cl)
+            raw_copy(($&g_auth_active_name[0]) as *raw u8, name, cl)
         }
     }
 }
@@ -603,7 +591,7 @@ fn auth_seed_slot_locked(idx int, uid u32, role u8, flags u8, name_lit &string, 
     }
     unsafe {
         sp := ($&g_auth_users[idx]) as *raw AuthUserSlot
-        mem.memset(sp as *raw u8, u8(0), sizeof(AuthUserSlot))
+        raw_zero(sp as *raw u8, sizeof(AuthUserSlot))
         g_auth_users[idx].active = u8(1)
         g_auth_users[idx].role = role
         g_auth_users[idx].flags = flags
@@ -612,7 +600,7 @@ fn auth_seed_slot_locked(idx int, uid u32, role u8, flags u8, name_lit &string, 
         g_auth_users[idx].failed_attempts = u32(0)
         g_auth_users[idx].pbkdf2_iters = AUTH_PBKDF2_ITERS
         g_auth_users[idx].lockout_until_tick = u64(0)
-        mem.memcpy(auth_slot_name_ptr(idx), ($&nbuf[0]) as *raw u8, ni)
+        raw_copy(auth_slot_name_ptr(idx), ($&nbuf[0]) as *raw u8, ni)
         auth_gen_salt_locked(auth_slot_salt_ptr(idx))
         auth_pbkdf2_sha256(
             ($&pbuf[0]) as *raw u8, pi,
@@ -662,7 +650,7 @@ fn auth_can_admin_locked() bool {
 
 pub fn auth_subsystem_reset() {
     unsafe {
-        mem.memset((($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, u8(0), AUTH_MAX_USERS * sizeof(AuthUserSlot))
+        raw_zero((($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, AUTH_MAX_USERS * sizeof(AuthUserSlot))
         g_auth_seeded = u8(0)
         g_auth_active_uid = AUTH_UID_ADMIN
         g_auth_active_role = USER_ROLE_ADMIN
@@ -719,7 +707,7 @@ pub fn auth_get_active_user(out *raw u8, out_len *raw int) {
         _g := g_auth_lock.acquire()
         n := int(g_auth_active_name_len)
         if n > 0 {
-            mem.memcpy(out, ($&g_auth_active_name[0]) as *raw u8, n)
+            raw_copy(out, ($&g_auth_active_name[0]) as *raw u8, n)
         }
         auth_wr_u8(out, n, u8(0))
         *out_len = n
@@ -739,7 +727,7 @@ pub fn auth_get_status(out *raw XuAuthStatus) {
     unsafe {
         _g := g_auth_lock.acquire()
         auth_ensure_seeded_locked()
-        mem.memset(out as *raw u8, u8(0), sizeof(XuAuthStatus))
+        raw_zero(out as *raw u8, sizeof(XuAuthStatus))
         (*out).active_uid = g_auth_active_uid
         (*out).active_role = g_auth_active_role
         (*out).locked = g_auth_locked
@@ -768,7 +756,7 @@ pub fn auth_get_status(out *raw XuAuthStatus) {
         out_name := ((out as usize) + usize(offsetof(XuAuthStatus, active_user))) as *raw u8
         n := int(g_auth_active_name_len)
         if n > 0 {
-            mem.memcpy(out_name, ($&g_auth_active_name[0]) as *raw u8, n)
+            raw_copy(out_name, ($&g_auth_active_name[0]) as *raw u8, n)
         }
     }
 }
@@ -784,7 +772,7 @@ pub fn auth_list_users(out *raw XuAuthUserInfo, max_cnt int) int {
         while i < AUTH_MAX_USERS && written < max_cnt {
             if g_auth_users[i].active != u8(0) {
                 dst := ((out as usize) + usize(written * sizeof(XuAuthUserInfo))) as *raw XuAuthUserInfo
-                mem.memset(dst as *raw u8, u8(0), sizeof(XuAuthUserInfo))
+                raw_zero(dst as *raw u8, sizeof(XuAuthUserInfo))
                 (*dst).uid = g_auth_users[i].uid
                 (*dst).role = g_auth_users[i].role
                 (*dst).flags = g_auth_users[i].flags
@@ -797,7 +785,7 @@ pub fn auth_list_users(out *raw XuAuthUserInfo, max_cnt int) int {
                 dname := ((dst as usize) + usize(offsetof(XuAuthUserInfo, name))) as *raw u8
                 nl := int(g_auth_users[i].name_len)
                 if nl > 0 {
-                    mem.memcpy(dname, auth_slot_name_ptr(i), nl)
+                    raw_copy(dname, auth_slot_name_ptr(i), nl)
                 }
                 written += 1
             }
@@ -1030,7 +1018,7 @@ pub fn auth_useradd(name *raw u8, nlen int, role u8, pass *raw u8, plen int, byp
         idx := auth_alloc_locked()
         if idx < 0 { << KERR_NO_SPACE }
         sp := ($&g_auth_users[idx]) as *raw AuthUserSlot
-        mem.memset(sp as *raw u8, u8(0), sizeof(AuthUserSlot))
+        raw_zero(sp as *raw u8, sizeof(AuthUserSlot))
         g_auth_users[idx].active = u8(1)
         g_auth_users[idx].role = role
         $fl := u8(0)
@@ -1040,7 +1028,7 @@ pub fn auth_useradd(name *raw u8, nlen int, role u8, pass *raw u8, plen int, byp
         g_auth_users[idx].uid = g_auth_next_uid
         g_auth_next_uid += u32(1)
         g_auth_users[idx].pbkdf2_iters = AUTH_PBKDF2_ITERS
-        mem.memcpy(auth_slot_name_ptr(idx), name, nlen)
+        raw_copy(auth_slot_name_ptr(idx), name, nlen)
         auth_gen_salt_locked(auth_slot_salt_ptr(idx))
         auth_pbkdf2_sha256(
             pass, plen,
@@ -1072,7 +1060,7 @@ pub fn auth_userdel(name *raw u8, nlen int, bypass_admin_check bool) int {
             << KERR_ACCESS_DENIED
         }
         sp := ($&g_auth_users[idx]) as *raw AuthUserSlot
-        mem.memset(sp as *raw u8, u8(0), sizeof(AuthUserSlot))
+        raw_zero(sp as *raw u8, sizeof(AuthUserSlot))
     }
     << KERR_OK
 }
@@ -1274,28 +1262,26 @@ pub fn auth_deserialize_db(buf *raw u8, len int) int {
                    role_u <= u32(USER_ROLE_GUEST) &&
                    iters >= u32(1) && iters <= u32(16384) &&
                    nlen >= 2 && nlen <= AUTH_NAME_MAX {
-                    unsafe {
-                        np_src := ((buf as usize) + usize(nstart)) as *raw u8
-                        if auth_valid_name(np_src, nlen) {
-                            tu_u := (($&tmp_users[loaded]) as *raw AuthUserSlot) as usize
-                            mem.memset(tu_u as *raw u8, u8(0), sizeof(AuthUserSlot))
-                            tu_name := (tu_u + usize(offsetof(AuthUserSlot, name))) as *raw u8
-                            tu_salt := (tu_u + usize(offsetof(AuthUserSlot, salt))) as *raw u8
-                            tu_hash := (tu_u + usize(offsetof(AuthUserSlot, hash))) as *raw u8
-                            mem.memcpy(tu_name, np_src, nlen)
-                            ok_s := auth_parse_hex_field(buf, sstart, slen, tu_salt, AUTH_SALT_LEN)
-                            ok_h := auth_parse_hex_field(buf, hstart, hlen, tu_hash, AUTH_HASH_LEN)
-                            if ok_s && ok_h {
-                                tmp_users[loaded].active = u8(1)
-                                tmp_users[loaded].uid = uid
-                                tmp_users[loaded].role = u8(role_u)
-                                tmp_users[loaded].flags = u8(flags_u & u32(0xFF))
-                                tmp_users[loaded].name_len = u8(nlen)
-                                tmp_users[loaded].pbkdf2_iters = iters
-                                if role_u == u32(USER_ROLE_ADMIN) { admins += 1 }
-                                if uid < AUTH_UID_GUEST && uid > max_uid { max_uid = uid }
-                                loaded += 1
-                            }
+                    np_src := ((buf as usize) + usize(nstart)) as *raw u8
+                    if auth_valid_name(np_src, nlen) {
+                        tu_u := (($&tmp_users[loaded]) as *raw AuthUserSlot) as usize
+                        raw_zero(tu_u as *raw u8, sizeof(AuthUserSlot))
+                        tu_name := (tu_u + usize(offsetof(AuthUserSlot, name))) as *raw u8
+                        tu_salt := (tu_u + usize(offsetof(AuthUserSlot, salt))) as *raw u8
+                        tu_hash := (tu_u + usize(offsetof(AuthUserSlot, hash))) as *raw u8
+                        raw_copy(tu_name, np_src, nlen)
+                        ok_s := auth_parse_hex_field(buf, sstart, slen, tu_salt, AUTH_SALT_LEN)
+                        ok_h := auth_parse_hex_field(buf, hstart, hlen, tu_hash, AUTH_HASH_LEN)
+                        if ok_s && ok_h {
+                            tmp_users[loaded].active = u8(1)
+                            tmp_users[loaded].uid = uid
+                            tmp_users[loaded].role = u8(role_u)
+                            tmp_users[loaded].flags = u8(flags_u & u32(0xFF))
+                            tmp_users[loaded].name_len = u8(nlen)
+                            tmp_users[loaded].pbkdf2_iters = iters
+                            if role_u == u32(USER_ROLE_ADMIN) { admins += 1 }
+                            if uid < AUTH_UID_GUEST && uid > max_uid { max_uid = uid }
+                            loaded += 1
                         }
                     }
                 }
@@ -1306,7 +1292,7 @@ pub fn auth_deserialize_db(buf *raw u8, len int) int {
     if loaded == 0 || admins == 0 { << 0 }
     unsafe {
         _g := g_auth_lock.acquire()
-        mem.memcpy((($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, (($&tmp_users[0]) as *raw AuthUserSlot) as *raw u8, AUTH_MAX_USERS * sizeof(AuthUserSlot))
+        raw_copy((($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, (($&tmp_users[0]) as *raw AuthUserSlot) as *raw u8, AUTH_MAX_USERS * sizeof(AuthUserSlot))
         g_auth_seeded = u8(1)
         if max_uid + u32(1) > g_auth_next_uid {
             g_auth_next_uid = max_uid + u32(1)
@@ -1338,9 +1324,9 @@ fn auth_save_snapshot(out *raw AuthSnapshot) {
         (*out).total_lockouts = g_auth_total_lockouts
         (*out).total_elevations = g_auth_total_elevations
         out_an := ((out as usize) + usize(offsetof(AuthSnapshot, active_name))) as *raw u8
-        mem.memcpy(out_an, ($&g_auth_active_name[0]) as *raw u8, 24)
+        raw_copy(out_an, ($&g_auth_active_name[0]) as *raw u8, 24)
         out_us := ((out as usize) + usize(offsetof(AuthSnapshot, users))) as *raw u8
-        mem.memcpy(out_us, (($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, AUTH_MAX_USERS * sizeof(AuthUserSlot))
+        raw_copy(out_us, (($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, AUTH_MAX_USERS * sizeof(AuthUserSlot))
     }
 }
 
@@ -1360,9 +1346,9 @@ fn auth_restore_snapshot(snap *raw AuthSnapshot) {
         g_auth_total_lockouts = (*snap).total_lockouts
         g_auth_total_elevations = (*snap).total_elevations
         sn_an := ((snap as usize) + usize(offsetof(AuthSnapshot, active_name))) as *raw u8
-        mem.memcpy(($&g_auth_active_name[0]) as *raw u8, sn_an, 24)
+        raw_copy(($&g_auth_active_name[0]) as *raw u8, sn_an, 24)
         sn_us := ((snap as usize) + usize(offsetof(AuthSnapshot, users))) as *raw u8
-        mem.memcpy((($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, sn_us, AUTH_MAX_USERS * sizeof(AuthUserSlot))
+        raw_copy((($&g_auth_users[0]) as *raw AuthUserSlot) as *raw u8, sn_us, AUTH_MAX_USERS * sizeof(AuthUserSlot))
     }
 }
 
@@ -1380,10 +1366,8 @@ pub fn auth_self_test() bool {
         u8(0xb0), u8(0x03), u8(0x61), u8(0xa3), u8(0x96), u8(0x17), u8(0x7a), u8(0x9c),
         u8(0xb4), u8(0x10), u8(0xff), u8(0x61), u8(0xf2), u8(0x00), u8(0x15), u8(0xad)
     }
-    unsafe {
-        auth_sha256(($&abc[0]) as *raw u8, 3, ($&sha_out[0]) as *raw u8)
-        if !auth_ct_eq32(($&sha_out[0]) as *raw u8, ($&sha_exp[0]) as *raw u8) { ok = false }
-    }
+    auth_sha256(($&abc[0]) as *raw u8, 3, ($&sha_out[0]) as *raw u8)
+    if !auth_ct_eq32(($&sha_out[0]) as *raw u8, ($&sha_exp[0]) as *raw u8) { ok = false }
 
     // 2. HMAC-SHA256 RFC 4231 Test Case 1 (also exercises >=56B outer block = 96B)
     $hk := [20]u8{}
@@ -1406,10 +1390,8 @@ pub fn auth_self_test() bool {
         u8(0x88), u8(0x1d), u8(0xc2), u8(0x00), u8(0xc9), u8(0x83), u8(0x3d), u8(0xa7),
         u8(0x26), u8(0xe9), u8(0x37), u8(0x6c), u8(0x2e), u8(0x32), u8(0xcf), u8(0xf7)
     }
-    unsafe {
-        auth_hmac_sha256(($&hk[0]) as *raw u8, 20, ($&hm_msg[0]) as *raw u8, 8, ($&hm_out[0]) as *raw u8)
-        if !auth_ct_eq32(($&hm_out[0]) as *raw u8, ($&hm_exp[0]) as *raw u8) { ok = false }
-    }
+    auth_hmac_sha256(($&hk[0]) as *raw u8, 20, ($&hm_msg[0]) as *raw u8, 8, ($&hm_out[0]) as *raw u8)
+    if !auth_ct_eq32(($&hm_out[0]) as *raw u8, ($&hm_exp[0]) as *raw u8) { ok = false }
 
     // 3. PBKDF2-HMAC-SHA256 determinism, salt uniqueness & 1-bit flip reject
     $pb_p := [8]u8{u8(116), u8(101), u8(115), u8(116), u8(112), u8(97), u8(115), u8(115)}
@@ -1418,15 +1400,13 @@ pub fn auth_self_test() bool {
     $pb_o1 := [32]u8{}
     $pb_o2 := [32]u8{}
     $pb_o3 := [32]u8{}
-    unsafe {
-        auth_pbkdf2_sha256(($&pb_p[0]) as *raw u8, 8, ($&pb_s1[0]) as *raw u8, 16, u32(16), ($&pb_o1[0]) as *raw u8)
-        auth_pbkdf2_sha256(($&pb_p[0]) as *raw u8, 8, ($&pb_s1[0]) as *raw u8, 16, u32(16), ($&pb_o2[0]) as *raw u8)
-        auth_pbkdf2_sha256(($&pb_p[0]) as *raw u8, 8, ($&pb_s2[0]) as *raw u8, 16, u32(16), ($&pb_o3[0]) as *raw u8)
-        if !auth_ct_eq32(($&pb_o1[0]) as *raw u8, ($&pb_o2[0]) as *raw u8) { ok = false }
-        if auth_ct_eq32(($&pb_o1[0]) as *raw u8, ($&pb_o3[0]) as *raw u8) { ok = false }
-        pb_o2[31] = pb_o2[31] ^ u8(1)
-        if auth_ct_eq32(($&pb_o1[0]) as *raw u8, ($&pb_o2[0]) as *raw u8) { ok = false }
-    }
+    auth_pbkdf2_sha256(($&pb_p[0]) as *raw u8, 8, ($&pb_s1[0]) as *raw u8, 16, u32(16), ($&pb_o1[0]) as *raw u8)
+    auth_pbkdf2_sha256(($&pb_p[0]) as *raw u8, 8, ($&pb_s1[0]) as *raw u8, 16, u32(16), ($&pb_o2[0]) as *raw u8)
+    auth_pbkdf2_sha256(($&pb_p[0]) as *raw u8, 8, ($&pb_s2[0]) as *raw u8, 16, u32(16), ($&pb_o3[0]) as *raw u8)
+    if !auth_ct_eq32(($&pb_o1[0]) as *raw u8, ($&pb_o2[0]) as *raw u8) { ok = false }
+    if auth_ct_eq32(($&pb_o1[0]) as *raw u8, ($&pb_o3[0]) as *raw u8) { ok = false }
+    pb_o2[31] = pb_o2[31] ^ u8(1)
+    if auth_ct_eq32(($&pb_o1[0]) as *raw u8, ($&pb_o2[0]) as *raw u8) { ok = false }
 
     // 4. Role capability ceilings ordering
     c_adm := auth_role_cap_ceiling(USER_ROLE_ADMIN)
@@ -1445,7 +1425,7 @@ pub fn auth_self_test() bool {
         elev_until: u64(0), total_logins: u64(0), total_lockouts: u64(0), total_elevations: u64(0),
         active_name: [24]u8{}, users: [AUTH_MAX_USERS]AuthUserSlot{}
     }
-    unsafe { auth_save_snapshot(($&snap) as *raw AuthSnapshot) }
+    auth_save_snapshot(($&snap) as *raw AuthSnapshot)
     auth_subsystem_reset()
 
     $un_u := [4]u8{u8(117), u8(115), u8(101), u8(114)} // "user"
@@ -1453,32 +1433,30 @@ pub fn auth_self_test() bool {
     $good_p := [9]u8{u8(120), u8(117), u8(111), u8(115), u8(45), u8(117), u8(115), u8(101), u8(114)}
     $uid_o := u32(0)
     $rol_o := u8(9)
-    unsafe {
-        $fi := u32(0)
-        $last_rc := KERR_OK
-        while fi < AUTH_MAX_FAILS {
-            last_rc = auth_verify_password(($&un_u[0]) as *raw u8, 4, ($&bad_p[0]) as *raw u8, 6, ($&uid_o) as *raw u32, ($&rol_o) as *raw u8)
-            fi += u32(1)
-        }
-        if last_rc != KERR_AUTH_LOCKED { ok = false }
-        // Even correct password must fail while locked out
-        if auth_verify_password(($&un_u[0]) as *raw u8, 4, ($&good_p[0]) as *raw u8, 9, ($&uid_o) as *raw u32, ($&rol_o) as *raw u8) != KERR_AUTH_LOCKED {
-            ok = false
-        }
-        // Serialize / deserialize round-trip
-        $db := [1536]u8{}
-        dlen := auth_serialize_db(($&db[0]) as *raw u8, 1536)
-        if dlen < 100 { ok = false }
-        auth_subsystem_reset()
-        loaded := auth_deserialize_db(($&db[0]) as *raw u8, dlen)
-        if loaded != 3 { ok = false }
-        $uid2 := u32(0)
-        $rol2 := u8(9)
-        if auth_verify_password(($&un_u[0]) as *raw u8, 4, ($&good_p[0]) as *raw u8, 9, ($&uid2) as *raw u32, ($&rol2) as *raw u8) != KERR_OK {
-            ok = false
-        }
-        if rol2 != USER_ROLE_STANDARD { ok = false }
-        auth_restore_snapshot(($&snap) as *raw AuthSnapshot)
+    $fi := u32(0)
+    $last_rc := KERR_OK
+    while fi < AUTH_MAX_FAILS {
+        last_rc = auth_verify_password(($&un_u[0]) as *raw u8, 4, ($&bad_p[0]) as *raw u8, 6, ($&uid_o) as *raw u32, ($&rol_o) as *raw u8)
+        fi += u32(1)
     }
+    if last_rc != KERR_AUTH_LOCKED { ok = false }
+    // Even correct password must fail while locked out
+    if auth_verify_password(($&un_u[0]) as *raw u8, 4, ($&good_p[0]) as *raw u8, 9, ($&uid_o) as *raw u32, ($&rol_o) as *raw u8) != KERR_AUTH_LOCKED {
+        ok = false
+    }
+    // Serialize / deserialize round-trip
+    $db := [1536]u8{}
+    dlen := auth_serialize_db(($&db[0]) as *raw u8, 1536)
+    if dlen < 100 { ok = false }
+    auth_subsystem_reset()
+    loaded := auth_deserialize_db(($&db[0]) as *raw u8, dlen)
+    if loaded != 3 { ok = false }
+    $uid2 := u32(0)
+    $rol2 := u8(9)
+    if auth_verify_password(($&un_u[0]) as *raw u8, 4, ($&good_p[0]) as *raw u8, 9, ($&uid2) as *raw u32, ($&rol2) as *raw u8) != KERR_OK {
+        ok = false
+    }
+    if rol2 != USER_ROLE_STANDARD { ok = false }
+    auth_restore_snapshot(($&snap) as *raw AuthSnapshot)
     << ok
 }

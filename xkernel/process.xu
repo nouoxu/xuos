@@ -5,7 +5,6 @@ $freestanding
 // Each process owns an isolated AddressSpace (4-level PML4), a capability HandleTable,
 // and an explicit Personality binding (Native XuCore, or Linux/macOS/Windows functional bridge).
 
-#core/mem
 #core/sync
 
 pub const PROC_NAME_MAX = 24
@@ -99,7 +98,7 @@ pub fn process_subsystem_reset() {
     base := xproc_base()
     if (base as usize) == usize(0) { << }
     unsafe {
-        mem.memset(base as *raw u8, u8(0), sizeof([PROC_MAX]ProcessSlot))
+        raw_zero(base as *raw u8, sizeof([PROC_MAX]ProcessSlot))
         g_proc_lock = sync.irq_spinlock_new()
         g_next_pid = u32(1)
         g_proc_active_count = u32(0)
@@ -189,7 +188,7 @@ pub fn proc_spawn(parent_pid u32, personality u8, name *raw u8, name_len int, ou
                     if g_next_pid == u32(0) {
                         g_next_pid = u32(1)
                     }
-                    mem.memset(proc_slot(slot) as *raw u8, u8(0), sizeof(ProcessSlot))
+                    raw_zero(proc_slot(slot) as *raw u8, sizeof(ProcessSlot))
                     (*proc_slot(slot)).state = PROC_ALIVE
                     (*proc_slot(slot)).owns_resources = u8(1)
                     (*proc_slot(slot)).personality = personality
@@ -209,7 +208,7 @@ pub fn proc_spawn(parent_pid u32, personality u8, name *raw u8, name_len int, ou
                     if nlen > PROC_NAME_MAX - 1 { nlen = PROC_NAME_MAX - 1 }
                     (*proc_slot(slot)).name_len = u8(nlen)
                     if nlen > 0 && (name as usize) != usize(0) {
-                        mem.memcpy(((proc_slot(slot) as usize) + usize(offsetof(ProcessSlot, name))) as *raw u8, name, nlen)
+                        raw_copy(((proc_slot(slot) as usize) + usize(offsetof(ProcessSlot, name))) as *raw u8, name, nlen)
                     }
                     g_proc_active_count += u32(1)
                 }
@@ -224,9 +223,7 @@ pub fn proc_spawn(parent_pid u32, personality u8, name *raw u8, name_len int, ou
         // Both `ht` and `aspace` still own their resources and drop deterministically!
         << KERR_NO_SPACE
     }
-    unsafe {
-        *out_pid = assigned_pid
-    }
+    raw_wr_u32(out_pid, assigned_pid)
     << KERR_OK
 }
 
@@ -366,7 +363,7 @@ fn proc_exit_internal(pid u32, code i64, allow_auto_reap bool) int {
                 newly_exited = true
             }
             if allow_auto_reap && (*proc_slot(slot)).reap_mode != u8(0) && (*proc_slot(slot)).state == PROC_EXITED && (*proc_slot(slot)).cap_refs == u32(0) {
-                mem.memset(proc_slot(slot) as *raw u8, u8(0), sizeof(ProcessSlot))
+                raw_zero(proc_slot(slot) as *raw u8, sizeof(ProcessSlot))
                 if g_proc_active_count > u32(0) {
                     g_proc_active_count -= u32(1)
                 }
@@ -410,7 +407,7 @@ pub fn proc_reap(pid u32, out_code *raw i64) int {
         if (out_code as usize) != usize(0) {
             *out_code = (*proc_slot(slot)).exit_code
         }
-        mem.memset(proc_slot(slot) as *raw u8, u8(0), sizeof(ProcessSlot))
+        raw_zero(proc_slot(slot) as *raw u8, sizeof(ProcessSlot))
         if g_proc_active_count > u32(0) {
             g_proc_active_count -= u32(1)
         }
@@ -500,7 +497,7 @@ pub fn proc_attach_existing(
                     if g_next_pid == u32(0) {
                         g_next_pid = u32(1)
                     }
-                    mem.memset(proc_slot(slot) as *raw u8, u8(0), sizeof(ProcessSlot))
+                    raw_zero(proc_slot(slot) as *raw u8, sizeof(ProcessSlot))
                     (*proc_slot(slot)).state = PROC_ALIVE
                     (*proc_slot(slot)).owns_resources = u8(0)
                     (*proc_slot(slot)).personality = personality
@@ -517,7 +514,7 @@ pub fn proc_attach_existing(
                     if nlen > PROC_NAME_MAX - 1 { nlen = PROC_NAME_MAX - 1 }
                     (*proc_slot(slot)).name_len = u8(nlen)
                     if nlen > 0 && (name as usize) != usize(0) {
-                        mem.memcpy(((proc_slot(slot) as usize) + usize(offsetof(ProcessSlot, name))) as *raw u8, name, nlen)
+                        raw_copy(((proc_slot(slot) as usize) + usize(offsetof(ProcessSlot, name))) as *raw u8, name, nlen)
                     }
                     g_proc_active_count += u32(1)
                     *out_pid = assigned_pid
@@ -543,7 +540,7 @@ pub fn proc_detach_and_reap(pid u32, _exit_code i64) int {
         if slot < 0 || (*proc_slot(slot)).state == PROC_UNUSED {
             << KERR_NOT_FOUND
         }
-        mem.memset(proc_slot(slot) as *raw u8, u8(0), sizeof(ProcessSlot))
+        raw_zero(proc_slot(slot) as *raw u8, sizeof(ProcessSlot))
         if g_proc_active_count > u32(0) {
             g_proc_active_count -= u32(1)
         }
@@ -689,7 +686,7 @@ pub fn proc_release_pid(pid u32) {
             (*proc_slot(slot)).cap_refs -= u32(1)
         }
         if (*proc_slot(slot)).reap_mode != u8(0) && (*proc_slot(slot)).state == PROC_EXITED && (*proc_slot(slot)).cap_refs == u32(0) {
-            mem.memset(proc_slot(slot) as *raw u8, u8(0), sizeof(ProcessSlot))
+            raw_zero(proc_slot(slot) as *raw u8, sizeof(ProcessSlot))
             if g_proc_active_count > u32(0) {
                 g_proc_active_count -= u32(1)
             }

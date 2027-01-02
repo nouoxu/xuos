@@ -1,0 +1,287 @@
+@xuos/xdf
+
+// Shared XUUI 0.2.1 Theme & Unified System Preferences Loader (`#xuos/xdf`).
+// Single source of truth for dark/light palette tokens, custom accent handling,
+// corner radius scaling, and system.xun / desktop.conf loading across XUOS apps.
+
+#os
+#strings
+
+pub struct XuTheme {
+    pub dark bool
+    pub canvas int
+    pub surface int
+    pub elevated int
+    pub subtle int
+    pub border int
+    pub ctrl_border int
+    pub text int
+    pub muted int
+    pub brand int
+    pub accent int
+    pub accent_hover int
+    pub on_accent int
+    pub accent_soft int
+    pub success int
+    pub success_soft int
+    pub warning int
+    pub warning_soft int
+    pub danger int
+    pub danger_soft int
+    pub info int
+    pub info_soft int
+    pub radius_sm int
+    pub radius_md int
+    pub radius_lg int
+}
+
+pub struct XuSystemPrefs {
+    pub dark bool
+    pub accent string
+    pub locale string
+    pub corner_radius int
+    pub density string
+    pub show_min bool
+    pub show_max bool
+    pub show_pin bool
+    pub input_mode int
+    pub wp int
+}
+
+fn hex_nibble(ch int) int {
+    if ch >= 48 && ch <= 57 { << ch - 48 }
+    if ch >= 65 && ch <= 70 { << ch - 55 }
+    if ch >= 97 && ch <= 102 { << ch - 87 }
+    << -1
+}
+
+pub fn xu_parse_hex_rgb(raw &string, fallback int) int {
+    $s := strings.trim_space(raw)
+    if s.len >= 2 && (s[0] & 255) == 34 && (s[s.len - 1] & 255) == 34 {
+        s = s[1 : s.len - 1]
+    }
+    if s.len > 0 && (s[0] & 255) == 35 {
+        s = s[1:s.len]
+    }
+    if s.len != 6 { << fallback }
+    $val := 0
+    for i in 0:6 {
+        n := hex_nibble(s[i] & 255)
+        if n < 0 { << fallback }
+        val = (val << 4) | n
+    }
+    << val
+}
+
+pub fn xu_blend_rgb(fg int, bg int, fg_alpha int) int {
+    a := clamp_i(fg_alpha, 0, 255)
+    ia := 255 - a
+    r := (((fg >> 16) & 255) * a + ((bg >> 16) & 255) * ia + 127) >> 8
+    g := (((fg >> 8) & 255) * a + ((bg >> 8) & 255) * ia + 127) >> 8
+    b := ((fg & 255) * a + (bg & 255) * ia + 127) >> 8
+    << (r << 16) | (g << 8) | b
+}
+
+pub fn xu_on_color(bg_rgb int) int {
+    r := (bg_rgb >> 16) & 255
+    g := (bg_rgb >> 8) & 255
+    b := bg_rgb & 255
+    luma := (r * 299 + g * 587 + b * 114) / 1000
+    if luma >= 155 { << 0x09090B }
+    << 0xFFFFFF
+}
+
+fn xu_ascii_lower(raw &string) string {
+    $out := ""
+    for i in 0:raw.len {
+        $ch := (*raw)[i] & 255
+        if ch >= 65 && ch <= 90 { ch += 32 }
+        out.push_byte(ch)
+    }
+    << out
+}
+
+pub fn xu_parse_input_mode_str(raw &string) int {
+    low := xu_ascii_lower(&strings.trim_space(raw))
+    if low == "touch" { << 2 }
+    if low == "mouse" { << 1 }
+    << 0
+}
+
+pub fn xu_theme_resolve(dark bool, accent_hex &string, corner_radius int) XuTheme {
+    cr := clamp_i(corner_radius, 0, 16)
+    $r_md := 8
+    $r_lg := 12
+    $r_sm := 4
+    if cr <= 2 {
+        r_sm = 2
+        r_md = cr
+        r_lg = clamp_i(cr + 2, 2, 4)
+    } else {
+        r_md = clamp_i((cr * 4 + 2) / 5, 4, 12)
+        r_lg = clamp_i(cr + 2, 6, 16)
+        r_sm = clamp_i(r_md / 2, 3, 6)
+    }
+
+    $canvas := XU_DARK_CANVAS
+    $surface := XU_DARK_SURFACE
+    $elevated := XU_DARK_ELEVATED
+    $subtle := XU_DARK_SUBTLE
+    $border := XU_DARK_BORDER
+    $ctrl_border := XU_DARK_CTRL_BORDER
+    $text := XU_DARK_TEXT
+    $muted := XU_DARK_MUTED
+    $brand := XU_BRAND_FG_DARK
+    $def_accent := XU_BRAND_500
+    $success := XU_SUCCESS
+    $success_soft := 0x0C2E22
+    $warning := XU_AMBER
+    $warning_soft := 0x332509
+    $danger := 0xFB7185
+    $danger_soft := 0x3B121E
+    $info := XU_SKY
+    $info_soft := 0x0C293D
+
+    if !dark {
+        canvas = XU_LIGHT_CANVAS
+        surface = XU_LIGHT_SURFACE
+        elevated = XU_LIGHT_ELEVATED
+        subtle = XU_LIGHT_SUBTLE
+        border = XU_LIGHT_BORDER
+        ctrl_border = XU_LIGHT_CTRL_BORDER
+        text = XU_LIGHT_TEXT
+        muted = XU_LIGHT_MUTED
+        brand = XU_BRAND_600
+        def_accent = XU_BRAND_600
+        success = 0x047857
+        success_soft = 0xDCFCE7
+        warning = 0x92400E
+        warning_soft = 0xFEF3C7
+        danger = 0xBE123C
+        danger_soft = 0xFFE4E6
+        info = 0x0369A1
+        info_soft = 0xE0F2FE
+    }
+
+    $accent := def_accent
+    if accent_hex.len > 0 {
+        parsed := xu_parse_hex_rgb(accent_hex, def_accent)
+        // Map legacy sky default only when explicitly overridden; accept all valid hex accents
+        accent = parsed
+    }
+    $accent_hover := xu_blend_rgb(0xFFFFFF, accent, 28)
+    if !dark { accent_hover = xu_blend_rgb(0x000000, accent, 24) }
+    accent_soft := xu_blend_rgb(accent, surface, sel_i(dark, 46, 30))
+
+    << XuTheme{
+        dark: dark,
+        canvas: canvas,
+        surface: surface,
+        elevated: elevated,
+        subtle: subtle,
+        border: border,
+        ctrl_border: ctrl_border,
+        text: text,
+        muted: muted,
+        brand: brand,
+        accent: accent,
+        accent_hover: accent_hover,
+        on_accent: xu_on_color(accent),
+        accent_soft: accent_soft,
+        success: success,
+        success_soft: success_soft,
+        warning: warning,
+        warning_soft: warning_soft,
+        danger: danger,
+        danger_soft: danger_soft,
+        info: info,
+        info_soft: info_soft,
+        radius_sm: r_sm,
+        radius_md: r_md,
+        radius_lg: r_lg
+    }
+}
+
+fn apply_xun_prefs_file(path string, p $&XuSystemPrefs) {
+    raw := try_read_ro(path, "")
+    if raw.len == 0 { << }
+    lines := strings.split(&raw, "\n")
+    for ln in lines {
+        tr := strings.trim_space(&ln)
+        if tr.len == 0 || (tr[0] & 255) == 35 { -> }
+        col := strings.index_of(&tr, ":")
+        if col <= 0 || col + 1 >= tr.len { -> }
+        k := strings.trim_space(&tr[0:col])
+        $v := strings.trim_space(&tr[col + 1 : tr.len])
+        if strings.has_prefix(&v, "!b ") { v = strings.trim_space(&v[3:v.len]) }
+        if v.len >= 2 && (v[0] & 255) == 34 && (v[v.len - 1] & 255) == 34 { v = v[1 : v.len - 1] }
+        if k == "theme" {
+            if v == "light" { p.dark = false }
+            else if v == "dark" { p.dark = true }
+        } else if k == "accent" {
+            if xu_parse_hex_rgb(&v, -1) >= 0 { p.accent = v + "" }
+        } else if k == "locale" {
+            if v.len > 0 { p.locale = norm_locale(&v) }
+        } else if k == "corner_radius" {
+            p.corner_radius = clamp_i(safe_atoi(&v), 0, 16)
+        } else if k == "density" {
+            if v.len > 0 { p.density = v + "" }
+        } else if k == "window_controls_min" {
+            p.show_min = v == "true" || v == "1"
+        } else if k == "window_controls_max" {
+            p.show_max = v == "true" || v == "1"
+        } else if k == "window_controls_pin" {
+            p.show_pin = v == "true" || v == "1"
+        } else if k == "input_mode" {
+            p.input_mode = xu_parse_input_mode_str(&v)
+        }
+    }
+}
+
+pub fn xu_load_system_prefs() XuSystemPrefs {
+    $p := XuSystemPrefs{
+        dark: true,
+        accent: "DC1A45",
+        locale: "en-US",
+        corner_radius: 10,
+        density: "comfortable",
+        show_min: true,
+        show_max: true,
+        show_pin: true,
+        input_mode: 0,
+        wp: 0
+    }
+    apply_xun_prefs_file("/etc/defaults/system.xun", $&p)
+    apply_xun_prefs_file("/etc/xu/system.xun", $&p)
+    apply_xun_prefs_file("/tmp/xu/system.xun", $&p)
+    raw := try_read_ro("/tmp/desktop.conf", "")
+    if raw.len > 0 {
+        lines := strings.split(&raw, "\n")
+        for ln in lines {
+            eq := strings.index_of(&ln, "=")
+            if eq > 0 && eq + 1 < ln.len {
+                k := ln[0:eq]
+                v := ln[eq + 1 : ln.len]
+                if k == "dark" { p.dark = v == "1" }
+                else if k == "accent" {
+                    idx := safe_atoi(&v)
+                    if v.len >= 6 && xu_parse_hex_rgb(&v, -1) >= 0 { p.accent = v + "" }
+                    else if idx == 0 { p.accent = "DC1A45" }
+                    else if idx == 1 { p.accent = "38BDF8" }
+                    else if idx == 2 { p.accent = "FBBF24" }
+                } else if k == "wp" {
+                    p.wp = clamp_i(safe_atoi(&v), 0, 2)
+                } else if k == "winctrl_min" { p.show_min = v == "1" }
+                else if k == "winctrl_max" { p.show_max = v == "1" }
+                else if k == "winctrl_pin" { p.show_pin = v == "1" }
+                else if k == "input_mode" { p.input_mode = xu_parse_input_mode_str(&v) }
+            }
+        }
+    }
+    e_thm := os.getenv("XU_THEME")
+    if e_thm == "light" { p.dark = false }
+    else if e_thm == "dark" { p.dark = true }
+    e_im := os.getenv("XU_INPUT_MODE")
+    if e_im.len > 0 { p.input_mode = xu_parse_input_mode_str(&e_im) }
+    << p
+}

@@ -6,6 +6,7 @@
 #strings
 #time
 #ui/font
+#ui/widgets
 #unicode/utf8
 #xuos/xdf
 
@@ -343,7 +344,7 @@ fn (d &AqDesktop) menu_items(menu_id int) []AqMenuItem {
             pref_lbl = aq_tr(d.is_zh, "Engine: Pure-XU HTML5 + XUCORE TCP", "内核：纯 XU HTML5 + XUCORE TCP")
         } else if app == 4 {
             about_lbl = aq_tr(d.is_zh, "About Forge", "关于天工")
-            pref_lbl = aq_tr(d.is_zh, "Compiler: /bin/xu v0.18.4 (" + aq_arch_bin_fmt() + ")", "编译器：/bin/xu v0.18.4 (" + aq_arch_bin_fmt() + ")")
+            pref_lbl = aq_tr(d.is_zh, "Compiler: /bin/xu v0.21.13 (" + aq_arch_bin_fmt() + ")", "编译器：/bin/xu v0.21.13 (" + aq_arch_bin_fmt() + ")")
         } else if app == 2 {
             about_lbl = aq_tr(d.is_zh, "About Prompt (/bin/xu)", "关于令台 (/bin/xu)")
             pref_lbl = aq_tr(d.is_zh, "Shell Profile: xterm-256color (" + aq_arch_name() + ")", "终端配置：xterm-256color (" + aq_arch_name() + ")")
@@ -352,7 +353,7 @@ fn (d &AqDesktop) menu_items(menu_id int) []AqMenuItem {
             pref_lbl = aq_tr(d.is_zh, "Sampling: 120 Hz Kernel Telemetry", "采样：120 Hz 内核遥测")
         } else if app == 1 {
             about_lbl = aq_tr(d.is_zh, "About Hallmark", "关于器铭")
-            pref_lbl = aq_sel_s(aq_is_arm64(), aq_tr(d.is_zh, "Kernel: XuCore v0.65.0 (arm64)", "内核：XuCore v0.65.0 (arm64)"), aq_tr(d.is_zh, "Kernel: XuCore+XNU v0.65.0 (x86_64)", "内核：XuCore+XNU v0.65.0 (x86_64)"))
+            pref_lbl = aq_sel_s(aq_is_arm64(), aq_tr(d.is_zh, "Kernel: XuCore v0.83.3 (arm64)", "内核：XuCore v0.83.3 (arm64)"), aq_tr(d.is_zh, "Kernel: XuCore+XNU v0.83.3 (x86_64)", "内核：XuCore+XNU v0.83.3 (x86_64)"))
         }
         items.push(AqMenuItem{label: about_lbl, shortcut: "", active: false, sep_after: true})
         items.push(AqMenuItem{label: pref_lbl, shortcut: "", active: true, sep_after: true})
@@ -609,24 +610,21 @@ fn (d $&AqDesktop) render_quicklook(base *raw u32, fstack &font.FontStack, atl $
     line_c := aq_sel_i(d.dark_mode, XU_DARK_BORDER, XU_LIGHT_BORDER)
     aq_fill_rrect(base, f64(qx), f64(qy), f64(qw), f64(qh), 16.0, bg, 238)
 
-    hov_cl := mx >= qx + 12 && mx <= qx + 30 && my >= qy + 12 && my <= qy + 30
-    aq_fill_rrect(base, f64(qx + 21) - 6.5, f64(qy + 21) - 6.5, 13.0, 13.0, 3.5, aq_sel_i(hov_cl, 0xEF4444, 0xFF5F57), 255)
-    aq_stroke_rrect(base, f64(qx + 21) - 6.5, f64(qy + 21) - 6.5, 13.0, 13.0, 3.5, 0.9, 0xE0443E, 210)
-    aq_draw_seg(base, f64(qx) + 18.5, f64(qy) + 18.5, f64(qx) + 23.5, f64(qy) + 23.5, 1.3, 0x4D0000, 220)
-    aq_draw_seg(base, f64(qx) + 23.5, f64(qy) + 18.5, f64(qx) + 18.5, f64(qy) + 23.5, 1.3, 0x4D0000, 220)
+    hov_cl := widgets.modal_close_hit_ex(qx + 10, qy + 10, mx, my, d.wc_touch.is_touch_mode())
+    widgets.paint_modal_close_touch_argb_ptr(base, aq_w(), aq_h(), aq_w(), 1, qx + 10, qy + 10, d.dark_mode, hov_cl, d.wc_touch.is_touch_mode())
 
     is_xu_src := aq_ends_with(&d.ql_path, ".xu")
     is_xu_bin := aq_starts_with(&d.ql_path, "/bin/")
     if is_xu_src {
-        aq_blit_rgba_sprite(base, &d.xu_src_icon_lg, 22, 24, qx + 36, qy + 9)
+        aq_blit_rgba_sprite(base, &d.xu_src_icon_lg, 22, 24, qx + 40, qy + 9)
     } else if is_xu_bin {
-        aq_blit_rgba_sprite(base, &d.xu_bin_icon_lg, 22, 24, qx + 36, qy + 9)
+        aq_blit_rgba_sprite(base, &d.xu_bin_icon_lg, 22, 24, qx + 40, qy + 9)
     } else {
-        aq_blit_rgba_sprite(base, &d.xu_menu_brand, 22, 22, qx + 36, qy + 10)
+        aq_blit_rgba_sprite(base, &d.xu_menu_brand, 22, 22, qx + 40, qy + 10)
     }
 
     ttl := aq_tr(d.is_zh, "Glance — ", "览微 — ") + d.ql_path
-    aq_draw_text_clipped(base, fstack, atl, f64(qx + 64), f64(qy + 11), 13.8, fg, 255, true, &ttl, qx + 60, qy, qx + qw - 186, qy + 40)
+    aq_draw_text_clipped(base, fstack, atl, f64(qx + 68), f64(qy + 11), 13.8, fg, 255, true, &ttl, qx + 64, qy, qx + qw - 186, qy + 40)
 
     $badge_col := aq_sel_i(d.ql_editable, XU_SUCCESS, XU_BRAND_500)
     $badge_txt := aq_sel_s(d.ql_editable, "Editable XUFS", d.ql_kind + "")
@@ -998,20 +996,31 @@ fn (d $&AqDesktop) render_dock_bar(base *raw u32, fstack &font.FontStack, atl $&
             aq_blit_dock_sprite_scaled(base, &d.dock_sprites, app_id, ix, iy, isz)
         }
 
-        $w_map := -1
-        if app_id == 0 { w_map = 0 }
-        else if app_id == 1 { w_map = 5 }
-        else if app_id == 2 { w_map = 2 }
-        else if app_id == 3 { w_map = 4 }
-        else if app_id == 4 { w_map = 3 }
-        else if app_id == 5 { w_map = 1 }
-        if w_map >= 0 {
-            vs := d.wins[w_map].vis
-            if vs == 1 {
-                ind_col := aq_sel_i(w_map == top_w, acc_b, 0x94A3B8)
-                aq_fill_rrect(base, f64(dock_x + 2), center_y - 9.0, 3.2, 18.0, 1.6, ind_col, 255)
-            } else if vs == 2 {
+        if xu_target_os() == 6 && aq_async_wm_is_enabled() && pos < 8 {
+            dst := aq_wm_dock_app_state(app_id)
+            if dst == 3 {
+                aq_fill_rrect(base, f64(dock_x + 2), center_y - 9.0, 3.2, 18.0, 1.6, acc_b, 255)
+            } else if dst == 1 {
+                aq_fill_rrect(base, f64(dock_x + 2), center_y - 9.0, 3.2, 18.0, 1.6, 0x94A3B8, 255)
+            } else if dst == 2 {
                 aq_fill_rrect(base, f64(dock_x + 2), center_y - 6.0, 3.2, 12.0, 1.6, XU_AMBER, 245)
+            }
+        } else {
+            $w_map := -1
+            if app_id == 0 { w_map = 0 }
+            else if app_id == 1 { w_map = 5 }
+            else if app_id == 2 { w_map = 2 }
+            else if app_id == 3 { w_map = 4 }
+            else if app_id == 4 { w_map = 3 }
+            else if app_id == 5 { w_map = 1 }
+            if w_map >= 0 {
+                vs := d.wins[w_map].vis
+                if vs == 1 {
+                    ind_col := aq_sel_i(w_map == top_w, acc_b, 0x94A3B8)
+                    aq_fill_rrect(base, f64(dock_x + 2), center_y - 9.0, 3.2, 18.0, 1.6, ind_col, 255)
+                } else if vs == 2 {
+                    aq_fill_rrect(base, f64(dock_x + 2), center_y - 6.0, 3.2, 12.0, 1.6, XU_AMBER, 245)
+                }
             }
         }
     }
@@ -1113,6 +1122,7 @@ fn (d $&AqDesktop) render_workspace_bar(base *raw u32, fstack &font.FontStack, a
 }
 
 fn (d $&AqDesktop) render_one_win(base *raw u32, wid int, fstack &font.FontStack, atl $&font.GlyphAtlas, mfstack &font.FontStack, matl $&font.GlyphAtlas, act bool, mx int, my int, fast_drag bool, cache_mode int) {
+    if xu_target_os() == 6 { << }
     if wid == 0 {
         d.render_finder(base, fstack, atl, act, mx, my, fast_drag, cache_mode)
     } else if wid == 1 {
@@ -1178,7 +1188,126 @@ fn (d &AqDesktop) current_overlay_band() AqBand {
         if my0 < y0 { y0 = my0 }
         if my1 > y1 { y1 = my1 }
     }
+    if d.wc_touch.is_popover_open() {
+        $ppx := 0
+        $ppy := 0
+        $ppw := 0
+        $pph := 0
+        d.wc_touch.popover_bounds($&ppx, $&ppy, $&ppw, $&pph)
+        if ppy - 16 < y0 { y0 = aq_max_i(0, ppy - 16) }
+        if ppy + pph + 20 > y1 { y1 = aq_min_i(aq_h(), ppy + pph + 20) }
+    }
     << AqBand{y0: y0, y1: y1}
+}
+
+pub fn (d &AqDesktop) active_shell_overlay_rect(out_x0 $&int, out_y0 $&int, out_x1 $&int, out_y1 $&int) {
+    if d.auth_locked || d.auth_modal_mode != 0 {
+        *out_x0 = 0
+        *out_y0 = 0
+        *out_x1 = aq_w()
+        *out_y1 = aq_h()
+        <<
+    }
+    $has_ov := false
+    $rx0 := aq_w()
+    $ry0 := aq_h()
+    $rx1 := 0
+    $ry1 := 0
+    if d.menu_open >= 0 {
+        dx := d.menubar_slot_x(d.menu_open)
+        items := d.menu_items(d.menu_open)
+        x0 := aq_max_i(0, dx - 16)
+        y0 := AQ_MENUBAR_H
+        x1 := aq_min_i(aq_w(), dx + aq_menu_drop_w() + 24)
+        y1 := aq_min_i(aq_h(), AQ_MENUBAR_H + 38 + aq_menu_dropdown_height(&items))
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if d.cc_open {
+        x0 := aq_max_i(0, aq_rx(952) - 18)
+        y0 := AQ_MENUBAR_H
+        x1 := aq_min_i(aq_w(), aq_rx(952) + 332)
+        y1 := aq_min_i(aq_h(), AQ_MENUBAR_H + 392)
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if d.ctx_open {
+        cx := aq_clamp_i(d.ctx_x, 12, aq_w() - 256)
+        cy := aq_clamp_i(d.ctx_y, AQ_MENUBAR_H + 6, aq_max_i(AQ_MENUBAR_H + 6, d.work_bottom() - 240))
+        x0 := aq_max_i(0, cx - 18)
+        y0 := aq_max_i(0, cy - 16)
+        x1 := aq_min_i(aq_w(), cx + 262)
+        y1 := aq_min_i(aq_h(), cy + 286)
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if d.spotlight_open {
+        sx := (aq_w() - 568) / 2
+        x0 := aq_max_i(0, sx - 20)
+        y0 := 116
+        x1 := aq_min_i(aq_w(), sx + 588)
+        y1 := aq_min_i(aq_h(), 476)
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if d.ql_open {
+        qx := (aq_w() - 636) / 2
+        qy := (aq_h() - 406) / 2 - 14
+        x0 := aq_max_i(0, qx - 20)
+        y0 := aq_max_i(0, qy - 16)
+        x1 := aq_min_i(aq_w(), qx + 656)
+        y1 := aq_min_i(aq_h(), qy + 436)
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if d.settings_open {
+        x0 := aq_max_i(0, d.settings_x - 20)
+        y0 := aq_max_i(0, d.settings_y - 18)
+        x1 := aq_min_i(aq_w(), d.settings_x + 660)
+        y1 := aq_min_i(aq_h(), d.settings_y + 458)
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if d.switcher_open {
+        x0 := aq_max_i(0, aq_w() / 2 - 390)
+        y0 := aq_max_i(0, aq_h() / 2 - 80)
+        x1 := aq_min_i(aq_w(), aq_w() / 2 + 390)
+        y1 := aq_min_i(aq_h(), aq_h() / 2 + 80)
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+        has_ov = true
+    }
+    if has_ov && rx1 > rx0 && ry1 > ry0 {
+        *out_x0 = rx0
+        *out_y0 = ry0
+        *out_x1 = rx1
+        *out_y1 = ry1
+    } else {
+        *out_x0 = 0
+        *out_y0 = 0
+        *out_x1 = 0
+        *out_y1 = 0
+    }
 }
 
 fn (d $&AqDesktop) ensure_top_bg_cache() *raw u32 {
@@ -1554,6 +1683,18 @@ pub fn (d $&AqDesktop) render(r $&xdf.SwRaster, fstack &font.FontStack, atl $&fo
     if py1 >= aq_h() - 62 {
         d.render_workspace_bar(base, fstack, atl, mx, my)
     }
+    if d.wc_touch.is_popover_open() && d.wc_pop_win >= 0 && d.wc_pop_win < AQ_NUM_WINS && d.wins[d.wc_pop_win].vis == 1 {
+        $ppx := 0
+        $ppy := 0
+        $ppw := 0
+        $pph := 0
+        d.wc_touch.popover_bounds($&ppx, $&ppy, $&ppw, $&pph)
+        if py0 < ppy + pph + 20 && py1 > ppy - 16 {
+            wp := d.win_ctrl_policy()
+            pw_dark := d.dark_mode || d.wc_pop_win == 2 || d.wc_pop_win == 3
+            widgets.paint_window_controls_popover_argb_ptr(base, aq_w(), aq_h(), aq_w(), 1, ppx, ppy, pw_dark, mx, my, &wp, d.wins[d.wc_pop_win].pinned, d.wins[d.wc_pop_win].zoomed, d.wc_touch.active_btn)
+        }
+    }
     if d.settings_open && py0 < d.settings_y + 462 && py1 > d.settings_y - 24 {
         d.render_settings_window(base, fstack, atl, mx, my)
     }
@@ -1596,7 +1737,7 @@ pub fn (d $&AqDesktop) render(r $&xdf.SwRaster, fstack &font.FontStack, atl $&fo
             lbl := "FILE  " + d.drag_file_path
             pw := aq_clamp_i(int(aq_text_width(fstack, atl, 11.5, &lbl)) + 26, 96, 260)
             aq_drop_shadow(base, f64(px), f64(py + 3), f64(pw), 26.0, 13.0, 10.0, 105)
-            aq_fill_rrect(base, f64(px), f64(py), f64(pw), 26.0, 13.0, aq_sel_i(d.dark_mode, 0x1E1B2E, 0xF8FAFC), 228)
+            aq_fill_rrect(base, f64(px), f64(py), f64(pw), 26.0, 13.0, aq_sel_i(d.dark_mode, XU_DARK_ELEVATED, XU_LIGHT_SURFACE), 228)
             aq_stroke_rrect(base, f64(px), f64(py), f64(pw), 26.0, 13.0, 1.2, XU_BRAND_GLOW, 215)
             aq_fill_rrect(base, f64(px + 6), f64(py + 5), 34.0, 16.0, 6.0, XU_BRAND_500, 230)
             ftag := "FILE"

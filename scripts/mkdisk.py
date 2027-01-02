@@ -375,7 +375,7 @@ def build_xufs_image_bytes(
     data_blks_est = sum(0 if len(d) <= XUFS_MAX_INLINE_BYTES else (len(d) + BLOCK_SIZE - 1) // BLOCK_SIZE for _p, d, _f in norm_files)
     meta_blks_est = max(64, len(norm_files) * 2 + 128)
     zil_blocks = choose_zil_blocks(total_blocks)
-    min_blocks = XUFS_ZIL_START_BLK + zil_blocks + data_blks_est + meta_blks_est + 64
+    min_blocks = XUFS_ZIL_START_BLK + zil_blocks + data_blks_est + meta_blks_est + 2048
     while total_blocks < min_blocks:
         total_blocks += 4096  # +16 MiB increments
         zil_blocks = choose_zil_blocks(total_blocks)

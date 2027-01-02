@@ -136,6 +136,11 @@ fn net_native_netd_dns(host &string, out_ip $&u32) bool {
     << netstack.netd_client_dns_resolve(host, out_ip)
 }
 
+fn net_native_netd_dhcp_renew() bool {
+    $ip := u32(0)
+    << netstack.netd_client_dhcp_renew($&ip)
+}
+
 fn sys_native_telemetry(kind int) string {
     << sys.sys_native_telemetry(kind)
 }
@@ -393,4 +398,351 @@ fn audit_native_status(out_tot $&int, out_den $&int) bool {
     *out_tot = int(st.total_events)
     *out_den = int(st.denied_total)
     << true
+}
+
+struct AqChildProc {
+    active bool
+    key_len int
+    key_buf [16]u8
+    bundle_len int
+    bundle_buf [48]u8
+    surface_id u32
+    proc_h int
+    boot_h int
+    reply_len int
+    reply_buf [128]u8
+}
+
+struct AqExitedReply {
+    active bool
+    key_len int
+    key_buf [16]u8
+    reply_len int
+    reply_buf [128]u8
+}
+
+static $g_async_wm_enabled bool = false
+static $g_children [12]AqChildProc
+static $g_exited_replies [12]AqExitedReply
+static $g_wm_state_mask u32 = u32(0)
+static $g_wm_top_sid u32 = u32(0)
+static $g_last_ov_x0 int = 0
+static $g_last_ov_y0 int = 0
+static $g_last_ov_x1 int = 0
+static $g_last_ov_y1 int = 0
+
+fn aq_copy_str_bytes(dst *raw u8, cap int, s &string) int {
+    $n := s.len
+    if n > cap { n = cap }
+    unsafe {
+        for i in 0:n {
+            *(((dst as usize) + usize(i)) as *raw u8) = u8((*s)[i] & 255)
+        }
+    }
+    << n
+}
+
+fn aq_bytes_to_str(src *raw u8, n int) string {
+    if n <= 0 { << "" }
+    $out := ""
+    unsafe {
+        for i in 0:n {
+            out.push_byte(int(*(((src as usize) + usize(i)) as *raw u8)))
+        }
+    }
+    << out
+}
+
+fn aq_bytes_eq_str(src *raw u8, n int, s &string) bool {
+    if n != s.len { << false }
+    unsafe {
+        for i in 0:n {
+            if int(*(((src as usize) + usize(i)) as *raw u8)) != ((*s)[i] & 255) {
+                << false
+            }
+        }
+    }
+    << true
+}
+
+fn aq_async_wm_set_enabled(on bool) {
+    unsafe { g_async_wm_enabled = on }
+}
+
+fn aq_async_wm_is_enabled() bool {
+    unsafe { << g_async_wm_enabled }
+}
+
+fn aq_bundle_surface_id(bundle &string) u32 {
+    if *bundle == "/apps/XuFolio.xapp" { << u32(0x464F4C) }
+    if *bundle == "/apps/XuBrowser.xapp" { << u32(0x485A01) }
+    if *bundle == "/apps/XuPrompt.xapp" { << u32(0x50524D) }
+    if *bundle == "/apps/XuForge.xapp" { << u32(0x465247) }
+    if *bundle == "/apps/XuScope.xapp" { << u32(714) }
+    if *bundle == "/apps/XuHallmark.xapp" { << u32(715) }
+    if *bundle == "/apps/XuAssets.xapp" { << u32(0x415354) }
+    if *bundle == "/apps/XuInstaller.xapp" { << u32(710) }
+    if *bundle == "/apps/XuAtelier.xapp" { << u32(790) }
+    << u32(0)
+}
+
+fn aq_dock_app_surface_id(app_id int) u32 {
+    if app_id == 0 { << u32(0x464F4C) }
+    if app_id == 1 { << u32(0x485A01) }
+    if app_id == 2 { << u32(0x50524D) }
+    if app_id == 3 { << u32(0x465247) }
+    if app_id == 4 { << u32(714) }
+    if app_id == 5 { << u32(715) }
+    if app_id == 6 { << u32(0x415354) }
+    if app_id == 7 { << u32(710) }
+    if app_id == 8 { << u32(790) }
+    << u32(0)
+}
+
+fn aq_wm_refresh_states() bool {
+    if !compositor.comp_client_is_active() { << false }
+    $packed := u32(0)
+    $top_sid := u32(0)
+    res := compositor.comp_client_shell_wm(u32(0), compositor.WM_MODE_QUERY_STATES, 0, 0, 0, 0, $&packed, $&top_sid)
+    if res == u32(0) { << false }
+    unsafe {
+        changed := packed != g_wm_state_mask || top_sid != g_wm_top_sid
+        g_wm_state_mask = packed
+        g_wm_top_sid = top_sid
+        << changed
+    }
+}
+
+fn aq_xapp_drain_boot(boot_h int, out_reply $&string) {
+    if boot_h <= 0 { << }
+    $guard := 0
+    while guard < 8 {
+        $rtag := 0
+        $rcap := 0
+        $rmsg := ""
+        if sys.chan_recv_try(boot_h, $&rtag, $&rcap, $&rmsg) != 0 {
+            <-
+        }
+        if rcap > 0 { _ := sys.handle_close(rcap) }
+        if rmsg.len > 0 {
+            *out_reply = rmsg + ""
+        }
+        guard += 1
+    }
+}
+
+fn aq_xapp_push_reply(key &string, reply &string) {
+    if reply.len == 0 { << }
+    unsafe {
+        for i in 0:12 {
+            if !g_exited_replies[i].active {
+                g_exited_replies[i].active = true
+                g_exited_replies[i].key_len = aq_copy_str_bytes(($&g_exited_replies[i].key_buf[0]) as *raw u8, 16, key)
+                g_exited_replies[i].reply_len = aq_copy_str_bytes(($&g_exited_replies[i].reply_buf[0]) as *raw u8, 128, reply)
+                <<
+            }
+        }
+    }
+}
+
+fn aq_xapp_pop_reply(out_key $&string, out_reply $&string) bool {
+    unsafe {
+        for i in 0:12 {
+            if g_exited_replies[i].active {
+                *out_key = aq_bytes_to_str(($&g_exited_replies[i].key_buf[0]) as *raw u8, g_exited_replies[i].key_len)
+                *out_reply = aq_bytes_to_str(($&g_exited_replies[i].reply_buf[0]) as *raw u8, g_exited_replies[i].reply_len)
+                g_exited_replies[i].active = false
+                g_exited_replies[i].key_len = 0
+                g_exited_replies[i].reply_len = 0
+                << true
+            }
+        }
+    }
+    << false
+}
+
+fn aq_xapp_poll_children() bool {
+    if !aq_async_wm_is_enabled() { << false }
+    $changed := false
+    unsafe {
+        for i in 0:12 {
+            if !g_children[i].active { -> }
+            $rep := aq_bytes_to_str(($&g_children[i].reply_buf[0]) as *raw u8, g_children[i].reply_len)
+            aq_xapp_drain_boot(g_children[i].boot_h, $&rep)
+            g_children[i].reply_len = aq_copy_str_bytes(($&g_children[i].reply_buf[0]) as *raw u8, 128, &rep)
+            $ec := i64(0)
+            if sys.proc_wait(g_children[i].proc_h, $&ec, u64(0)) == 0 {
+                $final_rep := aq_bytes_to_str(($&g_children[i].reply_buf[0]) as *raw u8, g_children[i].reply_len)
+                aq_xapp_drain_boot(g_children[i].boot_h, $&final_rep)
+                if final_rep.len > 0 {
+                    k_str := aq_bytes_to_str(($&g_children[i].key_buf[0]) as *raw u8, g_children[i].key_len)
+                    aq_xapp_push_reply(&k_str, &final_rep)
+                }
+                if g_children[i].proc_h > 0 { _ := sys.handle_close(g_children[i].proc_h) }
+                if g_children[i].boot_h > 0 { _ := sys.handle_close(g_children[i].boot_h) }
+                g_children[i].active = false
+                g_children[i].key_len = 0
+                g_children[i].bundle_len = 0
+                g_children[i].surface_id = u32(0)
+                g_children[i].proc_h = 0
+                g_children[i].boot_h = 0
+                g_children[i].reply_len = 0
+                changed = true
+            }
+        }
+    }
+    if aq_wm_refresh_states() {
+        changed = true
+    }
+    << changed
+}
+
+fn aq_xapp_launch_or_activate(bundle &string, app_key &string, msg &string, toggle_if_top bool) int {
+    if !aq_async_wm_is_enabled() || !compositor.comp_client_is_active() {
+        if msg.len > 0 { << xapp_native_spawn_msg(bundle, msg) }
+        << xapp_native_spawn(bundle)
+    }
+    _ := aq_xapp_poll_children()
+    $free_slot := -1
+    unsafe {
+        for i in 0:12 {
+            if g_children[i].active && aq_bytes_eq_str(($&g_children[i].bundle_buf[0]) as *raw u8, g_children[i].bundle_len, bundle) {
+                sid := g_children[i].surface_id
+                if sid != u32(0) {
+                    $mode := compositor.WM_MODE_ACTIVATE
+                    if toggle_if_top { mode = compositor.WM_MODE_TOGGLE_DOCK }
+                    $pk := u32(0)
+                    $ts := u32(0)
+                    res := compositor.comp_client_shell_wm(sid, mode, 0, 0, 0, 0, $&pk, $&ts)
+                    _ := aq_wm_refresh_states()
+                    if res > u32(0) { << int(res) }
+                }
+                << 1
+            }
+            if !g_children[i].active && free_slot < 0 {
+                free_slot = i
+            }
+        }
+    }
+    if free_slot < 0 { << -1 }
+    $p_boot := 0
+    $c_boot := 0
+    if !sys.chan_create($&p_boot, $&c_boot) || p_boot <= 0 || c_boot <= 0 {
+        if p_boot > 0 { _ := sys.handle_close(p_boot) }
+        if c_boot > 0 { _ := sys.handle_close(c_boot) }
+        << -1
+    }
+    ok_boot := "XEX-BOOT-CAP-OK!"
+    if !sys.chan_send(p_boot, 0x58455831, &ok_boot, 0) {
+        _ := sys.handle_close(p_boot)
+        _ := sys.handle_close(c_boot)
+        << -1
+    }
+    if msg.len > 0 {
+        _ := sys.chan_send(p_boot, 0x58415050, msg, 0)
+    }
+    ph := sys.proc_spawn(bundle, u64(0), c_boot)
+    if ph <= 0 {
+        _ := sys.handle_close(p_boot)
+        _ := sys.handle_close(c_boot)
+        << -1
+    }
+    sid := aq_bundle_surface_id(bundle)
+    unsafe {
+        g_children[free_slot].active = true
+        g_children[free_slot].key_len = aq_copy_str_bytes(($&g_children[free_slot].key_buf[0]) as *raw u8, 16, app_key)
+        g_children[free_slot].bundle_len = aq_copy_str_bytes(($&g_children[free_slot].bundle_buf[0]) as *raw u8, 48, bundle)
+        g_children[free_slot].surface_id = sid
+        g_children[free_slot].proc_h = ph
+        g_children[free_slot].boot_h = p_boot
+        g_children[free_slot].reply_len = 0
+    }
+    _ := aq_wm_refresh_states()
+    << 0
+}
+
+fn aq_wm_minimize_dock_app(dock_app_id int) bool {
+    if !aq_async_wm_is_enabled() || !compositor.comp_client_is_active() { << false }
+    $sid := u32(0)
+    if dock_app_id >= 0 {
+        sid = aq_dock_app_surface_id(dock_app_id)
+        if sid == u32(0) { << false }
+    }
+    $pk := u32(0)
+    $ts := u32(0)
+    res := compositor.comp_client_shell_wm(sid, compositor.WM_MODE_MINIMIZE_TARGET, 0, 0, 0, 0, $&pk, $&ts)
+    _ := aq_wm_refresh_states()
+    << res > u32(0)
+}
+
+fn aq_wm_dock_app_state(dock_app_id int) int {
+    if !aq_async_wm_is_enabled() || dock_app_id < 0 || dock_app_id > 8 { << 0 }
+    unsafe {
+        st := int((g_wm_state_mask >> u32(dock_app_id * 2)) & u32(3))
+        if st != 0 { << st }
+        sid := aq_dock_app_surface_id(dock_app_id)
+        if sid != u32(0) {
+            for i in 0:12 {
+                if g_children[i].active && g_children[i].surface_id == sid {
+                    << 1
+                }
+            }
+        }
+    }
+    << 0
+}
+
+fn aq_wm_sync_overlay(x0 int, y0 int, x1 int, y1 int) {
+    if !aq_async_wm_is_enabled() || !compositor.comp_client_is_active() { << }
+    $nx0 := x0
+    $ny0 := y0
+    $nx1 := x1
+    $ny1 := y1
+    if nx1 <= nx0 || ny1 <= ny0 {
+        nx0 = 0
+        ny0 = 0
+        nx1 = 0
+        ny1 = 0
+    }
+    unsafe {
+        if nx0 == g_last_ov_x0 && ny0 == g_last_ov_y0 && nx1 == g_last_ov_x1 && ny1 == g_last_ov_y1 {
+            <<
+        }
+        g_last_ov_x0 = nx0
+        g_last_ov_y0 = ny0
+        g_last_ov_x1 = nx1
+        g_last_ov_y1 = ny1
+    }
+    $pk := u32(0)
+    $ts := u32(0)
+    _ := compositor.comp_client_shell_wm(u32(0), compositor.WM_MODE_SET_OVERLAY, nx0, ny0, nx1, ny1, $&pk, $&ts)
+}
+
+fn aq_wm_take_focus_lost() bool {
+    if !aq_async_wm_is_enabled() || !compositor.comp_client_is_active() { << false }
+    << compositor.comp_client_take_focus_lost()
+}
+
+fn aq_xapp_cleanup_all() {
+    unsafe {
+        for i in 0:12 {
+            if g_children[i].active {
+                if g_children[i].proc_h > 0 {
+                    _ := sys.proc_kill(g_children[i].proc_h, i64(-15))
+                    _ := sys.handle_close(g_children[i].proc_h)
+                }
+                if g_children[i].boot_h > 0 { _ := sys.handle_close(g_children[i].boot_h) }
+                g_children[i].active = false
+                g_children[i].key_len = 0
+                g_children[i].bundle_len = 0
+                g_children[i].surface_id = u32(0)
+                g_children[i].proc_h = 0
+                g_children[i].boot_h = 0
+                g_children[i].reply_len = 0
+            }
+        }
+        g_async_wm_enabled = false
+        g_wm_state_mask = u32(0)
+        g_wm_top_sid = u32(0)
+    }
 }

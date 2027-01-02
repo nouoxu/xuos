@@ -10,31 +10,47 @@
 #ui/font
 #unicode/utf8
 
-// Official XU Brand Master Manual Palette
-pub const XU_BRAND_500 = 0xE11D48
+// Official XUUI 0.2.1 Neutral Obsidian / Pure Paper + Cinnabar Palette
+pub const XU_BRAND_500 = 0xDC1A45
 pub const XU_BRAND_600 = 0xBE123C
-pub const XU_BRAND_GLOW = 0xFF385C
-pub const XU_AMBER = 0xF59E0B
-pub const XU_SUCCESS = 0x10B981
+pub const XU_BRAND_GLOW = 0xE11D48
+pub const XU_BRAND_FG_DARK = 0xFB7185
+pub const XU_AMBER = 0xFBBF24
+pub const XU_SUCCESS = 0x34D399
 pub const XU_SKY = 0x38BDF8
-pub const XU_PURPLE = 0xA855F7
-pub const XU_PINK = 0xEC4899
+pub const XU_PURPLE = 0xC084FC
+pub const XU_PINK = 0xF472B6
 pub const XU_BLUE = 0x60A5FA
 
-pub const XU_DARK_VOID = 0x050508
-pub const XU_DARK_CANVAS = 0x0A090D
-pub const XU_DARK_SURFACE = 0x121018
-pub const XU_DARK_ELEVATED = 0x1A1824
-pub const XU_DARK_BORDER = 0x2A2738
-pub const XU_DARK_TEXT = 0xF8FAFC
-pub const XU_DARK_MUTED = 0x94A3B8
+pub const XU_DARK_VOID = 0x050507
+pub const XU_DARK_CANVAS = 0x09090B
+pub const XU_DARK_SURFACE = 0x111114
+pub const XU_DARK_ELEVATED = 0x18181B
+pub const XU_DARK_SUBTLE = 0x222226
+pub const XU_DARK_BORDER = 0x27272A
+pub const XU_DARK_CTRL_BORDER = 0x71717A
+pub const XU_DARK_TEXT = 0xF4F4F5
+pub const XU_DARK_MUTED = 0xA1A1AA
 
-pub const XU_LIGHT_CANVAS = 0xF1F3F5
+pub const XU_LIGHT_CANVAS = 0xFAFAFA
 pub const XU_LIGHT_SURFACE = 0xFFFFFF
-pub const XU_LIGHT_ELEVATED = 0xFAF9F6
-pub const XU_LIGHT_BORDER = 0xCBD5E1
-pub const XU_LIGHT_TEXT = 0x111827
-pub const XU_LIGHT_MUTED = 0x64748B
+pub const XU_LIGHT_ELEVATED = 0xF4F4F5
+pub const XU_LIGHT_SUBTLE = 0xE4E4E7
+pub const XU_LIGHT_BORDER = 0xE4E4E7
+pub const XU_LIGHT_CTRL_BORDER = 0x71717A
+pub const XU_LIGHT_TEXT = 0x09090B
+pub const XU_LIGHT_MUTED = 0x52525B
+
+// Unified Desktop App Chrome Contract
+pub const XU_HEADER_H = 46
+pub const XU_STATUS_H = 32
+pub const XU_WC_MARGIN = 7
+pub const XU_WC_INSET = 51
+pub const XU_RADIUS_SM = 4
+pub const XU_RADIUS_MD = 8
+pub const XU_RADIUS_LG = 12
+pub const XU_OS_VERSION = "v0.83.3"
+pub const XU_TOOLCHAIN_VERSION = "v0.21.13"
 
 // Standard Keyboard & Modifier Codes
 pub const KEY_UP = 256

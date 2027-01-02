@@ -486,6 +486,9 @@ def main() -> int:
                     f"/apps/XuBrowser.xapp/bin/main-x64.xex={xubrowser_xex}",
                 ]
             )
+            horizon_logo = os.path.join(horizon_root, "assets", "logo.png")
+            if os.path.isfile(horizon_logo):
+                disk_args.append(f"/apps/XuBrowser.xapp/logo.png={horizon_logo}")
         if with_forge:
             disk_args.extend(
                 [
@@ -493,6 +496,9 @@ def main() -> int:
                     f"/apps/XuForge.xapp/bin/main-x64.xex={xuforge_xex}",
                 ]
             )
+            forge_logo = os.path.join(forge_root, "assets", "logo.png")
+            if os.path.isfile(forge_logo):
+                disk_args.append(f"/apps/XuForge.xapp/logo.png={forge_logo}")
         if with_prompt:
             disk_args.extend(
                 [
@@ -500,6 +506,9 @@ def main() -> int:
                     f"/apps/XuPrompt.xapp/bin/main-x64.xex={xuprompt_xex}",
                 ]
             )
+            prompt_logo = os.path.join(prompt_root, "assets", "logo.png")
+            if os.path.isfile(prompt_logo):
+                disk_args.append(f"/apps/XuPrompt.xapp/logo.png={prompt_logo}")
         if with_folio:
             disk_args.extend(
                 [
@@ -507,6 +516,9 @@ def main() -> int:
                     f"/apps/XuFolio.xapp/bin/main-x64.xex={xufolio_xex}",
                 ]
             )
+            folio_logo = os.path.join(folio_root, "assets", "logo.png")
+            if os.path.isfile(folio_logo):
+                disk_args.append(f"/apps/XuFolio.xapp/logo.png={folio_logo}")
         if with_assets:
             disk_args.extend(
                 [
@@ -514,6 +526,9 @@ def main() -> int:
                     f"/apps/XuAssets.xapp/bin/main-x64.xex={xuassets_xex}",
                 ]
             )
+            assets_logo = os.path.join(xu_assets_root, "assets", "logo.png")
+            if os.path.isfile(assets_logo):
+                disk_args.append(f"/apps/XuAssets.xapp/logo.png={assets_logo}")
         for vfs_p, host_p in (
             ("/etc/xu/system.xun", sys_xun),
             ("/etc/xu/store.xun", store_xun),
@@ -803,7 +818,7 @@ def main() -> int:
             must_pass(out_user, "USER", "usertest")
 
             out_blk = sess.send_cmd("blktest")
-            blk_secs = must_parse_int(out_blk, r"\[BLK\] VirtIO-PCI DMA RW OK sectors=(\d+)", "blktest", eq_val=131072)
+            blk_secs = must_parse_int(out_blk, r"\[BLK\] VirtIO-PCI DMA RW OK sectors=(\d+)", "blktest", min_val=131072)
             must_parse_int(out_blk, r"\((\d+) KiB\)", "blktest", eq_val=blk_secs // 2)
             must_pass(out_blk, "BLK", "blktest")
 

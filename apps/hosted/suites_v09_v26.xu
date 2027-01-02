@@ -1,0 +1,4200 @@
+@main
+
+#crypto/aes
+#crypto/blake2b
+#crypto/blake3
+#crypto/chacha20poly1305
+#crypto/cipher
+#crypto/ecdh
+#crypto/ed25519
+#crypto/poly1305
+#crypto/sha256
+#crypto/sha512
+#encoding/base64
+#encoding/hex
+#encoding/json
+#hash/adler32
+#hash/crc32
+#hash/xxhash
+#net
+#net/http
+#net/poller
+#net/websocket
+#os
+#runtime
+#time
+#unicode/utf8
+
+fn concurrent_tcp_mux_fiber(fid int, ready_ch chan int, go_ch chan int, done_ch chan int) {
+    endpoint := "10.0.2.100:" + str(8080 + fid)
+    $conn := net.dial_to("tcp", endpoint) >>> (err) {
+        _ := err
+        ready_ch <- -10 - fid
+        done_ch <- -10 - fid
+        <<
+    }
+    // Barrier: keep all 4 TCPv4 streams simultaneously ESTABLISHED across slots 0..3!
+    ready_ch <- 1
+    _ := <-go_ch
+
+    $total_bytes := 0
+    for rd in 0:2 {
+        $msg := "XUV9-MUX-F" + str(fid) + "-R" + str(rd) + ":"
+        if fid >= 2 {
+            // >200 B payload exercises XURING_SQE_VMO_IO multi-slot TCP read/write under SQPOLL.
+            for k in 0:28 {
+                msg = msg + "<" + str(fid * 100 + rd * 50 + k) + ">"
+            }
+        } else {
+            msg = msg + "ARENA-MUX-STREAM!"
+        }
+        msg = msg + "\n"
+        wn := conn.write(&msg) >>> (err) {
+            _ := err
+            done_ch <- -100 - fid
+            <<
+        }
+        if wn != msg.len {
+            done_ch <- -200 - fid
+            <<
+        }
+        runtime.gosched()
+        $echoed := ""
+        $guards := 0
+        while echoed.len < msg.len && guards < 16 {
+            part := conn.read(msg.len - echoed.len) >>> (err) {
+                _ := err
+                done_ch <- -300 - fid
+                <<
+            }
+            if part.len == 0 {
+                <-
+            }
+            echoed = echoed + part
+            guards += 1
+        }
+        if echoed != msg {
+            done_ch <- -400 - fid
+            <<
+        }
+        total_bytes += echoed.len
+    }
+
+    conn.close() >>> (err) {
+        _ := err
+        done_ch <- -500 - fid
+        <<
+    }
+    done_ch <- total_bytes
+}
+
+fn run_xuv9_suite(boot_h int) int {
+    zsub_before := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. v0.9.0 Pillar 1: 4 concurrent fibers x 4 simultaneous TCPv4 streams (`8080..8083`) via 0-syscall SQPOLL
+    ready_ch := chan int{cap: 4}
+    go_ch := chan int{cap: 4}
+    done_ch := chan int{cap: 4}
+    for fid in 0:4 {
+        xu concurrent_tcp_mux_fiber(fid, ready_ch, go_ch, done_ch)
+    }
+    $ready_ok := 0
+    for _ in 0:4 {
+        rv := <-ready_ch
+        if rv > 0 {
+            ready_ok += 1
+        }
+    }
+    for _ in 0:4 {
+        go_ch <- 1
+    }
+    $mux_bytes := 0
+    for _ in 0:4 {
+        dv := <-done_ch
+        if dv <= 0 {
+            println("[XUV9-APP] FAIL tcp_mux code=" + str(dv))
+            << 41
+        }
+        mux_bytes += dv
+    }
+    if ready_ok != 4 || mux_bytes < 700 {
+        println("[XUV9-APP] FAIL tcp_mux ready=" + str(ready_ok) + " bytes=" + str(mux_bytes))
+        << 42
+    }
+
+    // 2. v0.9.0 Pillar 2: Persistent `OBJ_VMO` 0-syscall shared-memory views + direct-to-VMO SQPOLL VFS I/O + CoW split
+    sh_h := runtime.xuos_vmo_create(2)
+    if sh_h <= 0 {
+        println("[XUV9-APP] FAIL vmo_create h=" + str(sh_h))
+        << 43
+    }
+    sh_va := runtime.xuos_vmo_map(sh_h, 2, true)
+    if sh_va <= 4096 {
+        _ := runtime.xuos_handle_close(sh_h)
+        println("[XUV9-APP] FAIL vmo_map va=" + str(sh_va))
+        << 44
+    }
+
+    // 1,024 x 0-syscall direct CPU loads/stores on persistent shared-memory view
+    for idx in 0:512 {
+        _ := runtime.xuos_view_write_i64(sh_va, 1024 + (idx & 127) * 8, idx * 13 + 7)
+    }
+    $view_acc := 0
+    for idx in 0:512 {
+        view_acc += runtime.xuos_view_read_i64(sh_va, 1024 + (idx & 127) * 8)
+    }
+    if view_acc <= 0 {
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        println("[XUV9-APP] FAIL view_acc=" + str(view_acc))
+        << 45
+    }
+
+    // 320-byte AVX2 write into page 0 -> 0-syscall direct-to-VMO SQPOLL VFS write & read into page 1!
+    $zc_blob := "XUV9-PERSISTENT-VMO-VIEW-HEAD!!"
+    while zc_blob.len < 320 {
+        zc_blob = zc_blob + "[ZC-SQPOLL-DIRECT-VMO-320B-SEG!]"
+    }
+    if runtime.xuos_view_write_str(sh_va, 0, &zc_blob) != zc_blob.len {
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        << 46
+    }
+    zc_path := "/tmp/xuv9_direct_vmo.bin"
+    w_rc := runtime.xuos_ring_vfs_write_vmo(&zc_path, sh_h, 0, zc_blob.len)
+    r_rc := runtime.xuos_ring_vfs_read_vmo(&zc_path, sh_h, 4096, zc_blob.len)
+    os.remove(zc_path) >>> (err) {
+        _ := err
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        << 46
+    }
+    page1_str := runtime.xuos_view_read_str(sh_va, 4096, zc_blob.len)
+    if w_rc != zc_blob.len || r_rc != zc_blob.len || page1_str != zc_blob {
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        println("[XUV9-APP] FAIL vmo_zc_io w=" + str(w_rc) + " r=" + str(r_rc))
+        << 47
+    }
+
+    // O(1) Copy-on-Write VMO clone (`XU_SYS_VMO_CLONE_COW`): RO map shares page 0, RW map splits cleanly!
+    cow_h := runtime.xuos_vmo_clone_cow(sh_h)
+    if cow_h <= 0 {
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        println("[XUV9-APP] FAIL vmo_clone_cow=" + str(cow_h))
+        << 48
+    }
+    ro_va := runtime.xuos_vmo_map(cow_h, 2, false)
+    if ro_va <= 4096 {
+        _ := runtime.xuos_handle_close(cow_h)
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        << 49
+    }
+    ro_head := runtime.xuos_view_read_str(ro_va, 0, 31)
+    _ := runtime.xuos_vmo_unmap(ro_va, 2)
+    if ro_head != "XUV9-PERSISTENT-VMO-VIEW-HEAD!!" {
+        _ := runtime.xuos_handle_close(cow_h)
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        << 50
+    }
+
+    cw_va := runtime.xuos_vmo_map(cow_h, 2, true)
+    if cw_va <= 4096 {
+        _ := runtime.xuos_handle_close(cow_h)
+        _ := runtime.xuos_vmo_unmap(sh_va, 2)
+        _ := runtime.xuos_handle_close(sh_h)
+        << 51
+    }
+    cow_mut := "XUV9-COW-CLONE-MUTATED-PRIVATE!"
+    _ := runtime.xuos_view_write_str(cw_va, 0, &cow_mut)
+    orig_head := runtime.xuos_view_read_str(sh_va, 0, 31)
+    mut_head := runtime.xuos_view_read_str(cw_va, 0, 31)
+    mut_tail := runtime.xuos_view_read_str(cw_va, 4096, 31)
+    _ := runtime.xuos_vmo_unmap(cw_va, 2)
+    _ := runtime.xuos_vmo_unmap(sh_va, 2)
+    _ := runtime.xuos_handle_close(cow_h)
+    _ := runtime.xuos_handle_close(sh_h)
+
+    if orig_head != "XUV9-PERSISTENT-VMO-VIEW-HEAD!!" || mut_head != cow_mut || mut_tail != "XUV9-PERSISTENT-VMO-VIEW-HEAD!!" {
+        println("[XUV9-APP] FAIL cow isolation orig=" + orig_head + " mut=" + mut_head)
+        << 52
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub_before
+    if runtime.xuos_sqpoll_active() && zsub_delta < 26 {
+        println("[XUV9-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 53
+    }
+
+    pong_v9 := "XUV9-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v9, 0) < 0 {
+        println("[XUV9-APP] FAIL boot reply v9")
+        << 54
+    }
+    println("[XUV9-APP] tcp_mux=4x2_OK mux_bytes=" + str(mux_bytes) + " view_0sys=1024 vmo_zc_io=" + str(zc_blob.len) + " cow_split=OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn close_conn_quiet(c $&net.Conn) {
+    c.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn close_ln_quiet(l $&net.Listener) {
+    _ := l.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn tcp_v10_server_fiber(ready_ch chan int, done_ch chan int) {
+    $ln := net.listen_on("tcp", "127.0.0.1:9090") >>> (err) {
+        _ := err
+        ready_ch <- -1
+        done_ch <- -601
+        <<
+    }
+    ready_ch <- 1
+    $srv_bytes := 0
+    for _ in 0:2 {
+        $conn := ln.accept() >>> (err) {
+            _ := err
+            close_ln_quiet($&ln)
+            done_ch <- -602
+            <<
+        }
+        req := conn.read(512) >>> (err) {
+            _ := err
+            close_conn_quiet($&conn)
+            close_ln_quiet($&ln)
+            done_ch <- -603
+            <<
+        }
+        resp := "V10SRV:" + req
+        wn := conn.write(&resp) >>> (err) {
+            _ := err
+            close_conn_quiet($&conn)
+            close_ln_quiet($&ln)
+            done_ch <- -604
+            <<
+        }
+        close_conn_quiet($&conn)
+        if wn != resp.len {
+            close_ln_quiet($&ln)
+            done_ch <- -605
+            <<
+        }
+        srv_bytes += req.len + wn
+    }
+    close_ln_quiet($&ln)
+    done_ch <- srv_bytes
+}
+
+fn tcp_v10_client_fiber(cid int, done_ch chan int) {
+    $conn := net.dial_to("tcp", "127.0.0.1:9090") >>> (err) {
+        _ := err
+        done_ch <- -700 - cid
+        <<
+    }
+    $msg := "V10-CLI" + str(cid) + ":"
+    if cid == 1 {
+        // >200B payload exercises XURING_SQE_VMO_IO zero-copy path across client->server loopback!
+        for k in 0:26 {
+            msg = msg + "[" + str(100 + k) + "-ZC]"
+        }
+    } else {
+        msg = msg + "ARENA-LOOPBACK-PING!"
+    }
+    wn := conn.write(&msg) >>> (err) {
+        _ := err
+        close_conn_quiet($&conn)
+        done_ch <- -710 - cid
+        <<
+    }
+    if wn != msg.len {
+        close_conn_quiet($&conn)
+        done_ch <- -720 - cid
+        <<
+    }
+    exp := "V10SRV:" + msg
+    $got := ""
+    $guards := 0
+    while got.len < exp.len && guards < 32 {
+        part := conn.read(exp.len - got.len) >>> (err) {
+            _ := err
+            close_conn_quiet($&conn)
+            done_ch <- -730 - cid
+            <<
+        }
+        if part.len == 0 {
+            runtime.gosched()
+        } else {
+            got = got + part
+        }
+        guards += 1
+    }
+    close_conn_quiet($&conn)
+    if got != exp {
+        done_ch <- -740 - cid
+        <<
+    }
+    done_ch <- got.len
+}
+
+fn shm_ring_consumer_fiber(cons_va int, count int, done_ch chan int) {
+    $acc := 0
+    $idx := 0
+    $spins := 0
+    while idx < count && spins < 200000 {
+        if runtime.xuos_shm_ring_pending(cons_va) == 0 {
+            runtime.gosched()
+            spins += 1
+            ->
+        }
+        $tag := 0
+        msg := runtime.xuos_shm_ring_pop(cons_va, $&tag)
+        exp := "SHM10-" + str(idx) + "-PAYLOAD"
+        if tag != (0x200 + (idx & 255)) || msg != exp {
+            done_ch <- -800 - idx
+            <<
+        }
+        acc += msg.len + tag
+        idx += 1
+    }
+    if idx != count {
+        done_ch <- -999
+        <<
+    }
+    done_ch <- acc
+}
+
+fn run_xuv10_suite(boot_h int) int {
+    zsub_before := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. v0.10.0 Pillar 1: 0-syscall SQPOLL passive TCPv4 server (`net.listen_on` / `Listener.accept`) + 2 concurrent clients
+    srv_ready := chan int{cap: 1}
+    srv_done := chan int{cap: 1}
+    cli_done := chan int{cap: 2}
+    xu tcp_v10_server_fiber(srv_ready, srv_done)
+    if (<-srv_ready) != 1 {
+        println("[XUV10-APP] FAIL tcp listen_on")
+        << 61
+    }
+    xu tcp_v10_client_fiber(0, cli_done)
+    xu tcp_v10_client_fiber(1, cli_done)
+    c0 := <-cli_done
+    c1 := <-cli_done
+    srv_bytes := <-srv_done
+    if c0 <= 0 || c1 <= 0 || srv_bytes <= 400 {
+        println("[XUV10-APP] FAIL tcp_srv c0=" + str(c0) + " c1=" + str(c1) + " srv=" + str(srv_bytes))
+        << 62
+    }
+
+    // 2. v0.10.0 Pillar 2A: 64B cache-line separated lock-free SPSC `OBJ_VMO` ring (`XUSHMRNG`, 256 msgs, 0 syscalls, dual virtual views)
+    ring_vh := runtime.xuos_vmo_create(1)
+    cons_vh := runtime.xuos_handle_dup(ring_vh, 31)
+    if ring_vh <= 0 || cons_vh <= 0 {
+        println("[XUV10-APP] FAIL shm_ring vmo")
+        << 63
+    }
+    prod_va := runtime.xuos_vmo_map(ring_vh, 1, true)
+    cons_va := runtime.xuos_vmo_map(cons_vh, 1, true)
+    if prod_va <= 4096 || cons_va <= 4096 || prod_va == cons_va || runtime.xuos_shm_ring_init(prod_va) != 0 {
+        println("[XUV10-APP] FAIL shm_ring map/init")
+        << 64
+    }
+    ring_done := chan int{cap: 1}
+    xu shm_ring_consumer_fiber(cons_va, 256, ring_done)
+    $exp_acc := 0
+    for m in 0:256 {
+        mtag := 0x200 + (m & 255)
+        mstr := "SHM10-" + str(m) + "-PAYLOAD"
+        $pushed := -7
+        $guards := 0
+        while pushed == -7 && guards < 200000 {
+            pushed = runtime.xuos_shm_ring_push(prod_va, mtag, &mstr)
+            if pushed == -7 {
+                runtime.gosched()
+                guards += 1
+            }
+        }
+        if pushed != mstr.len {
+            _ := runtime.xuos_vmo_unmap(cons_va, 1)
+            _ := runtime.xuos_vmo_unmap(prod_va, 1)
+            _ := runtime.xuos_handle_close(cons_vh)
+            _ := runtime.xuos_handle_close(ring_vh)
+            println("[XUV10-APP] FAIL shm_ring push=" + str(pushed))
+            << 65
+        }
+        exp_acc += mstr.len + mtag
+    }
+    got_acc := <-ring_done
+    rem_pending := runtime.xuos_shm_ring_pending(cons_va)
+    _ := runtime.xuos_vmo_unmap(cons_va, 1)
+    _ := runtime.xuos_vmo_unmap(prod_va, 1)
+    _ := runtime.xuos_handle_close(cons_vh)
+    _ := runtime.xuos_handle_close(ring_vh)
+    if got_acc != exp_acc || rem_pending != 0 {
+        println("[XUV10-APP] FAIL shm_ring acc=" + str(got_acc) + " exp=" + str(exp_acc))
+        << 66
+    }
+
+    // 3. v0.10.0 Pillar 2B: Single-doorbell `XURING_SQE_IO_LINK` zero-copy VFS copy via `OBJ_VMO` (`sq_tail += 2`, 1 doorbell)
+    $link_blob := ""
+    for _ in 0:11 {
+        link_blob = link_blob + "XUV10-IO-LINK-ZERO-COPY-VMO-32B!"
+    }
+    src_p := "/tmp/xuv10_link_src.bin"
+    dst_p := "/tmp/xuv10_link_dst.bin"
+    io_vh := runtime.xuos_vmo_create(2)
+    io_va := runtime.xuos_vmo_map(io_vh, 2, true)
+    if io_vh <= 0 || io_va <= 4096 {
+        println("[XUV10-APP] FAIL link io_vmo")
+        << 67
+    }
+    if runtime.xuos_view_write_str(io_va, 0, &link_blob) != 352 ||
+       runtime.xuos_ring_vfs_write_vmo(&src_p, io_vh, 0, link_blob.len) != 352 {
+        _ := runtime.xuos_vmo_unmap(io_va, 2)
+        _ := runtime.xuos_handle_close(io_vh)
+        println("[XUV10-APP] FAIL link src write")
+        << 68
+    }
+    z_link0 := runtime.xuos_ring_zero_sys_submits()
+    copied := runtime.xuos_ring_vfs_copy_vmo(&src_p, &dst_p, io_vh, 4096, 4096)
+    z_link1 := runtime.xuos_ring_zero_sys_submits()
+    vmo_head := runtime.xuos_view_read_str(io_va, 4096, 32)
+    _ := runtime.xuos_vmo_unmap(io_va, 2)
+    _ := runtime.xuos_handle_close(io_vh)
+    dst_data := os.read(dst_p + "") >>> (err) {
+        _ := err
+        println("[XUV10-APP] FAIL link dst read cp=" + str(copied))
+        << 69
+    }
+    os.remove(src_p + "") >>> (err) {
+        _ := err
+        << 69
+    }
+    os.remove(dst_p + "") >>> (err) {
+        _ := err
+        << 69
+    }
+    if copied != 352 || dst_data != link_blob || vmo_head != "XUV10-IO-LINK-ZERO-COPY-VMO-32B!" || (runtime.xuos_sqpoll_active() && (z_link1 - z_link0) != 2) {
+        println("[XUV10-APP] FAIL io_link cp=" + str(copied) + " dlen=" + str(dst_data.len) + " zdoor=" + str(z_link1 - z_link0))
+        << 70
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub_before
+    if runtime.xuos_sqpoll_active() && zsub_delta < 16 {
+        println("[XUV10-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 71
+    }
+    pong_v10 := "XUV10-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v10, 0) < 0 {
+        println("[XUV10-APP] FAIL boot reply v10")
+        << 72
+    }
+    println("[XUV10-APP] tcp_srv_2x=OK srv_bytes=" + str(srv_bytes) + " shm_ring=256_OK io_link_cp=" + str(copied) + " zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn http_v11_close_fd_quiet(fd int) {
+    _ := net.conn_close(fd) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn http_v11_write_hdr(fd int, hdr &string) bool {
+    wn := net.conn_write(fd, hdr) >>> (err) {
+        _ := err
+        << false
+    }
+    << wn == hdr.len
+}
+
+fn http_v11_close_srv_quiet(s $&http.Server) {
+    _ := s.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn http_v11_handler(c http.Context) {
+    p := c.path()
+    if p == "/api/fast" {
+        id := c.query_value("id")
+        _ := c.text(200, "XUV11-KA-OK:" + id) >>> (err) {
+            _ := err
+            <<
+        }
+        <<
+    }
+    if p == "/static/zc.bin" {
+        fd := c.hijack()
+        hdr := "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 384\r\nConnection: close\r\n\r\n"
+        if http_v11_write_hdr(fd, &hdr) {
+            h_vh := runtime.xuos_vmo_create(1)
+            if h_vh > 0 {
+                sf_p := "/tmp/xuv11_sendfile.bin"
+                _ := runtime.xuos_ring_sendfile_vmo(fd, &sf_p, h_vh, 0, 4096)
+                _ := runtime.xuos_handle_close(h_vh)
+            }
+        }
+        http_v11_close_fd_quiet(fd)
+        <<
+    }
+    _ := c.text(404, "not-found") >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn http_v11_server_fiber(srv http.Server, done_ch chan int) {
+    $opts := http.server_options()
+    opts.max_connections = 16
+    opts.sync_handlers = true
+    rc := srv.serve_with_options(http_v11_handler, opts) >>> (err) {
+        _ := err
+        done_ch <- -1
+        <<
+    }
+    done_ch <- rc
+}
+
+fn run_xuv11_suite(boot_h int) int {
+    zsub_before := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. v0.11.0 Pillar 1A: Direct 0-syscall `#net/poller.EventSet` & `EventWake.notify()` verification
+    if !poller.event_set_supported() {
+        println("[XUV11-APP] FAIL event_set_supported=false")
+        << 73
+    }
+    $es := poller.new_event_set() >>> (err) {
+        _ := err
+        println("[XUV11-APP] FAIL new_event_set")
+        << 74
+    }
+    wt := es.wake_token()
+    _ := wt.notify() >>> (err) {
+        _ := err
+        println("[XUV11-APP] FAIL wake notify")
+        << 75
+    }
+    evs0 := es.wait(-1) >>> (err) {
+        _ := err
+        println("[XUV11-APP] FAIL es.wait probe")
+        << 76
+    }
+    _ := es.close() >>> (err) {
+        _ := err
+        << 76
+    }
+    if evs0.len != 0 {
+        println("[XUV11-APP] FAIL es wake spurious=" + str(evs0.len))
+        << 77
+    }
+
+    // 2. Seed 384-byte payload into XuFS for Pillar 2 single-doorbell VFS->VMO->TCP zero-copy `sendfile`
+    $sf_blob := ""
+    for _ in 0:12 {
+        sf_blob = sf_blob + "XUV11-SENDFILE-ZERO-COPY-32BYTE!"
+    }
+    sf_path := "/tmp/xuv11_sendfile.bin"
+    seed_vh := runtime.xuos_vmo_create(1)
+    seed_va := runtime.xuos_vmo_map(seed_vh, 1, true)
+    if seed_vh <= 0 || seed_va <= 4096 {
+        println("[XUV11-APP] FAIL seed vmo")
+        << 78
+    }
+    w_seed := runtime.xuos_view_write_str(seed_va, 0, &sf_blob)
+    w_xufs := runtime.xuos_ring_vfs_write_vmo(&sf_path, seed_vh, 0, 384)
+    _ := runtime.xuos_vmo_unmap(seed_va, 1)
+    _ := runtime.xuos_handle_close(seed_vh)
+    if w_seed != 384 || w_xufs != 384 {
+        println("[XUV11-APP] FAIL seed xufs w=" + str(w_xufs))
+        << 79
+    }
+
+    // 3. v0.11.0 Pillar 1B + Pillar 2: EventSet-backed `#net/http.Server` (`sync_handlers=true`) + HTTP/1.1 Keep-Alive + zero-copy `sendfile`
+    $srv := http.new_server()
+    _ := srv.listen("127.0.0.1:9091") >>> (err) {
+        _ := err
+        println("[XUV11-APP] FAIL http listen")
+        << 80
+    }
+    srv_done := chan int{cap: 1}
+    xu http_v11_server_fiber(srv.clone(), srv_done)
+
+    base_u := "ht" + "tp://127.0.0.1:9091"
+    $cli := http.new_client()
+    r1 := cli.get(base_u + "/api/fast?id=1") >>> (err) {
+        _ := err
+        _ := srv.close() >>> (e2) {
+            _ := e2
+            << 81
+        }
+        println("[XUV11-APP] FAIL http get 1")
+        << 81
+    }
+    ka_reused := cli.has_idle_connection()
+    r2 := cli.get(base_u + "/api/fast?id=2") >>> (err) {
+        _ := err
+        _ := srv.close() >>> (e2) {
+            _ := e2
+            << 82
+        }
+        println("[XUV11-APP] FAIL http get 2")
+        << 82
+    }
+    z_sf0 := runtime.xuos_ring_zero_sys_submits()
+    r3 := cli.get(base_u + "/static/zc.bin") >>> (err) {
+        _ := err
+        _ := srv.close() >>> (e2) {
+            _ := e2
+            << 83
+        }
+        println("[XUV11-APP] FAIL http get sendfile")
+        << 83
+    }
+    z_sf1 := runtime.xuos_ring_zero_sys_submits()
+    cli.close_idle_connections()
+    http_v11_close_srv_quiet($&srv)
+    _ := <-srv_done
+    os.remove(sf_path + "") >>> (err) {
+        _ := err
+        << 84
+    }
+
+    if r1.status_code() != 200 || r1.body() != "XUV11-KA-OK:1" || !ka_reused ||
+       r2.status_code() != 200 || r2.body() != "XUV11-KA-OK:2" {
+        println("[XUV11-APP] FAIL http keepalive s1=" + str(r1.status_code()) + " b1=" + r1.body() + " ka=" + str(ka_reused) + " b2=" + r2.body())
+        << 85
+    }
+    if r3.status_code() != 200 || r3.body().len != 384 || r3.body() != sf_blob || (runtime.xuos_sqpoll_active() && (z_sf1 - z_sf0) < 2) {
+        println("[XUV11-APP] FAIL http sendfile s3=" + str(r3.status_code()) + " len=" + str(r3.body().len))
+        << 86
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub_before
+    if runtime.xuos_sqpoll_active() && zsub_delta < 20 {
+        println("[XUV11-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 87
+    }
+    pong_v11 := "XUV11-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v11, 0) < 0 {
+        println("[XUV11-APP] FAIL boot reply v11")
+        << 88
+    }
+    println("[XUV11-APP] eventset=0SYS_OK http_ka=2x200_OK sendfile_zc=" + str(r3.body().len) + " zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn close_pkt_quiet(c $&net.PacketConn) {
+    _ := c.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn close_raw_sock_quiet(fd int) {
+    os.socket_close(fd) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn udp_v12_server_fiber(ready_ch chan int, done_ch chan int) {
+    saddr := net.resolve_udp_addr("udp4", "127.0.0.1:9120") >>> (err) {
+        _ := err
+        ready_ch <- -1
+        done_ch <- -901
+        <<
+    }
+    $srv := net.listen_udp("udp4", saddr) >>> (err) {
+        _ := err
+        ready_ch <- -1
+        done_ch <- -902
+        <<
+    }
+    ready_ch <- 1
+    $total_b := 0
+    for _ in 0:4 {
+        pkt := srv.read_from(1024) >>> (err) {
+            _ := err
+            close_pkt_quiet($&srv)
+            done_ch <- -903
+            <<
+        }
+        reply := "UDP12-ACK:" + pkt.data
+        wn := srv.write_to(&reply, &pkt.addr) >>> (err) {
+            _ := err
+            close_pkt_quiet($&srv)
+            done_ch <- -904
+            <<
+        }
+        if wn != reply.len {
+            close_pkt_quiet($&srv)
+            done_ch <- -905
+            <<
+        }
+        total_b += pkt.data.len + wn
+    }
+    close_pkt_quiet($&srv)
+    done_ch <- total_b
+}
+
+fn http_v12_fs_handler(c http.Context) {
+    fs := http.file_server("/tmp")
+    fs.serve_context(c)
+}
+
+fn http_v12_server_fiber(srv http.Server, done_ch chan int) {
+    $opts := http.server_options()
+    opts.max_connections = 16
+    opts.sync_handlers = true
+    rc := srv.serve_with_options(http_v12_fs_handler, opts) >>> (err) {
+        _ := err
+        done_ch <- -1
+        <<
+    }
+    done_ch <- rc
+}
+
+fn run_xuv12_suite(boot_h int) int {
+    zsub_before := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. v0.12.0 Pillar 1A: Unified `#net/poller.EventSet` 0-syscall UDP datagram readiness notification
+    ufd_rx := os.socket(2, 2, 0) >>> (err) {
+        _ := err
+        println("[XUV12-APP] FAIL raw udp rx socket")
+        << 89
+    }
+    ufd_tx := os.socket(2, 2, 0) >>> (err) {
+        _ := err
+        close_raw_sock_quiet(ufd_rx)
+        println("[XUV12-APP] FAIL raw udp tx socket")
+        << 89
+    }
+    os.bind4(ufd_rx, 127, 0, 0, 1, 9119) >>> (err) {
+        _ := err
+        close_raw_sock_quiet(ufd_tx)
+        close_raw_sock_quiet(ufd_rx)
+        println("[XUV12-APP] FAIL raw udp bind")
+        << 90
+    }
+    $es12 := poller.new_event_set() >>> (err) {
+        _ := err
+        close_raw_sock_quiet(ufd_tx)
+        close_raw_sock_quiet(ufd_rx)
+        println("[XUV12-APP] FAIL new_event_set v12")
+        << 90
+    }
+    _ := es12.watch(ufd_rx, 9119, 1) >>> (err) {
+        _ := err
+        _ := es12.close() >>> (e2) {
+            _ := e2
+            << 91
+        }
+        close_raw_sock_quiet(ufd_tx)
+        close_raw_sock_quiet(ufd_rx)
+        println("[XUV12-APP] FAIL es12.watch udp")
+        << 91
+    }
+    $dst_pack := ""
+    dst_pack.push_byte(4)
+    dst_pack.push_byte((9119 >> 8) & 255)
+    dst_pack.push_byte(9119 & 255)
+    dst_pack.push_byte(127)
+    dst_pack.push_byte(0)
+    dst_pack.push_byte(0)
+    dst_pack.push_byte(1)
+    _ := os.sendto(ufd_tx, dst_pack, "ES-UDP-PING!") >>> (err) {
+        _ := err
+        _ := es12.close() >>> (e2) {
+            _ := e2
+            << 91
+        }
+        close_raw_sock_quiet(ufd_tx)
+        close_raw_sock_quiet(ufd_rx)
+        println("[XUV12-APP] FAIL raw sendto")
+        << 91
+    }
+    uevs := es12.wait(200000000) >>> (err) {
+        _ := err
+        _ := es12.close() >>> (e2) {
+            _ := e2
+            << 92
+        }
+        close_raw_sock_quiet(ufd_tx)
+        close_raw_sock_quiet(ufd_rx)
+        println("[XUV12-APP] FAIL es12.wait udp")
+        << 92
+    }
+    raw_pkt := os.recvfrom(ufd_rx, 64) >>> (err) {
+        _ := err
+        _ := es12.close() >>> (e2) {
+            _ := e2
+            << 92
+        }
+        close_raw_sock_quiet(ufd_tx)
+        close_raw_sock_quiet(ufd_rx)
+        println("[XUV12-APP] FAIL raw recvfrom")
+        << 92
+    }
+    _ := es12.close() >>> (err) {
+        _ := err
+        << 92
+    }
+    close_raw_sock_quiet(ufd_tx)
+    close_raw_sock_quiet(ufd_rx)
+    if uevs.len != 1 || uevs[0].id != 9119 || (uevs[0].events & 1) == 0 || raw_pkt.len != 19 {
+        println("[XUV12-APP] FAIL es udp evs=" + str(uevs.len) + " rlen=" + str(raw_pkt.len))
+        << 92
+    }
+
+    // 2. v0.12.0 Pillar 1B: 0-syscall `#net.listen_udp` + `#net.dial_udp` (unconnected write_to/read_from + connected write/read)
+    uready := chan int{cap: 1}
+    udone := chan int{cap: 1}
+    xu udp_v12_server_fiber(uready, udone)
+    if (<-uready) != 1 {
+        println("[XUV12-APP] FAIL udp listen_udp")
+        << 93
+    }
+    raddr_u := net.resolve_udp_addr("udp4", "127.0.0.1:9120") >>> (err) {
+        _ := err
+        println("[XUV12-APP] FAIL resolve raddr")
+        << 93
+    }
+    laddr_any := net.new_udp_addr()
+    $ucli_conn := net.dial_udp("udp4", laddr_any, raddr_u.clone()) >>> (err) {
+        _ := err
+        println("[XUV12-APP] FAIL dial_udp")
+        << 94
+    }
+    $ucli_pkt := net.listen_udp("udp4", net.new_udp_addr()) >>> (err) {
+        _ := err
+        close_pkt_quiet($&ucli_conn)
+        println("[XUV12-APP] FAIL client listen_udp")
+        << 94
+    }
+    for round in 0:2 {
+        m_conn := "CONN-DGRAM-" + str(round)
+        w1 := ucli_conn.write(&m_conn) >>> (err) {
+            _ := err
+            close_pkt_quiet($&ucli_pkt)
+            close_pkt_quiet($&ucli_conn)
+            << 95
+        }
+        g1 := ucli_conn.read(256) >>> (err) {
+            _ := err
+            close_pkt_quiet($&ucli_pkt)
+            close_pkt_quiet($&ucli_conn)
+            << 95
+        }
+        if w1 != m_conn.len || g1 != ("UDP12-ACK:" + m_conn) {
+            close_pkt_quiet($&ucli_pkt)
+            close_pkt_quiet($&ucli_conn)
+            println("[XUV12-APP] FAIL dial_udp echo=" + g1)
+            << 95
+        }
+        m_pkt := "PKT-DGRAM-" + str(round) + "-ZERO-SYSCALL-SQPOLL!"
+        w2 := ucli_pkt.write_to(&m_pkt, &raddr_u) >>> (err) {
+            _ := err
+            close_pkt_quiet($&ucli_pkt)
+            close_pkt_quiet($&ucli_conn)
+            << 96
+        }
+        gp2 := ucli_pkt.read_from(256) >>> (err) {
+            _ := err
+            close_pkt_quiet($&ucli_pkt)
+            close_pkt_quiet($&ucli_conn)
+            << 96
+        }
+        if w2 != m_pkt.len || gp2.data != ("UDP12-ACK:" + m_pkt) || gp2.addr.port != 9120 {
+            close_pkt_quiet($&ucli_pkt)
+            close_pkt_quiet($&ucli_conn)
+            println("[XUV12-APP] FAIL listen_udp echo=" + gp2.data)
+            << 96
+        }
+    }
+    close_pkt_quiet($&ucli_pkt)
+    close_pkt_quiet($&ucli_conn)
+    udp_srv_total := <-udone
+    if udp_srv_total <= 160 {
+        println("[XUV12-APP] FAIL udp_srv_total=" + str(udp_srv_total))
+        << 96
+    }
+
+    // 3. v0.12.0 Pillar 2: Automatic `#net/http.FileServer` zero-copy `sendfile` (`200 OK` 512B + `206 Partial Content` 128B over Keep-Alive!)
+    $fs_blob := ""
+    for blk in 0:16 {
+        $tag2 := str(10 + blk)
+        fs_blob = fs_blob + "[XUV12-FS-ZC-BLK" + tag2 + "-0123456789AB]"
+    }
+    fs_path := "/tmp/xuv12_asset.txt"
+    f_vh := runtime.xuos_vmo_create(1)
+    f_va := runtime.xuos_vmo_map(f_vh, 1, true)
+    if f_vh <= 0 || f_va <= 4096 {
+        println("[XUV12-APP] FAIL fs seed vmo")
+        << 97
+    }
+    wf0 := runtime.xuos_view_write_str(f_va, 0, &fs_blob)
+    wf1 := runtime.xuos_ring_vfs_write_vmo(&fs_path, f_vh, 0, 512)
+    _ := runtime.xuos_vmo_unmap(f_va, 1)
+    _ := runtime.xuos_handle_close(f_vh)
+    if wf0 != 512 || wf1 != 512 || runtime.xuos_ring_vfs_stat(&fs_path) != 512 {
+        println("[XUV12-APP] FAIL fs seed/stat")
+        << 97
+    }
+
+    $srv12 := http.new_server()
+    _ := srv12.listen("127.0.0.1:9122") >>> (err) {
+        _ := err
+        println("[XUV12-APP] FAIL http v12 listen")
+        << 98
+    }
+    srv12_done := chan int{cap: 1}
+    xu http_v12_server_fiber(srv12.clone(), srv12_done)
+
+    base12 := "ht" + "tp://127.0.0.1:9122"
+    $cli12 := http.new_client()
+    z_fs0 := runtime.xuos_ring_zero_sys_submits()
+    rf_full := cli12.get(base12 + "/xuv12_asset.txt") >>> (err) {
+        _ := err
+        http_v11_close_srv_quiet($&srv12)
+        println("[XUV12-APP] FAIL FileServer full GET")
+        << 98
+    }
+    ka12_1 := cli12.has_idle_connection()
+    empty_b := ""
+    rf_rng := cli12.do_extra("GET", base12 + "/xuv12_asset.txt", "Range: bytes=64-191\r\n", &empty_b) >>> (err) {
+        _ := err
+        http_v11_close_srv_quiet($&srv12)
+        println("[XUV12-APP] FAIL FileServer Range GET")
+        << 98
+    }
+    ka12_2 := cli12.has_idle_connection()
+    z_fs1 := runtime.xuos_ring_zero_sys_submits()
+    cli12.close_idle_connections()
+    http_v11_close_srv_quiet($&srv12)
+    _ := <-srv12_done
+    os.remove(fs_path + "") >>> (err) {
+        _ := err
+        << 99
+    }
+
+    exp_slice := fs_blob[64:192]
+    if rf_full.status_code() != 200 || rf_full.body() != fs_blob || !ka12_1 ||
+       rf_rng.status_code() != 206 || rf_rng.body() != exp_slice || !ka12_2 ||
+       (runtime.xuos_sqpoll_active() && (z_fs1 - z_fs0) < 6) {
+        println("[XUV12-APP] FAIL FileServer s1=" + str(rf_full.status_code()) + " l1=" + str(rf_full.body().len) + " s2=" + str(rf_rng.status_code()) + " l2=" + str(rf_rng.body().len))
+        << 99
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub_before
+    if runtime.xuos_sqpoll_active() && zsub_delta < 28 {
+        println("[XUV12-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 99
+    }
+    pong_v12 := "XUV12-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v12, 0) < 0 {
+        println("[XUV12-APP] FAIL boot reply v12")
+        << 99
+    }
+    println("[XUV12-APP] udp_0sys=4x2_OK fileserver_zc=512_206_128 http_ka=OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn ws_close_quiet(ws $&websocket.Conn) {
+    _ := ws.close(websocket.STATUS_NORMAL, "ok") >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn http_v13_handler(c http.Context) {
+    p := c.path()
+    if p == "/ws" {
+        $ws := websocket.upgrade(c) >>> (err) {
+            _ := err
+            <<
+        }
+        for _ in 0:2 {
+            m := ws.read_message() >>> (err) {
+                _ := err
+                ws_close_quiet($&ws)
+                <<
+            }
+            if m.opcode == websocket.OP_TEXT {
+                _ := ws.write_text("WS13-TXT:" + m.data) >>> (err) {
+                    _ := err
+                    ws_close_quiet($&ws)
+                    <<
+                }
+            } else if m.opcode == websocket.OP_BINARY {
+                _ := ws.write_binary("WS13-BIN:" + m.data) >>> (err) {
+                    _ := err
+                    ws_close_quiet($&ws)
+                    <<
+                }
+            }
+        }
+        _ := ws.read_message() >>> (err) {
+            _ := err
+            <<
+        }
+        ws_close_quiet($&ws)
+        <<
+    }
+    if p == "/api/writev" {
+        id := c.query_value("id")
+        _ := c.text(200, "XUV13-WRITEV-COALESCED:" + id) >>> (err) {
+            _ := err
+            <<
+        }
+        <<
+    }
+    fs := http.file_server("/tmp")
+    fs.serve_context(c)
+}
+
+fn http_v13_server_fiber(srv http.Server, done_ch chan int) {
+    $opts := http.server_options()
+    opts.max_connections = 16
+    opts.sync_handlers = true
+    rc := srv.serve_with_options(http_v13_handler, opts) >>> (err) {
+        _ := err
+        done_ch <- -1
+        <<
+    }
+    done_ch <- rc
+}
+
+fn run_xuv13_suite(boot_h int) int {
+    zsub_before := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. v0.13.0 Pillar 1A: 0-syscall Two-Tier DNS Resolution (L2 SQPOLL XURING_DNS_RESOLVE -> L1 16-slot RDTSC-TTL cache)
+    ips_loc := net.lookup_host("xuos.local") >>> (err) {
+        _ := err
+        println("[XUV13-APP] FAIL lookup_host xuos.local")
+        << 101
+    }
+    ips_gw := net.lookup_host("gateway.xuos.local") >>> (err) {
+        _ := err
+        println("[XUV13-APP] FAIL lookup_host gateway.xuos.local")
+        << 101
+    }
+    ips_ns := net.lookup_host("dns.xuos.local") >>> (err) {
+        _ := err
+        println("[XUV13-APP] FAIL lookup_host dns.xuos.local")
+        << 101
+    }
+    if ips_loc.len == 0 || ips_loc[0] != "127.0.0.1" ||
+       ips_gw.len == 0 || ips_gw[0] != "10.0.2.2" ||
+       ips_ns.len == 0 || ips_ns[0] != "10.0.2.3" {
+        println("[XUV13-APP] FAIL dns ips")
+        << 102
+    }
+    hits0 := runtime.xuos_dns_cache_hits()
+    _ := net.lookup_host("xuos.local") >>> (err) {
+        _ := err
+        << 102
+    }
+    _ := net.lookup_host("XUOS.LOCAL.") >>> (err) {
+        _ := err
+        << 102
+    }
+    _ := net.lookup_host("gateway.xuos.local") >>> (err) {
+        _ := err
+        << 102
+    }
+    _ := net.lookup_host("dns.xuos.local") >>> (err) {
+        _ := err
+        << 102
+    }
+    z_l1_a := runtime.xuos_ring_zero_sys_submits()
+    h_probe := "xuos.local"
+    for _ in 0:4 {
+        if runtime.xuos_dns_lookup4(&h_probe) != "127.0.0.1" {
+            println("[XUV13-APP] FAIL direct L1 dns")
+            << 103
+        }
+    }
+    z_l1_b := runtime.xuos_ring_zero_sys_submits()
+    hits_delta := runtime.xuos_dns_cache_hits() - hits0
+    if hits_delta != 8 || (z_l1_b - z_l1_a) != 0 {
+        println("[XUV13-APP] FAIL dns L1 hits=" + str(hits_delta) + " sqe_delta=" + str(z_l1_b - z_l1_a))
+        << 103
+    }
+
+    // 2. Seed 640B asset into XuFS for Pillar 2 3-SQE single-doorbell `HARD_LINK + IO_LINK` FileServer
+    $fs13_blob := ""
+    for blk in 0:20 {
+        t2 := str(10 + blk)
+        fs13_blob = fs13_blob + "<XUV13-HARDLINK-FS-BLK" + t2 + "-ABCDEF>"
+    }
+    fs13_path := "/tmp/xuv13_fs.bin"
+    f13_vh := runtime.xuos_vmo_create(1)
+    f13_va := runtime.xuos_vmo_map(f13_vh, 1, true)
+    if f13_vh <= 0 || f13_va <= 4096 {
+        println("[XUV13-APP] FAIL fs13 seed vmo")
+        << 104
+    }
+    wf13_0 := runtime.xuos_view_write_str(f13_va, 0, &fs13_blob)
+    wf13_1 := runtime.xuos_ring_vfs_write_vmo(&fs13_path, f13_vh, 0, 640)
+    _ := runtime.xuos_vmo_unmap(f13_va, 1)
+    _ := runtime.xuos_handle_close(f13_vh)
+    if wf13_0 != 640 || wf13_1 != 640 {
+        println("[XUV13-APP] FAIL fs13 seed")
+        << 104
+    }
+
+    $srv13 := http.new_server()
+    _ := srv13.listen("127.0.0.1:9132") >>> (err) {
+        _ := err
+        println("[XUV13-APP] FAIL srv13 listen")
+        << 105
+    }
+    srv13_done := chan int{cap: 1}
+    xu http_v13_server_fiber(srv13.clone(), srv13_done)
+
+    // 3. v0.13.0 Pillar 1B: Full RFC 6455 `#net/websocket` client (`xuos.local` hostname!) <-> server masked duplex + PING/PONG
+    ws_url := "w" + "s://xuos.local:9132/ws"
+    $ws_cli := websocket.dial(ws_url) >>> (err) {
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL websocket.dial: " + err.msg())
+        << 106
+    }
+    _ := ws_cli.write_text("XUV13-WS-HELLO") >>> (err) {
+        _ := err
+        ws_close_quiet($&ws_cli)
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL ws write_text")
+        << 106
+    }
+    wm1 := ws_cli.read_message() >>> (err) {
+        _ := err
+        ws_close_quiet($&ws_cli)
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL ws read_message 1")
+        << 106
+    }
+    _ := ws_cli.write_ping("hb13") >>> (err) {
+        _ := err
+        ws_close_quiet($&ws_cli)
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL ws write_ping")
+        << 106
+    }
+    _ := ws_cli.write_binary("XUV13-WS-BIN-PAYLOAD!") >>> (err) {
+        _ := err
+        ws_close_quiet($&ws_cli)
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL ws write_binary")
+        << 106
+    }
+    wm2 := ws_cli.read_message() >>> (err) {
+        _ := err
+        ws_close_quiet($&ws_cli)
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL ws read_message 2")
+        << 106
+    }
+    ws_close_quiet($&ws_cli)
+    if wm1.opcode != websocket.OP_TEXT || wm1.data != "WS13-TXT:XUV13-WS-HELLO" ||
+       wm2.opcode != websocket.OP_BINARY || wm2.data != "WS13-BIN:XUV13-WS-BIN-PAYLOAD!" {
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL ws echo m1=" + wm1.data + " m2=" + wm2.data)
+        << 107
+    }
+
+    // 4. v0.13.0 Pillar 2: 1-SQE `XURING_TCP_WRITEV` HTTP responses + 3-SQE single-doorbell `HARD_LINK + IO_LINK` FileServer
+    base13 := "ht" + "tp://xuos.local:9132"
+    $cli13 := http.new_client()
+    rw1 := cli13.get(base13 + "/api/writev?id=78") >>> (err) {
+        _ := err
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL writev GET 1")
+        << 108
+    }
+    ka13_1 := cli13.has_idle_connection()
+    rw2 := cli13.get(base13 + "/api/writev?id=79") >>> (err) {
+        _ := err
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL writev GET 2")
+        << 108
+    }
+    rf13_full := cli13.get(base13 + "/xuv13_fs.bin") >>> (err) {
+        _ := err
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL fs13 full GET")
+        << 109
+    }
+    empty13 := ""
+    rf13_rng := cli13.do_extra("GET", base13 + "/xuv13_fs.bin", "Range: bytes=128-319\r\n", &empty13) >>> (err) {
+        _ := err
+        http_v11_close_srv_quiet($&srv13)
+        println("[XUV13-APP] FAIL fs13 Range GET")
+        << 109
+    }
+    ka13_2 := cli13.has_idle_connection()
+    cli13.close_idle_connections()
+    http_v11_close_srv_quiet($&srv13)
+    _ := <-srv13_done
+    os.remove(fs13_path + "") >>> (err) {
+        _ := err
+        << 109
+    }
+
+    exp13_rng := fs13_blob[128:320]
+    if rw1.status_code() != 200 || rw1.body() != "XUV13-WRITEV-COALESCED:78" || !ka13_1 ||
+       rw2.status_code() != 200 || rw2.body() != "XUV13-WRITEV-COALESCED:79" ||
+       rf13_full.status_code() != 200 || rf13_full.body() != fs13_blob ||
+       rf13_rng.status_code() != 206 || rf13_rng.body() != exp13_rng || !ka13_2 {
+        println("[XUV13-APP] FAIL writev/fs13 body")
+        << 109
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub_before
+    if runtime.xuos_sqpoll_active() && zsub_delta < 30 {
+        println("[XUV13-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 110
+    }
+    pong_v13 := "XUV13-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v13, 0) < 0 {
+        println("[XUV13-APP] FAIL boot reply v13")
+        << 110
+    }
+    println("[XUV13-APP] dns_l1_hits=" + str(hits_delta) + " ws_rfc6455=2x_OK writev_1sqe=2x200_OK fs_3sqe_zc=640_206_192 zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn http_v14_handler(c http.Context) {
+    if c.path() == "/ws14" {
+        uopts := websocket.UpgradeOptions{
+            subprotocols: ["xuos.v14"],
+            allowed_origins: []string{},
+            enable_deflate: true
+        }
+        $ws := websocket.upgrade_with_options(c, &uopts) >>> (err) {
+            _ := err
+            <<
+        }
+        for _ in 0:2 {
+            m := ws.read_message() >>> (err) {
+                _ := err
+                ws_close_quiet($&ws)
+                <<
+            }
+            if m.opcode == websocket.OP_TEXT {
+                _ := ws.write_text("WS14-DEFLATE:" + m.data) >>> (err) {
+                    _ := err
+                    ws_close_quiet($&ws)
+                    <<
+                }
+            } else if m.opcode == websocket.OP_BINARY {
+                _ := ws.write_binary("WS14-FRAG:" + m.data) >>> (err) {
+                    _ := err
+                    ws_close_quiet($&ws)
+                    <<
+                }
+            }
+        }
+        _ := ws.read_message() >>> (err) {
+            _ := err
+            <<
+        }
+        ws_close_quiet($&ws)
+        <<
+    }
+    _ := c.text(404, "not found") >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn http_v14_server_fiber(srv http.Server, done_ch chan int) {
+    $opts := http.server_options()
+    opts.max_connections = 16
+    opts.sync_handlers = true
+    rc := srv.serve_with_options(http_v14_handler, opts) >>> (err) {
+        _ := err
+        done_ch <- -1
+        <<
+    }
+    done_ch <- rc
+}
+
+fn vfs_v14_worker(p string, b string, out chan int) {
+    os.write(p + "", b + "") >>> (err) {
+        _ := err
+        out <- -1
+        <<
+    }
+    runtime.gosched()
+    rb := os.read(p + "") >>> (err) {
+        _ := err
+        out <- -2
+        <<
+    }
+    os.remove(p + "") >>> (err) {
+        _ := err
+        out <- -3
+        <<
+    }
+    if rb.len != 1024 || rb != b {
+        out <- -4
+        <<
+    }
+    out <- rb.len
+}
+
+fn run_xuv14_suite(boot_h int) int {
+    zsub_before := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. v0.14.0 Pillar 1: Lazy Pre-Registered `XURING_FLAG_REG_VMO` + `XURING_SQE_FIXED_VMO` (0-lock SQPOLL IO_VMO, 59-syscall fastpath preserved)
+    $vmo_blob := ""
+    for blk in 0:32 {
+        t2 := str(10 + blk)
+        vmo_blob = vmo_blob + "<XUV14-FIXED-VMO-0LOCK-BLK-" + t2 + "!!>"
+    }
+    vmo_path := "/tmp/xuv14_fixed_vmo.bin"
+    vfs14_ch := chan int{cap: 1}
+    xu vfs_v14_worker(vmo_path, vmo_blob, vfs14_ch)
+    if (<-vfs14_ch) != 1024 {
+        println("[XUV14-APP] FAIL fixed_vmo async rw")
+        << 112
+    }
+    if !runtime.xuos_ring_fixed_vmo_active() {
+        println("[XUV14-APP] FAIL fixed_vmo inactive")
+        << 111
+    }
+
+    // 2. v0.14.0 Pillar 2A: 256-bit AVX2 (`vpxor ymm`, 32 B/iter) + 64-bit/byte tail WebSocket masking on 531 B unaligned payload
+    $plain531 := ""
+    for i in 0:531 {
+        ch := 33 + ((i * 37 + 19) % 90)
+        plain531 = plain531 + string_from_byte(ch)
+    }
+    mask32 := 0x12 | (0x34 << 8) | (0x56 << 16) | (0xFE << 24)
+    masked531 := runtime.ws_xor_mask4(&plain531, mask32)
+    unmasked531 := runtime.ws_xor_mask4(&masked531, mask32)
+    if masked531.len != 531 ||
+       (masked531[0] & 255) != ((plain531[0] & 255) ^ 0x12) ||
+       (masked531[3] & 255) != ((plain531[3] & 255) ^ 0xFE) ||
+       (masked531[511] & 255) != ((plain531[511] & 255) ^ 0xFE) ||
+       (masked531[530] & 255) != ((plain531[530] & 255) ^ 0x56) ||
+       unmasked531 != plain531 {
+        println("[XUV14-APP] FAIL ws_xor_mask4 531B")
+        << 113
+    }
+
+    // 3. v0.14.0 Pillar 2B: RFC 7692 `permessage-deflate` + 1-SQE `xuos_tcp_writev2` coalesced frame emission & fragmented binary stream
+    $srv14 := http.new_server()
+    _ := srv14.listen("127.0.0.1:9142") >>> (err) {
+        _ := err
+        println("[XUV14-APP] FAIL srv14 listen")
+        << 114
+    }
+    srv14_done := chan int{cap: 1}
+    xu http_v14_server_fiber(srv14.clone(), srv14_done)
+
+    $dopts := websocket.default_dial_options()
+    dopts.enable_deflate = true
+    dopts.subprotocols = ["xuos.v14"]
+    ws_url14 := "w" + "s://xuos.local:9142/ws14"
+    $ws14 := websocket.dial_with_options(ws_url14, &dopts) >>> (err) {
+        http_v11_close_srv_quiet($&srv14)
+        println("[XUV14-APP] FAIL dial_with_options: " + err.msg())
+        << 115
+    }
+    if !ws14.deflate_enabled() || ws14.subprotocol() != "xuos.v14" {
+        ws_close_quiet($&ws14)
+        http_v11_close_srv_quiet($&srv14)
+        println("[XUV14-APP] FAIL deflate/subprotocol negotiation")
+        << 116
+    }
+    $txt1024 := ""
+    for r in 0:32 {
+        txt1024 = txt1024 + "[XUV14-DEFLATE-AVX2-1SQE-ROW-" + str(10 + r) + "]"
+    }
+    _ := ws14.write_text(txt1024 + "") >>> (err) {
+        _ := err
+        ws_close_quiet($&ws14)
+        http_v11_close_srv_quiet($&srv14)
+        println("[XUV14-APP] FAIL ws14 write_text 1024")
+        << 117
+    }
+    $bin768 := ""
+    $lfsr := 0xACE1
+    for k in 0:768 {
+        _ := k
+        bit := ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1
+        lfsr = ((lfsr >> 1) | (bit << 15)) & 0xFFFF
+        bin768 = bin768 + string_from_byte(33 + (lfsr % 90))
+    }
+    _ := ws14.write_message_fragmented(websocket.OP_BINARY, bin768 + "", 256) >>> (err) {
+        _ := err
+        ws_close_quiet($&ws14)
+        http_v11_close_srv_quiet($&srv14)
+        println("[XUV14-APP] FAIL ws14 write_message_fragmented 768")
+        << 118
+    }
+    m14_1 := ws14.read_message() >>> (err) {
+        _ := err
+        ws_close_quiet($&ws14)
+        http_v11_close_srv_quiet($&srv14)
+        println("[XUV14-APP] FAIL ws14 read_message 1")
+        << 119
+    }
+    m14_2 := ws14.read_message() >>> (err) {
+        _ := err
+        ws_close_quiet($&ws14)
+        http_v11_close_srv_quiet($&srv14)
+        println("[XUV14-APP] FAIL ws14 read_message 2")
+        << 119
+    }
+    ws_close_quiet($&ws14)
+    http_v11_close_srv_quiet($&srv14)
+    _ := <-srv14_done
+
+    if m14_1.opcode != websocket.OP_TEXT || m14_1.data != ("WS14-DEFLATE:" + txt1024) ||
+       m14_2.opcode != websocket.OP_BINARY || m14_2.data != ("WS14-FRAG:" + bin768) {
+        println("[XUV14-APP] FAIL ws14 echo mismatch")
+        << 120
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub_before
+    if runtime.xuos_sqpoll_active() && zsub_delta < 16 {
+        println("[XUV14-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 121
+    }
+    pong_v14 := "XUV14-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v14, 0) < 0 {
+        println("[XUV14-APP] FAIL boot reply v14")
+        << 121
+    }
+    println("[XUV14-APP] fixed_vmo=true ws_avx2_mask=531_OK ws_deflate_1sqe=1024_OK ws_frag=768_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn str_list_contains(listing &string, target &string) bool {
+    tlen := target.len
+    if tlen <= 0 || listing.len < tlen {
+        << false
+    }
+    $pos := 0
+    while pos < listing.len {
+        $end := pos
+        while end < listing.len && (listing[end] & 255) != 10 {
+            end += 1
+        }
+        if end - pos == tlen {
+            $same := true
+            $k := 0
+            while k < tlen {
+                if (listing[pos + k] & 255) != (target[k] & 255) {
+                    same = false
+                    <-
+                }
+                k += 1
+            }
+            if same {
+                << true
+            }
+        }
+        pos = end + 1
+    }
+    << false
+}
+
+fn scalar_find_byte_ref(s &string, b int, start int) int {
+    $i := start
+    if i < 0 { i = 0 }
+    target := b & 255
+    while i < s.len {
+        if (s[i] & 255) == target {
+            << i
+        }
+        i += 1
+    }
+    << -1
+}
+
+fn scalar_find_any3_ref(s &string, b0 int, b1 int, b2 int, start int) int {
+    $i := start
+    if i < 0 { i = 0 }
+    t0 := b0 & 255
+    t1 := b1 & 255
+    t2 := b2 & 255
+    while i < s.len {
+        ch := s[i] & 255
+        if ch == t0 || ch == t1 || ch == t2 {
+            << i
+        }
+        i += 1
+    }
+    << -1
+}
+
+fn http_v15_handler(c http.Context) {
+    if c.path() == "/api/v15/meta" {
+        mode := c.query_value("mode")
+        hp := "/tmp/xuv15_http_ephem.txt"
+        os.write(hp + "", "XUV15-HTTP-META-" + mode) >>> (err) {
+            _ := err
+            _ := c.text(500, "write_err") >>> (e2) {
+                _ := e2
+                <<
+            }
+            <<
+        }
+        st := os.stat(hp + "") >>> (err) {
+            _ := err
+            _ := c.text(500, "stat_err") >>> (e2) {
+                _ := e2
+                <<
+            }
+            <<
+        }
+        ents := os.read_dir("/tmp") >>> (err) {
+            _ := err
+            _ := c.text(500, "dir_err") >>> (e2) {
+                _ := e2
+                <<
+            }
+            <<
+        }
+        found_in_dir := str_list_contains(&ents, &"xuv15_http_ephem.txt")
+        os.remove(hp + "") >>> (err) {
+            _ := err
+            _ := c.text(500, "rm_err") >>> (e2) {
+                _ := e2
+                <<
+            }
+            <<
+        }
+        gone := !path_exists_quiet(hp + "")
+        _ := c.text(200, "META15:" + mode + ":sz=" + str(st.size) + ":dir=" + str(found_in_dir) + ":gone=" + str(gone)) >>> (err) {
+            _ := err
+            <<
+        }
+        <<
+    }
+    _ := c.text(404, "not_found") >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn path_exists_quiet(p string) bool {
+    _ := os.stat(p) >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+fn remove_failed_quiet(p string) bool {
+    os.remove(p) >>> (err) {
+        _ := err
+        << true
+    }
+    << false
+}
+
+fn http_v15_server_fiber(srv http.Server, done_ch chan int) {
+    $opts := http.server_options()
+    opts.max_connections = 8
+    opts.sync_handlers = true
+    rc := srv.serve_with_options(http_v15_handler, opts) >>> (err) {
+        _ := err
+        done_ch <- -1
+        <<
+    }
+    done_ch <- rc
+}
+
+fn run_xuv15_suite(boot_h int) int {
+    if !runtime.xuos_ring_fixed_vmo_active() {
+        println("[XUV15-APP] FAIL fixed_vmo inactive")
+        << 130
+    }
+    zsub_before := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. v0.15.0 Pillar 1: 0-Syscall SQPOLL VFS Stat (File + Dir), 0-Lock FIXED_VMO Listdir, and Sandbox-Enforced Unlink
+    st_etc := os.stat("/etc") >>> (err) {
+        println("[XUV15-APP] FAIL stat /etc: " + err.msg())
+        << 131
+    }
+    st_motd := os.stat("/etc/motd") >>> (err) {
+        println("[XUV15-APP] FAIL stat /etc/motd: " + err.msg())
+        << 131
+    }
+    if !st_etc.is_dir || st_motd.is_dir || st_motd.size != 39 {
+        println("[XUV15-APP] FAIL stat dir/file flags")
+        << 132
+    }
+    root_ents := os.read_dir("/") >>> (err) {
+        println("[XUV15-APP] FAIL read_dir /: " + err.msg())
+        << 133
+    }
+    etc_ents := os.read_dir("/etc") >>> (err) {
+        println("[XUV15-APP] FAIL read_dir /etc: " + err.msg())
+        << 133
+    }
+    if !str_list_contains(&root_ents, &"etc") || !str_list_contains(&root_ents, &"tmp") ||
+       !str_list_contains(&root_ents, &"apps") || !str_list_contains(&etc_ents, &"motd") ||
+       !str_list_contains(&etc_ents, &"locale.conf") {
+        println("[XUV15-APP] FAIL read_dir entries")
+        << 134
+    }
+
+    p15_a := "/tmp/xuv15_meta_a.txt"
+    p15_b := "/tmp/xuv15_meta_b.txt"
+    os.write(p15_a + "", "XUV15-ZERO-SYSCALL-META-PAYLOAD33") >>> (err) {
+        println("[XUV15-APP] FAIL write a: " + err.msg())
+        << 135
+    }
+    os.write(p15_b + "", "XUV15-ZERO-SYSCALL-META-SECOND-PAYLOAD-45B!!!") >>> (err) {
+        println("[XUV15-APP] FAIL write b: " + err.msg())
+        << 135
+    }
+    z_meta0 := runtime.xuos_ring_zero_sys_submits()
+    st_a := os.stat(p15_a + "") >>> (err) {
+        println("[XUV15-APP] FAIL stat a: " + err.msg())
+        << 136
+    }
+    st_b := os.stat(p15_b + "") >>> (err) {
+        println("[XUV15-APP] FAIL stat b: " + err.msg())
+        << 136
+    }
+    tmp_ents := os.read_dir("/tmp") >>> (err) {
+        println("[XUV15-APP] FAIL read_dir /tmp: " + err.msg())
+        << 137
+    }
+    if st_a.size != 33 || st_b.size != 45 || st_a.is_dir ||
+       !str_list_contains(&tmp_ents, &"xuv15_meta_a.txt") ||
+       !str_list_contains(&tmp_ents, &"xuv15_meta_b.txt") {
+        println("[XUV15-APP] FAIL tmp meta mismatch")
+        << 138
+    }
+    os.remove(p15_a + "") >>> (err) {
+        println("[XUV15-APP] FAIL remove a: " + err.msg())
+        << 139
+    }
+    os.remove(p15_b + "") >>> (err) {
+        println("[XUV15-APP] FAIL remove b: " + err.msg())
+        << 139
+    }
+    rm_again_failed := remove_failed_quiet(p15_a + "")
+    tmp_after := os.read_dir("/tmp") >>> (err) {
+        println("[XUV15-APP] FAIL read_dir /tmp after: " + err.msg())
+        << 140
+    }
+    z_meta1 := runtime.xuos_ring_zero_sys_submits()
+    deny_etc := "/etc/motd"
+    if path_exists_quiet(p15_a + "") || path_exists_quiet(p15_b + "") || !rm_again_failed ||
+       str_list_contains(&tmp_after, &"xuv15_meta_a.txt") ||
+       runtime.xuos_ring_vfs_unlink(&deny_etc) != -4 ||
+       (runtime.xuos_sqpoll_active() && (z_meta1 - z_meta0) < 7) {
+        println("[XUV15-APP] FAIL post-unlink or zero-sys delta=" + str(z_meta1 - z_meta0))
+        << 141
+    }
+
+    // 2. v0.15.0 Pillar 2: 256-Bit AVX2 (`vpcmpeqb` + `vpmovmskb` + `bsfl`, 32 B/iter) Single-Byte & 3-Delimiter Scanner
+    $scan605 := "GET /api/v15/pipeline/telemetry?arch=x86_64&simd=avx2_256#anchor HTTP/1.1\r\n"
+    for h in 0:11 {
+        scan605 = scan605 + "X-XuOS-Header-" + str(10 + h) + ": Value_Segment_" + str(100 + h * 7) + "_Pad!\r\n"
+    }
+    scan605 = scan605 + "Connection: keep-alive\r\n\r\nTAIL$"
+    starts := [0, 1, 3, 7, 15, 31, 32, 33, 63, 64, 65, 127, 128, 255, 256, 383, 500, 560]
+    probes := [63, 35, 58, 13, 10, 33, 36, 126]
+    for si in 0:starts.len {
+        st_off := starts[si]
+        for pi in 0:probes.len {
+            pb := probes[pi]
+            got_b := runtime.simd_find_byte(&scan605, pb, st_off)
+            exp_b := scalar_find_byte_ref(&scan605, pb, st_off)
+            if got_b != exp_b {
+                println("[XUV15-APP] FAIL simd_find_byte off=" + str(st_off) + " b=" + str(pb) + " got=" + str(got_b) + " exp=" + str(exp_b))
+                << 142
+            }
+        }
+        got_a1 := runtime.simd_find_any3(&scan605, 58, 13, 10, st_off)
+        exp_a1 := scalar_find_any3_ref(&scan605, 58, 13, 10, st_off)
+        got_a2 := runtime.simd_find_any3(&scan605, 63, 35, 36, st_off)
+        exp_a2 := scalar_find_any3_ref(&scan605, 63, 35, 36, st_off)
+        if got_a1 != exp_a1 || got_a2 != exp_a2 {
+            println("[XUV15-APP] FAIL simd_find_any3 off=" + str(st_off) + " got1=" + str(got_a1) + " exp1=" + str(exp_a1))
+            << 143
+        }
+    }
+
+    // 3. End-to-End HTTP/1.1 Keep-Alive Request Exercising AVX2 Header Scanning + 0-Syscall VFS Metadata Handler
+    $srv15 := http.new_server()
+    _ := srv15.listen("127.0.0.1:9152") >>> (err) {
+        _ := err
+        println("[XUV15-APP] FAIL srv15 listen")
+        << 144
+    }
+    srv15_done := chan int{cap: 1}
+    xu http_v15_server_fiber(srv15.clone(), srv15_done)
+
+    u15 := "ht" + "tp://xuos.local:9152/api/v15/meta?mode=avx2_sqpoll"
+    $cli15 := http.new_client()
+    resp15 := cli15.get(u15) >>> (err) {
+        cli15.close_idle_connections()
+        http_v11_close_srv_quiet($&srv15)
+        println("[XUV15-APP] FAIL cli15.get: " + err.msg())
+        << 145
+    }
+    cli15.close_idle_connections()
+    http_v11_close_srv_quiet($&srv15)
+    _ := <-srv15_done
+    if resp15.status_code() != 200 || resp15.body() != "META15:avx2_sqpoll:sz=27:dir=true:gone=true" {
+        println("[XUV15-APP] FAIL http resp status=" + str(resp15.status_code()) + " body=" + resp15.body())
+        << 146
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub_before
+    if runtime.xuos_sqpoll_active() && zsub_delta < 20 {
+        println("[XUV15-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 147
+    }
+    pong_v15 := "XUV15-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v15, 0) < 0 {
+        println("[XUV15-APP] FAIL boot reply v15")
+        << 148
+    }
+    println("[XUV15-APP] vfs_meta_0sys=STAT_DIR_UNLINK_OK avx2_scan=" + str(scan605.len) + "B_ANY3_OK http_meta=200_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn xuv16_timer_worker(fid int, sleep_ms int, out_ch chan int) {
+    time.sleep(sleep_ms * 1000000)
+    out_ch <- fid
+}
+
+fn xuv16_stat_worker(out_ch chan int) {
+    st := os.stat("/etc/motd") >>> (err) {
+        out_ch <- -1
+        <<
+    }
+    out_ch <- 100 + st.size
+}
+
+fn xuv16_json_vmo_worker(id int, payload string, want_crc int, ch chan int) {
+    p := "/tmp/xuv16_tel_" + str(id) + ".json"
+    plen := payload.len
+    os.write(p + "", payload) >>> (err) {
+        ch <- -1
+        <<
+    }
+    st_j := os.stat(p + "") >>> (err) {
+        ch <- -2
+        <<
+    }
+    got_j := os.read(p + "") >>> (err) {
+        ch <- -3
+        <<
+    }
+    os.remove(p) >>> (err) {
+        ch <- -4
+        <<
+    }
+    ad := json.parse_arena(&got_j)
+    if st_j.size != plen || crc32.checksum_castagnoli(&got_j) != want_crc || !ad.ok() {
+        ch <- -5
+        <<
+    }
+    ch <- got_j.len
+}
+
+fn run_xuv16_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    if !runtime.xuos_sqpoll_active() || !runtime.xuos_ring_fixed_vmo_active() {
+        println("[XUV16-APP] FAIL sqpoll/fixed_vmo inactive")
+        << 150
+    }
+
+    // 1. Pillar 1: 0-Syscall SQPOLL XURING_OP_TIMEOUT multi-fiber out-of-order timer multiplex
+    //    + concurrent immediate VFS stat proving non-blocking timer arming!
+    timer_ch := chan int{cap: 8}
+    xu xuv16_timer_worker(0, 18, timer_ch)
+    xu xuv16_timer_worker(1, 4, timer_ch)
+    xu xuv16_timer_worker(2, 10, timer_ch)
+    xu xuv16_stat_worker(timer_ch)
+
+    e0 := <-timer_ch
+    e1 := <-timer_ch
+    e2 := <-timer_ch
+    e3 := <-timer_ch
+    if e0 != 139 || e1 != 1 || e2 != 2 || e3 != 0 {
+        println("[XUV16-APP] FAIL timer order=" + str(e0) + "," + str(e1) + "," + str(e2) + "," + str(e3))
+        << 151
+    }
+    if runtime.xuos_ring_timeout_ns(2000000, false) != 0 ||
+       runtime.xuos_ring_timeout_ns(time.now() + 1000000, true) != 0 {
+        println("[XUV16-APP] FAIL xuos_ring_timeout_ns")
+        << 152
+    }
+
+    // 2. Pillar 2A: Hardware SSE4.2 CRC32C (`crc32q`/`crc32b`) via XEX_CO_FLAG_SSE42 + RFC 3720 vectors!
+    if !runtime.xuos_sse42_active() {
+        println("[XUV16-APP] FAIL sse42 inactive")
+        << 153
+    }
+    rfc9 := "123456789"
+    $z32 := ""
+    $ff32 := ""
+    $inc32 := ""
+    for bi in 0:32 {
+        z32.push_byte(0)
+        ff32.push_byte(255)
+        inc32.push_byte(bi)
+    }
+    if crc32.checksum_castagnoli(&rfc9) != 0xE3069283 ||
+       crc32.checksum_castagnoli(&z32) != 0x8A9136AA ||
+       crc32.checksum_castagnoli(&ff32) != 0x62A8AB43 ||
+       crc32.checksum_castagnoli(&inc32) != 0x46DD794E {
+        println("[XUV16-APP] FAIL rfc3720 crc32c")
+        << 154
+    }
+    $big_crc_buf := ""
+    for ci in 0:523 {
+        big_crc_buf.push_byte(33 + ((ci * 29 + 7) % 90))
+    }
+    whole_crc := crc32.checksum_castagnoli(&big_crc_buf)
+    $sdig := crc32.new_castagnoli()
+    _ := sdig.write_str(big_crc_buf[0:17])
+    _ := sdig.write_str(big_crc_buf[17:279])
+    _ := sdig.write_str(big_crc_buf[279:523])
+    if sdig.sum32() != whole_crc || runtime.crc32c_update(0, &rfc9) != 0xE3069283 {
+        println("[XUV16-APP] FAIL streaming crc32c")
+        << 155
+    }
+
+    // 3. Pillar 2B: 256-Bit AVX2 Unescaped JSON String Scanner across Doc, ArenaDoc, valid/compact & escapes!
+    long_plain := "XuOS-v0.16.0-AVX2-256bit-JSON-Unescaped-Scanner-Fastpath-CoDesign-With-Zero-Syscall-SQPOLL-Timers-And-Hardware-SSE42-CRC32C-Castagnoli-EndToEnd-Verification-2026!"
+    utf8_val := "XuOS-协同微内核-ESP32P4-C5-XUNP-v1"
+    jdoc_src := "{\"version\":\"0.16.0\",\"banner\":\"" + long_plain + "\",\"utf8\":\"" + utf8_val + "\",\"escaped\":\"line1\\nline2\\t\\\"quoted\\\"\\\\end\",\"rocket\":\"\\uD83D\\uDE80\",\"metrics\":[47,81,96,523],\"ok\":true}"
+    if runtime.json_scan_plain(&long_plain, 0) != long_plain.len || !json.valid(&jdoc_src) {
+        println("[XUV16-APP] FAIL json_scan_plain/valid")
+        << 156
+    }
+    doc := json.parse(&jdoc_src)
+    adoc := json.parse_arena(&jdoc_src)
+    if !doc.ok() || !adoc.ok() {
+        println("[XUV16-APP] FAIL json parse err=" + doc.error() + "/" + adoc.error())
+        << 157
+    }
+    droot := doc.root()
+    aroot := adoc.root()
+    k_banner := "banner"
+    k_utf8 := "utf8"
+    k_esc := "escaped"
+    k_rock := "rocket"
+    k_met := "metrics"
+    exp_esc := "line1\nline2\t\"quoted\"\\end"
+    if doc.text(doc.get(droot, "banner")) != long_plain ||
+       adoc.text(adoc.get(aroot, &k_banner)) != long_plain ||
+       doc.text(doc.get(droot, "utf8")) != utf8_val ||
+       adoc.text(adoc.get(aroot, &k_utf8)) != utf8_val ||
+       doc.text(doc.get(droot, "escaped")) != exp_esc ||
+       adoc.text(adoc.get(aroot, &k_esc)) != exp_esc ||
+       doc.text(doc.get(droot, "rocket")).len != 4 ||
+       adoc.text(adoc.get(aroot, &k_rock)).len != 4 ||
+       doc.count(doc.get(droot, "metrics")) != 4 ||
+       adoc.number_int(adoc.at(adoc.get(aroot, &k_met), 3)) != 523 {
+        println("[XUV16-APP] FAIL json DOM/Arena mismatch")
+        << 158
+    }
+    comp := json.compact(&jdoc_src) >>> (err) {
+        println("[XUV16-APP] FAIL json.compact: " + err.msg())
+        << 159
+    }
+    $bad_ctrl := "{\"bad\":\"abc"
+    bad_ctrl.push_byte(7)
+    bad_ctrl = bad_ctrl + "def\"}"
+    if comp.len < 200 || json.escape(&long_plain) != long_plain || json.valid(&bad_ctrl) {
+        println("[XUV16-APP] FAIL json compact/escape/ctrl")
+        << 160
+    }
+
+    comp_len := comp.len
+    exp_jcrc := crc32.checksum_castagnoli(&comp)
+    jio_ch := chan int{cap: 2}
+    for jfid in 0:2 {
+        xu xuv16_json_vmo_worker(jfid, comp + "", exp_jcrc, jio_ch)
+    }
+    jr0 := <-jio_ch
+    jr1 := <-jio_ch
+    if jr0 != comp_len || jr1 != comp_len {
+        println("[XUV16-APP] FAIL json fixed_vmo pipeline jr=" + str(jr0) + "," + str(jr1))
+        << 161
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_delta < 14 {
+        println("[XUV16-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 162
+    }
+    pong_v16 := "XUV16-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v16, 0) < 0 {
+        println("[XUV16-APP] FAIL boot reply v16")
+        << 163
+    }
+    println("[XUV16-APP] sqpoll_timer_0sys=ORDER_139_1_2_0_OK sse42_crc32c=RFC3720_OK avx2_json=DOC_ARENA_UTF8_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn hex_decode_err_quiet(s string) bool {
+    _ := hex.decode_string(s) >>> (err) {
+        _ := err
+        << true
+    }
+    << false
+}
+
+fn xuv17_cancel_target_fiber(tok_ch chan int, res_ch chan int) {
+    tid := runtime.xuos_ring_timeout_arm(2000000000, false)
+    tok_ch <- tid
+    if tid <= 0 {
+        res_ch <- -999
+        <<
+    }
+    res_ch <- runtime.xuos_ring_timeout_wait(tid)
+}
+
+fn xuv17_canceller_fiber(tid int, out_ch chan int) {
+    runtime.gosched()
+    c1 := runtime.xuos_ring_timeout_cancel(tid)
+    c2 := runtime.xuos_ring_timeout_cancel(tid)
+    out_ch <- (c1 * 100) + c2
+}
+
+fn xuv17_manifest_vmo_worker(id int, manifest string, want_raw string, want_crc int, out_ch chan int) {
+    mp := "/tmp/xuv17_manifest_" + str(id) + ".json"
+    mlen := manifest.len
+    os.write(mp + "", manifest) >>> (err) {
+        _ := err
+        out_ch <- -1
+        <<
+    }
+    $m_tmr := 0
+    m_st := runtime.xuos_ring_linked_stat_timeout(&mp, 5000000000, $&m_tmr)
+    m_got := os.read(mp + "") >>> (err) {
+        _ := err
+        out_ch <- -2
+        <<
+    }
+    os.remove(mp) >>> (err) {
+        _ := err
+        out_ch <- -3
+        <<
+    }
+    mdoc := json.parse_arena(&m_got)
+    if m_st != mlen || m_tmr != -14 || !mdoc.ok() {
+        out_ch <- -4
+        <<
+    }
+    k_hex := "hex"
+    hex_field := mdoc.text(mdoc.get(mdoc.root(), &k_hex))
+    dec_manifest := hex.decode_string(hex_field) >>> (err) {
+        _ := err
+        out_ch <- -5
+        <<
+    }
+    if dec_manifest != want_raw || crc32.checksum_castagnoli(&dec_manifest) != want_crc {
+        out_ch <- -6
+        <<
+    }
+    out_ch <- m_got.len
+}
+
+fn run_xuv17_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    if !runtime.xuos_sqpoll_active() || !runtime.xuos_ring_fixed_vmo_active() || !runtime.xuos_avx2_active() {
+        println("[XUV17-APP] FAIL sqpoll/fixed_vmo/avx2 inactive")
+        << 170
+    }
+
+    // 1. Pillar 1A: Multi-fiber 0-syscall SQPOLL timer cancellation (XURING_OP_TIMEOUT_REMOVE)
+    tok_ch := chan int{cap: 1}
+    wait_ch := chan int{cap: 1}
+    canc_ch := chan int{cap: 1}
+    xu xuv17_cancel_target_fiber(tok_ch, wait_ch)
+    tid := <-tok_ch
+    if tid <= 0 {
+        println("[XUV17-APP] FAIL timeout_arm tid=" + str(tid))
+        << 171
+    }
+    xu xuv17_canceller_fiber(tid, canc_ch)
+    wait_res := <-wait_ch
+    canc_pair := <-canc_ch
+    if wait_res != -14 || canc_pair != -5 {
+        println("[XUV17-APP] FAIL multi-fiber cancel wait=" + str(wait_res) + " pair=" + str(canc_pair))
+        << 172
+    }
+
+    tid_owned := runtime.xuos_ring_timeout_arm(2000000000, false)
+    if tid_owned <= 0 || runtime.xuos_ring_timeout_cancel_owned(tid_owned) != 0 {
+        println("[XUV17-APP] FAIL cancel_owned tid=" + str(tid_owned))
+        << 173
+    }
+
+    // 2. Pillar 1B: Single-doorbell linked deadline (OP_VFS|IO_LINK -> OP_TIMEOUT auto-cancel)
+    motd_p := "/etc/motd"
+    $tmr_res := 0
+    z_ld0 := runtime.xuos_ring_zero_sys_submits()
+    st_len := runtime.xuos_ring_linked_stat_timeout(&motd_p, 5000000000, $&tmr_res)
+    z_ld1 := runtime.xuos_ring_zero_sys_submits()
+    if st_len != 39 || tmr_res != -14 || (z_ld1 - z_ld0) < 2 {
+        println("[XUV17-APP] FAIL linked_stat_timeout len=" + str(st_len) + " tmr=" + str(tmr_res))
+        << 174
+    }
+
+    // 3. Pillar 2: 256-Bit AVX2 Hex Codec (vpshufb YMM 32B->64B encode / 64B->32B branchless validated decode)
+    $raw531 := ""
+    for i in 0:531 {
+        if i < 256 {
+            raw531.push_byte(i)
+        } else {
+            raw531.push_byte(((i * 73) + 19) & 255)
+        }
+    }
+    enc_low := hex.encode_to_string(raw531 + "")
+    rt_enc := runtime.hex_encode(&raw531)
+    if enc_low.len != 1062 || enc_low != rt_enc ||
+       enc_low[0:6] != "000102" || enc_low[508:512] != "feff" {
+        println("[XUV17-APP] FAIL avx2 hex encode len=" + str(enc_low.len))
+        << 175
+    }
+    dec_low := hex.decode_string(enc_low + "") >>> (err) {
+        println("[XUV17-APP] FAIL avx2 hex decode: " + err.msg())
+        << 176
+    }
+    $ok_rt := false
+    rt_dec := runtime.hex_decode(&enc_low, $&ok_rt)
+    if !ok_rt || dec_low != raw531 || rt_dec != raw531 {
+        println("[XUV17-APP] FAIL avx2 hex roundtrip")
+        << 176
+    }
+
+    // Mixed-case uppercase/lowercase decode across 256-bit YMM blocks + scalar tail
+    $enc_mixed := ""
+    for mi in 0:enc_low.len {
+        ch := enc_low[mi] & 255
+        if (mi & 1) == 0 && ch >= 97 && ch <= 102 {
+            enc_mixed.push_byte(ch - 32)
+        } else {
+            enc_mixed.push_byte(ch)
+        }
+    }
+    dec_mixed := hex.decode_string(enc_mixed + "") >>> (err) {
+        println("[XUV17-APP] FAIL avx2 hex mixed decode: " + err.msg())
+        << 177
+    }
+    if dec_mixed != raw531 {
+        println("[XUV17-APP] FAIL avx2 hex mixed mismatch")
+        << 177
+    }
+
+    // Boundary & invalid nibble rejection inside 64B AVX2 lanes and scalar tail
+    bad_chars := [47, 58, 64, 71, 96, 103]
+    bad_positions := [0, 17, 31, 63, 128, 1061]
+    for bi in 0:bad_chars.len {
+        pos := bad_positions[bi]
+        bch := bad_chars[bi]
+        $mut_hex := enc_low[0:pos] + string_from_byte(bch) + enc_low[pos + 1:enc_low.len]
+        $ok_bad := true
+        _ := runtime.hex_decode(&mut_hex, $&ok_bad)
+        if ok_bad || !hex_decode_err_quiet(mut_hex) {
+            println("[XUV17-APP] FAIL hex invalid not rejected pos=" + str(pos) + " ch=" + str(bch))
+            << 178
+        }
+    }
+    if !hex_decode_err_quiet("012") {
+        println("[XUV17-APP] FAIL hex odd len not rejected")
+        << 178
+    }
+
+    // 4. End-to-end 2-fiber concurrent 0-syscall SQPOLL FIXED_VMO JSON + AVX2 Hex + SSE4.2 CRC32C manifest pipeline
+    raw_crc := crc32.checksum_castagnoli(&raw531)
+    manifest := "{\"ver\":\"0.17.0\",\"crc\":" + str(raw_crc) + ",\"hex\":\"" + enc_low + "\"}"
+    mlen := manifest.len
+    mio_ch := chan int{cap: 2}
+    for mfid in 0:2 {
+        xu xuv17_manifest_vmo_worker(mfid, manifest + "", raw531 + "", raw_crc, mio_ch)
+    }
+    mr0 := <-mio_ch
+    mr1 := <-mio_ch
+    if mr0 != mlen || mr1 != mlen {
+        println("[XUV17-APP] FAIL manifest fixed_vmo pipeline mr=" + str(mr0) + "," + str(mr1))
+        << 180
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_delta < 14 {
+        println("[XUV17-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 181
+    }
+    pong_v17 := "XUV17-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v17, 0) < 0 {
+        println("[XUV17-APP] FAIL boot reply v17")
+        << 182
+    }
+    println("[XUV17-APP] timer_cancel_0sys=MULTI_FIBER_OK linked_deadline=MOTD39_AUTO_CANCEL_OK avx2_hex=531B_ALL256_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn v18_b64_envelope_worker(worker_id int, want_raw string, want_crc int, out_ch chan int) {
+    p_tmp := "/tmp/v18_env_" + str(worker_id) + ".json"
+    b64_pay := base64.encode_url(want_raw + "")
+    env_json := "{\"ver\":18,\"worker\":" + str(worker_id) + ",\"crc32c\":" + str(want_crc) + ",\"payload\":\"" + b64_pay + "\"}"
+    os.write(p_tmp + "", env_json) >>> (err) {
+        _ := err
+        out_ch <- -1
+        <<
+    }
+    got_txt := os.read(p_tmp + "") >>> (err) {
+        _ := err
+        out_ch <- -2
+        <<
+    }
+    os.remove(p_tmp) >>> (err) {
+        _ := err
+        out_ch <- -3
+        <<
+    }
+    mdoc := json.parse_arena(&got_txt)
+    if !mdoc.ok() {
+        out_ch <- -4
+        <<
+    }
+    k_pay := "payload"
+    pay_field := mdoc.text(mdoc.get(mdoc.root(), &k_pay))
+    dec_pay := base64.decode_url_strict(pay_field) >>> (err) {
+        _ := err
+        out_ch <- -5
+        <<
+    }
+    if dec_pay != want_raw || crc32.checksum_castagnoli(&dec_pay) != want_crc {
+        out_ch <- -6
+        <<
+    }
+    out_ch <- got_txt.len
+}
+
+fn b64_expect_decode_err(s string, strict bool) bool {
+    if strict {
+        dec := base64.decode_strict(s) >>> (err) {
+            _ := err
+            << true
+        }
+        _ := dec
+        << false
+    }
+    dec := base64.decode_string(s) >>> (err) {
+        _ := err
+        << true
+    }
+    _ := dec
+    << false
+}
+
+fn run_xuv18_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    if !runtime.xuos_sqpoll_active() || !runtime.xuos_ring_fixed_vmo_active() || !runtime.xuos_avx2_active() {
+        println("[XUV18-APP] FAIL sqpoll/fixed_vmo/avx2 inactive")
+        << 183
+    }
+
+    // 1. Pillar 1: 0-Syscall SQPOLL XUR_OP_CAP_CTL (chan_create, vmo_write/read Arena + FIXED_VMO,
+    //    dup RO attenuation, clone_cow isolation, active-ring self-close guard -13 & atomic batch close)
+    $ring_h := 0
+    $fixed_vmo_h := 0
+    if runtime.xuos_ring_handles($&ring_h, $&fixed_vmo_h) != 0 || ring_h <= 0 || fixed_vmo_h <= 0 {
+        println("[XUV18-APP] FAIL active ring handles")
+        << 184
+    }
+    // Active ring & registered FIXED_VMO self-close guard MUST return KERR_BUSY (-13) without closing
+    if runtime.xuos_handle_close(ring_h) != -13 ||
+       runtime.xuos_handle_close(fixed_vmo_h) != -13 {
+        println("[XUV18-APP] FAIL self-close guard did not return -13")
+        << 185
+    }
+
+    $c_a := 0
+    $c_b := 0
+    if runtime.xuos_chan_create($&c_a, $&c_b) != 0 || c_a <= 0 || c_b <= 0 {
+        println("[XUV18-APP] FAIL 0-sys chan_create")
+        << 186
+    }
+    vmo_base := runtime.xuos_vmo_create(2)
+    if vmo_base <= 0 {
+        println("[XUV18-APP] FAIL vmo_create 2p")
+        << 187
+    }
+    // Arena fastpath (<= 512 B) + multi-chunk FIXED_VMO fastpath (2048 B crossing page boundary at offset 3072)
+    arena_msg := "XuOS-v0.18.0-0Syscall-SQPOLL-Arena-VMO-CapCtl!"
+    if runtime.xuos_ring_vmo_write_at(vmo_base, 64, &arena_msg) != arena_msg.len {
+        println("[XUV18-APP] FAIL arena vmo_write_at")
+        << 188
+    }
+    if runtime.xuos_ring_vmo_read_at(vmo_base, 64, arena_msg.len) != arena_msg {
+        println("[XUV18-APP] FAIL arena vmo_read_at mismatch")
+        << 189
+    }
+    $big2k := ""
+    for bi in 0:2048 {
+        big2k.push_byte(33 + ((bi * 37 + 11) % 90))
+    }
+    if runtime.xuos_ring_vmo_write_at(vmo_base, 3072, &big2k) != 2048 {
+        println("[XUV18-APP] FAIL fixed_vmo 2048B cross-page write")
+        << 190
+    }
+    if runtime.xuos_ring_vmo_read_at(vmo_base, 3072, 2048) != big2k {
+        println("[XUV18-APP] FAIL fixed_vmo 2048B cross-page read")
+        << 191
+    }
+
+    // Attenuation via 0-sys DUP (RIGHT_READ = 1) -> write MUST fail with KERR_ACCESS_DENIED (-4)
+    vmo_ro := runtime.xuos_handle_dup(vmo_base, 1)
+    deny_pay := "NOPE"
+    if vmo_ro <= 0 || runtime.xuos_ring_vmo_write_at(vmo_ro, 64, &deny_pay) != -4 ||
+       runtime.xuos_ring_vmo_read_at(vmo_ro, 64, arena_msg.len) != arena_msg {
+        println("[XUV18-APP] FAIL 0-sys dup RIGHT_READ attenuation")
+        << 192
+    }
+
+    // CoW clone via 0-sys VMO_CLONE_COW -> mutation on clone leaves parent untouched
+    vmo_cow := runtime.xuos_vmo_clone_cow(vmo_ro)
+    cow_patch := "COW-SPLIT-V18!"
+    if vmo_cow <= 0 || runtime.xuos_ring_vmo_write_at(vmo_cow, 64, &cow_patch) != cow_patch.len {
+        println("[XUV18-APP] FAIL 0-sys vmo_clone_cow write")
+        << 193
+    }
+    if runtime.xuos_ring_vmo_read_at(vmo_base, 64, arena_msg.len) != arena_msg ||
+       runtime.xuos_ring_vmo_read_at(vmo_cow, 64, cow_patch.len) != cow_patch {
+        println("[XUV18-APP] FAIL cow isolation")
+        << 194
+    }
+
+    // Atomic batch close guard: including ring_h in batch MUST reject with -13 WITHOUT closing c_a/c_b/vmo_ro!
+    if runtime.xuos_handle_close_batch4(c_a, ring_h, vmo_ro, c_b) != -13 {
+        println("[XUV18-APP] FAIL atomic batch close guard")
+        << 195
+    }
+    cmsg := "V18-CHAN-STILL-ALIVE"
+    if runtime.xuos_chan_send(c_a, 0x1818, &cmsg, 0) < 0 {
+        println("[XUV18-APP] FAIL c_a closed prematurely on rejected batch")
+        << 196
+    }
+    $ctag := 0
+    $ccap := 0
+    if runtime.xuos_chan_recv(c_b, $&ctag, $&ccap) != cmsg || ctag != 0x1818 ||
+       runtime.xuos_ring_vmo_read_at(vmo_ro, 64, arena_msg.len) != arena_msg {
+        println("[XUV18-APP] FAIL channel/vmo_ro after rejected batch")
+        << 197
+    }
+    // Valid 4-handle 1-SQE batch close + single close of vmo_base
+    if runtime.xuos_handle_close_batch4(c_a, c_b, vmo_ro, vmo_cow) != 4 ||
+       runtime.xuos_handle_close(vmo_base) != 0 {
+        println("[XUV18-APP] FAIL batch4/single handle close")
+        << 198
+    }
+
+    // 2. Pillar 2: 256-bit AVX2 Base64 Encode/Decode (779 B covering all 0..255 bytes + rem=0,1,2 +
+    //    standard/URL/raw/strict + invalid byte & non-canonical padding rejection)
+    $b64_raw := ""
+    for b in 0:256 {
+        b64_raw.push_byte(b)
+    }
+    $st := 0x18C5A55A
+    for k in 0:523 {
+        _ := k
+        st = ((st * 1103515245) + 12345) & 0x7FFFFFFF
+        b64_raw.push_byte((st >> 16) & 255)
+    }
+    if b64_raw.len != 779 {
+        << 199
+    }
+    b64_r0 := b64_raw[0:777]
+    b64_r1 := b64_raw[0:778]
+    s_std := base64.encode_to_string(b64_raw + "")
+    s_url := base64.encode_url(b64_raw + "")
+    s_raw := base64.encode_raw(b64_raw + "")
+    s_r0 := base64.encode_to_string(b64_r0 + "")
+    s_r1 := base64.encode_to_string(b64_r1 + "")
+    d_std := base64.decode_strict(s_std + "") >>> (err) {
+        _ := err
+        << 200
+    }
+    d_url := base64.decode_url_strict(s_url + "") >>> (err) {
+        _ := err
+        << 201
+    }
+    d_raw := base64.decode_raw_strict(s_raw + "") >>> (err) {
+        _ := err
+        << 202
+    }
+    d_r0 := base64.decode_strict(s_r0 + "") >>> (err) {
+        _ := err
+        << 203
+    }
+    d_r1 := base64.decode_strict(s_r1 + "") >>> (err) {
+        _ := err
+        << 204
+    }
+    if s_std.len != 1040 || s_raw.len != 1039 ||
+       d_std != b64_raw || d_url != b64_raw || d_raw != b64_raw ||
+       d_r0 != b64_r0 || d_r1 != b64_r1 {
+        println("[XUV18-APP] FAIL avx2 base64 roundtrip")
+        << 205
+    }
+    // Corrupt byte inside 32-byte AVX2 lane (offset 45) & non-canonical padding bits ("AB==" has low nibble 1 != 0)
+    bad_lane := s_std[0:45] + "?" + s_std[46:s_std.len]
+    if !b64_expect_decode_err(bad_lane, false) || !b64_expect_decode_err("AB==", true) {
+        println("[XUV18-APP] FAIL avx2 base64 strict validation")
+        << 206
+    }
+
+    // 3. Concurrent 2-fiber FIXED_VMO VFS + JSON + AVX2 Base64 + SSE4.2 CRC32C envelope pipeline
+    want_crc := crc32.checksum_castagnoli(&b64_raw)
+    env_ch := chan int{cap: 2}
+    xu v18_b64_envelope_worker(0, b64_raw + "", want_crc, env_ch)
+    xu v18_b64_envelope_worker(1, b64_raw + "", want_crc, env_ch)
+    er0 := <-env_ch
+    er1 := <-env_ch
+    if er0 <= 1040 || er0 != er1 {
+        println("[XUV18-APP] FAIL concurrent b64 envelope pipeline er=" + str(er0) + "," + str(er1))
+        << 207
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_delta < 20 {
+        println("[XUV18-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 208
+    }
+    pong_v18 := "XUV18-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v18, 0) < 0 {
+        println("[XUV18-APP] FAIL boot reply v18")
+        << 209
+    }
+    println("[XUV18-APP] cap_ctl_0sys=CHAN_VMO_DUP_COW_BATCH_OK self_guard=EBUSY_OK avx2_b64=779B_ALL256_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn adler32_ref_scalar(data &string) int {
+    $s1 := 1
+    $s2 := 0
+    for i in 0:data.len {
+        s1 = (s1 + (data[i] & 255)) % 65521
+        s2 = (s2 + s1) % 65521
+    }
+    << ((s2 << 16) | s1) & 4294967295
+}
+
+fn v19_slab_vmo_utf8_worker(worker_id int, blob string, want_adler int, want_runes int, out_ch chan int) {
+    vh := runtime.xuos_vmo_create_str(&blob)
+    if vh <= 0 {
+        out_ch <- -1
+        <<
+    }
+    got := runtime.xuos_ring_vmo_read_at(vh, 0, blob.len)
+    _ := runtime.xuos_handle_close(vh)
+    if got != blob || adler32.checksum(&got) != want_adler || !utf8.valid(&got) || utf8.rune_count_known_valid(&got) != want_runes {
+        out_ch <- -2
+        <<
+    }
+    out_ch <- worker_id + want_runes
+}
+
+fn run_xuv19_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    if !runtime.xuos_sqpoll_active() || !runtime.xuos_ring_fixed_vmo_active() || !runtime.xuos_avx2_active() {
+        println("[XUV19-APP] FAIL sqpoll/fixed_vmo/avx2 inactive")
+        << 210
+    }
+
+    // 1. Pillar 1A: 0-Syscall SQPOLL XUR_CAP_VMO_CREATE (unseeded + Arena-seeded + FIXED_VMO-seeded + multi-chunk)
+    vh_empty := runtime.xuos_vmo_create(2)
+    seed_arena := "XuOS-v0.19.0-Arena-Seeded-VMO-0Sys!"
+    vh_arena := runtime.xuos_vmo_create_str(&seed_arena)
+    $seed_2k := ""
+    for i in 0:2048 {
+        seed_2k.push_byte(48 + ((i * 29 + 7) % 74))
+    }
+    vh_fixed := runtime.xuos_vmo_create_str(&seed_2k)
+    $seed_9k := ""
+    for j in 0:9000 {
+        seed_9k.push_byte(33 + ((j * 43 + 13) % 89))
+    }
+    vh_multi := runtime.xuos_vmo_create_str(&seed_9k)
+    if vh_empty <= 0 || vh_arena <= 0 || vh_fixed <= 0 || vh_multi <= 0 {
+        println("[XUV19-APP] FAIL 0-sys vmo_create handles")
+        << 211
+    }
+    if runtime.xuos_ring_vmo_read_at(vh_arena, 0, seed_arena.len) != seed_arena ||
+       runtime.xuos_ring_vmo_read_at(vh_fixed, 0, 2048) != seed_2k ||
+       runtime.xuos_ring_vmo_read_at(vh_multi, 0, 9000) != seed_9k {
+        println("[XUV19-APP] FAIL 0-sys seeded vmo readback")
+        << 212
+    }
+    if runtime.xuos_handle_close_batch4(vh_empty, vh_arena, vh_fixed, vh_multi) != 4 {
+        println("[XUV19-APP] FAIL batch4 close vmo_create handles")
+        << 213
+    }
+
+    // 2. Pillar 1B: 0-Syscall SQPOLL XUR_OP_CONSOLE_WRITE (Arena <= 176B & FIXED_VMO > 176B)
+    con_short := "[XUV19-CON-ARENA-0SYS-OK]\n"
+    $con_long := "[XUV19-CON-FIXED-VMO-0SYS]"
+    for c in 0:220 {
+        con_long.push_byte(65 + (c % 26))
+    }
+    con_long = con_long + "[END]\n"
+    if runtime.xuos_console_ring_write(1, &con_short) != con_short.len ||
+       runtime.xuos_console_ring_write(1, &con_long) != con_long.len {
+        println("[XUV19-APP] FAIL console_ring_write")
+        << 214
+    }
+
+    // 3. Pillar 2A: 256-bit AVX2 RFC 1950 Adler-32 (empty, Wikipedia, & 6179B multi-chunk >= 2x2752B + tail)
+    empty_s := ""
+    wiki_s := "Wikipedia"
+    if adler32.checksum(&empty_s) != 1 || adler32.checksum(&wiki_s) != 0x11E60398 {
+        println("[XUV19-APP] FAIL adler32 RFC1950 vectors")
+        << 215
+    }
+    $a_blob := ""
+    $ast := 0x19AD32C5
+    for k in 0:6179 {
+        _ := k
+        ast = ((ast * 1103515245) + 12345) & 0x7FFFFFFF
+        a_blob.push_byte((ast >> 15) & 255)
+    }
+    want_a := adler32_ref_scalar(&a_blob)
+    got_a := adler32.checksum(&a_blob)
+    $dig_a := adler32.new()
+    p_a0 := a_blob[0:2999]
+    p_a1 := a_blob[2999:6179]
+    _ := dig_a.write(&p_a0)
+    _ := dig_a.write(&p_a1)
+    if got_a != want_a || dig_a.sum32() != want_a {
+        println("[XUV19-APP] FAIL avx2 adler32 6179B got=" + str(got_a) + " want=" + str(want_a))
+        << 216
+    }
+
+    // 4. Pillar 2B: 256-bit AVX2 Strict RFC 3629 UTF-8 Validator & Rune Counter
+    $ascii320 := ""
+    for ai in 0:320 {
+        ascii320.push_byte(33 + (ai % 90))
+    }
+    unit_u8 := "XuOS-v0.19.0-协同演进-λ-🚀!"
+    $mix_u8 := ""
+    for ui in 0:24 {
+        _ := ui
+        mix_u8 = mix_u8 + unit_u8
+    }
+    $rc_unit := -1
+    rc_unit = utf8.rune_count(&unit_u8) >>> (err) {
+        _ := err
+        << 217
+    }
+    $rc_mix := -1
+    rc_mix = utf8.rune_count(&mix_u8) >>> (err) {
+        _ := err
+        << 217
+    }
+    $rc_ascii := -1
+    rc_ascii = utf8.rune_count(&ascii320) >>> (err) {
+        _ := err
+        << 217
+    }
+    if !utf8.valid(&ascii320) || rc_ascii != 320 ||
+       !utf8.valid(&mix_u8) || rc_unit != 22 || rc_mix != 24 * 22 ||
+       utf8.rune_count_known_valid(&mix_u8) != 528 {
+        println("[XUV19-APP] FAIL avx2 utf8 valid/count rc=" + str(rc_unit) + "," + str(rc_mix))
+        << 217
+    }
+    // Reject invalid sequences inside 32-byte AVX2 window & boundaries:
+    // overlong 2B (C0 AF), overlong 3B (E0 80 AF), surrogate (ED A0 80), >10FFFF (F4 90 80 80), bare cont (80), truncated tail (E5 8D)
+    bad_ov2 := ascii320[0:45] + string_from_byte(0xC0) + string_from_byte(0xAF) + ascii320[47:128]
+    bad_ov3 := ascii320[0:64] + string_from_byte(0xE0) + string_from_byte(0x80) + string_from_byte(0xAF) + ascii320[67:128]
+    bad_sur := mix_u8[0:96] + string_from_byte(0xED) + string_from_byte(0xA0) + string_from_byte(0x80) + mix_u8[96:192]
+    bad_hi4 := ascii320[0:70] + string_from_byte(0xF4) + string_from_byte(0x90) + string_from_byte(0x80) + string_from_byte(0x80)
+    bad_cnt := ascii320[0:33] + string_from_byte(0x80) + ascii320[34:96]
+    bad_trn := mix_u8 + string_from_byte(0xE5) + string_from_byte(0x8D)
+    rc_bad := runtime.utf8_rune_count(&bad_sur)
+    if utf8.valid(&bad_ov2) || utf8.valid(&bad_ov3) || utf8.valid(&bad_sur) ||
+       utf8.valid(&bad_hi4) || utf8.valid(&bad_cnt) || utf8.valid(&bad_trn) || rc_bad != -1 {
+        println("[XUV19-APP] FAIL avx2 utf8 invalid rejection")
+        << 218
+    }
+
+    // 5. Concurrent 4-fiber (1 MiB Stack Slab) 0-syscall seeded VMO + AVX2 Adler-32 + AVX2 UTF-8 pipeline
+    mix_adler := adler32.checksum(&mix_u8)
+    fch := chan int{cap: 4}
+    for fid in 0:4 {
+        xu v19_slab_vmo_utf8_worker(fid, mix_u8 + "", mix_adler, 528, fch)
+    }
+    $fsum := 0
+    for _ in 0:4 {
+        fr := <-fch
+        if fr < 528 {
+            println("[XUV19-APP] FAIL 4-fiber pipeline fr=" + str(fr))
+            << 219
+        }
+        fsum += fr
+    }
+    if fsum != (528 * 4 + 6) {
+        << 220
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_delta < 20 {
+        println("[XUV19-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 221
+    }
+    pong_v19 := "XUV19-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v19, 0) < 0 {
+        println("[XUV19-APP] FAIL boot reply v19")
+        << 222
+    }
+    println("[XUV19-APP] vmo_create_0sys=SEEDED_MULTI_OK console_ring=ARENA_FIXED_OK avx2_adler32=6179B_OK avx2_utf8=528R_STRICT_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn v20_xxh_worker(fid int, base_blob string, out_ch chan int) {
+    tag := "[F" + str(fid) + "]"
+    payload := base_blob + tag
+    vh := runtime.xuos_vmo_create_str(&payload)
+    if vh <= 0 {
+        out_ch <- -1
+        <<
+    }
+    rb := runtime.xuos_ring_vmo_read_at(vh, 0, payload.len)
+    h64_a := xxhash.sum64_seed(&payload, 2026 + fid)
+    h64_b := xxhash.sum64_seed(&rb, 2026 + fid)
+    h32_a := xxhash.sum32_seed(&payload, 100 + fid)
+    h32_b := xxhash.sum32_seed(&rb, 100 + fid)
+    $d64 := xxhash.new64_seed(2026 + fid)
+    p1 := payload[0:37]
+    p2 := payload[37:payload.len]
+    _ := d64.write(&p1)
+    _ := d64.write(&p2)
+    rc := runtime.xuos_handle_close(vh)
+    if rc != 0 || rb != payload || h64_a != h64_b || h64_a != d64.sum64() || h32_a != h32_b {
+        out_ch <- -2
+        <<
+    }
+    out_ch <- payload.len
+}
+
+fn run_xuv20_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. Verify XexStartInfo v2 XEX_CO_FLAG_PREWARM 0-syscall Heap + Stack Slab + Armed SQPOLL XuRing
+    if !runtime.xuos_prewarm_active() {
+        println("[XUV20-APP] FAIL prewarm inactive")
+        << 230
+    }
+    $pre_heap := 0
+    $pre_stack := 0
+    $pre_ring_h := 0
+    pmask := runtime.xuos_prewarm_stats($&pre_heap, $&pre_stack, $&pre_ring_h)
+    if pre_heap != 4194304 || pre_stack != 1310720 || pre_ring_h <= 0 || (pmask & 15) != 15 {
+        println("[XUV20-APP] FAIL prewarm stats heap=" + str(pre_heap) + " stack=" + str(pre_stack) + " rh=" + str(pre_ring_h) + " mask=" + str(pmask))
+        << 231
+    }
+
+    // 2. Verify 256-bit AVX2 (YMM + vzeroupper) 4-lane XXH64 & 32-bit SWAR XXH32 canonical vectors + streaming Digest32/Digest64
+    empty_s := ""
+    wiki_s := "Wikipedia"
+    xx35_s := "XuOS-v0.20.0-XXH-AVX2-SWAR-35BYTES!"
+    $big665 := ""
+    for _ in 0:19 {
+        big665 = big665 + xx35_s
+    }
+    if xxhash.sum32(&empty_s) != 0x02CC5D05 ||
+       xxhash.sum32(&wiki_s) != 0xF628BB38 ||
+       xxhash.sum32(&xx35_s) != 0xEF3E38A1 ||
+       xxhash.sum32_seed(&xx35_s, 0x9E3779B1) != 0x63A42398 {
+        println("[XUV20-APP] FAIL xxh32 canonical")
+        << 232
+    }
+    if xxhash.sum64(&empty_s) != -1205034819632174695 ||
+       xxhash.sum64(&xx35_s) != -2992736052772069728 ||
+       xxhash.sum64_seed(&big665, 2026) != 2903212797665111683 {
+        println("[XUV20-APP] FAIL avx2 xxh64 canonical")
+        << 233
+    }
+    // Verify streaming Digest32 & Digest64 across unaligned chunk boundaries (7B + 29B + 113B + remainder == one-shot!)
+    $dg32 := xxhash.new32_seed(0x9E3779B1)
+    $dg64 := xxhash.new64_seed(2026)
+    c0 := big665[0:7]
+    c1 := big665[7:36]
+    c2 := big665[36:149]
+    c3 := big665[149:big665.len]
+    _ := dg32.write(&c0)
+    _ := dg32.write(&c1)
+    _ := dg32.write(&c2)
+    _ := dg32.write(&c3)
+    _ := dg64.write(&c0)
+    _ := dg64.write(&c1)
+    _ := dg64.write(&c2)
+    _ := dg64.write(&c3)
+    if dg32.sum32() != xxhash.sum32_seed(&big665, 0x9E3779B1) ||
+       dg64.sum64() != 2903212797665111683 {
+        println("[XUV20-APP] FAIL streaming digest32/digest64")
+        << 234
+    }
+
+    // 3. 4-fiber concurrent SQPOLL VMO + AVX2 XXH64 / SWAR XXH32 integrity pipeline (+0 syscalls)
+    wch := chan int{cap: 4}
+    for fid in 0:4 {
+        xu v20_xxh_worker(fid, big665 + "", wch)
+    }
+    $total_hashed := 0
+    for _ in 0:4 {
+        wr := <-wch
+        if wr <= 0 {
+            println("[XUV20-APP] FAIL 4-fiber xxh worker wr=" + str(wr))
+            << 235
+        }
+        total_hashed += wr
+    }
+    if total_hashed != (669 * 4) {
+        println("[XUV20-APP] FAIL total_hashed=" + str(total_hashed))
+        << 236
+    }
+
+    con_msg := "[XUV20-CON] prewarm_5.25MiB=OK avx2_xxh64=665B_OK swar_xxh32=OK\n"
+    if runtime.xuos_console_ring_write(1, &con_msg) != con_msg.len {
+        println("[XUV20-APP] FAIL console ring write")
+        << 237
+    }
+
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_delta < 12 {
+        println("[XUV20-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 238
+    }
+    pong_v20 := "XUV20-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v20, 0) < 0 {
+        println("[XUV20-APP] FAIL boot reply v20")
+        << 239
+    }
+    println("[XUV20-APP] prewarm_mask=15_ALL4_OK avx2_xxh64=665B_4LANE_OK swar_xxh32=CANONICAL_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn v21_open_rejects(aead &chacha20poly1305.AEAD, nonce &string, ct &string, aad &string) bool {
+    _ := aead.open(nonce, ct, aad) >>> (err) {
+        _ := err
+        << true
+    }
+    << false
+}
+
+fn v21_aead_sqpoll_worker(fid int, key string, out_ch chan int) {
+    $nonce12 := ""
+    for ni in 0:12 {
+        nonce12.push_byte((fid * 17 + ni * 11 + 5) & 255)
+    }
+    $nonce24 := ""
+    for xi in 0:24 {
+        nonce24.push_byte((fid * 29 + xi * 7 + 3) & 255)
+    }
+    aad := "XUV21-AAD-FIBER-" + str(fid)
+    $pt := ""
+    for pi in 0:329 {
+        pt.push_byte((65 + ((pi + fid * 13) % 26)) & 255)
+    }
+    aead := chacha20poly1305.new(&key) >>> (err) {
+        _ := err
+        out_ch <- -11
+        <<
+    }
+    ct := aead.seal(&nonce12, &pt, &aad) >>> (err) {
+        _ := err
+        out_ch <- -12
+        <<
+    }
+    xaead := chacha20poly1305.new_x(&key) >>> (err) {
+        _ := err
+        out_ch <- -13
+        <<
+    }
+    xct := xaead.seal(&nonce24, &pt, &aad) >>> (err) {
+        _ := err
+        out_ch <- -14
+        <<
+    }
+    if ct.len != pt.len + 16 || xct.len != pt.len + 16 {
+        out_ch <- -1
+        <<
+    }
+    vh := runtime.xuos_vmo_create_str(&ct)
+    if vh <= 0 {
+        out_ch <- -2
+        <<
+    }
+    stored_ct := runtime.xuos_vmo_read_str(vh, ct.len)
+    _ := runtime.xuos_handle_close(vh)
+    if stored_ct != ct {
+        out_ch <- -3
+        <<
+    }
+    dec1 := aead.open(&nonce12, &stored_ct, &aad) >>> (err) {
+        _ := err
+        out_ch <- -15
+        <<
+    }
+    dec2 := xaead.open(&nonce24, &xct, &aad) >>> (err) {
+        _ := err
+        out_ch <- -16
+        <<
+    }
+    bad_aad := aad + "!"
+    if dec1 != pt || dec2 != pt || !v21_open_rejects(&aead, &nonce12, &stored_ct, &bad_aad) {
+        out_ch <- -4
+        <<
+    }
+    out_ch <- dec1.len
+}
+
+fn run_xuv21_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    if !runtime.xuos_vmar_arena_active() {
+        println("[XUV21-APP] FAIL vmar_arena inactive")
+        << 240
+    }
+    // Carve an extra 32 KiB large buffer via 0-syscall XRNGVMAR bump cursor
+    $extra_big := []int{}
+    extra_big.reserve(4096)
+    for ei in 0:4096 {
+        extra_big.push(ei * 9 + 1)
+    }
+    $hits := 0
+    $syncs := 0
+    $rem_bytes := 0
+    used_bytes := runtime.xuos_vmar_arena_stats($&hits, $&syncs, $&rem_bytes)
+    if extra_big[4095] != (4095 * 9 + 1) || hits < 3 || syncs < 1 || used_bytes < 106496 || rem_bytes < 1048576 {
+        println("[XUV21-APP] FAIL vmar_stats hits=" + str(hits) + " syncs=" + str(syncs) + " used=" + str(used_bytes) + " rem=" + str(rem_bytes))
+        << 241
+    }
+
+    // 1. Canonical RFC 8439 Section 2.4.2 114-byte ChaCha20 vector + draft-irtf-cfrg-xchacha HChaCha20
+    $rfc_key := ""
+    for ki in 0:32 {
+        rfc_key.push_byte(ki)
+    }
+    $rfc_nonce := ""
+    for ni in 0:12 {
+        if ni == 7 {
+            rfc_nonce.push_byte(0x4A)
+        } else {
+            rfc_nonce.push_byte(0)
+        }
+    }
+    rfc_pt := "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    rfc_ct := runtime.chacha20_xor(&rfc_key, 1, &rfc_nonce, &rfc_pt)
+    rfc_rt := runtime.chacha20_xor(&rfc_key, 1, &rfc_nonce, &rfc_ct)
+    if rfc_ct.len != 114 ||
+       (rfc_ct[0] & 255) != 0x6E || (rfc_ct[1] & 255) != 0x2E ||
+       (rfc_ct[2] & 255) != 0x35 || (rfc_ct[3] & 255) != 0x9A ||
+       (rfc_ct[15] & 255) != 0x81 ||
+       (rfc_ct[110] & 255) != 0x5E || (rfc_ct[111] & 255) != 0x42 ||
+       (rfc_ct[112] & 255) != 0x87 || (rfc_ct[113] & 255) != 0x4D ||
+       rfc_rt != rfc_pt {
+        println("[XUV21-APP] FAIL rfc8439 chacha20")
+        << 242
+    }
+
+    // 2. 256-bit AVX2 2-block parallel (128 B/iter) boundary sweep: 0B, 63B, 64B, 65B, 127B, 128B, 129B, 256B, 541B, 1099B
+    aead := chacha20poly1305.new(&rfc_key) >>> (err) {
+        println("[XUV21-APP] FAIL aead.new: " + err.msg())
+        << 243
+    }
+    xaead := chacha20poly1305.new_x(&rfc_key) >>> (err) {
+        println("[XUV21-APP] FAIL xaead.new_x: " + err.msg())
+        << 243
+    }
+    $nonce24 := ""
+    for xi in 0:24 {
+        nonce24.push_byte((xi * 19 + 0x21) & 255)
+    }
+    sizes := [10]int{0, 63, 64, 65, 127, 128, 129, 256, 541, 1099}
+    for si in 0:10 {
+        sz := sizes[si]
+        $msg := ""
+        for bi in 0:sz {
+            msg.push_byte(((bi * 31 + si * 17 + 9) & 127) | 32)
+        }
+        aad := "XUV21-AVX2-SWEEP-" + str(sz)
+        sealed := aead.seal(&rfc_nonce, &msg, &aad) >>> (err) {
+            println("[XUV21-APP] FAIL seal: " + err.msg())
+            << 243
+        }
+        opened := aead.open(&rfc_nonce, &sealed, &aad) >>> (err) {
+            println("[XUV21-APP] FAIL open: " + err.msg())
+            << 243
+        }
+        xsealed := xaead.seal(&nonce24, &msg, &aad) >>> (err) {
+            println("[XUV21-APP] FAIL xseal: " + err.msg())
+            << 243
+        }
+        xopened := xaead.open(&nonce24, &xsealed, &aad) >>> (err) {
+            println("[XUV21-APP] FAIL xopen: " + err.msg())
+            << 243
+        }
+        if sealed.len != sz + 16 || opened != msg || xsealed.len != sz + 16 || xopened != msg {
+            println("[XUV21-APP] FAIL avx2 sweep sz=" + str(sz))
+            << 243
+        }
+        // Flip last tag byte -> MUST reject!
+        $tampered := sealed[0:sealed.len - 1]
+        tampered.push_byte((sealed[sealed.len - 1] ^ 0x01) & 255)
+        if !v21_open_rejects(&aead, &rfc_nonce, &tampered, &aad) {
+            println("[XUV21-APP] FAIL tamper accepted sz=" + str(sz))
+            << 244
+        }
+    }
+
+    // 3. 4 concurrent fibers sealing/opening 329B AEAD + XChaCha20-Poly1305 via 0-syscall SQPOLL VMOs
+    fch := chan int{cap: 4}
+    for fid in 0:4 {
+        xu v21_aead_sqpoll_worker(fid, rfc_key + "", fch)
+    }
+    $fsum := 0
+    for _ in 0:4 {
+        fr := <-fch
+        if fr != 329 {
+            println("[XUV21-APP] FAIL fiber worker rc=" + str(fr))
+            << 245
+        }
+        fsum += fr
+    }
+    con_line := "[XUV21-CON] vmar_arena_2MiB=OK avx2_chacha20_2blk=OK fibers_bytes=" + str(fsum) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV21-APP] FAIL console_ring_write")
+        << 246
+    }
+    zsub_delta := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_delta < 9 {
+        println("[XUV21-APP] FAIL zsub_delta=" + str(zsub_delta))
+        << 247
+    }
+    pong_v21 := "XUV21-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v21, 0) < 0 {
+        println("[XUV21-APP] FAIL boot reply v21")
+        << 248
+    }
+    println("[XUV21-APP] vmar_arena_hits=" + str(hits) + " inplace_syncs=" + str(syncs) + " avx2_chacha20=1099B_2BLK_OK xchacha20_aead=RFC8439_OK zero_sys=" + str(zsub_delta) + " OK")
+    << 0
+}
+
+fn v22_vfs_crypto_worker(fid int, key string, out_ch chan int) {
+    fpath := "/tmp/xuv22_f" + str(fid) + ".bin"
+    $payload := ""
+    for pi in 0:733 {
+        payload.push_byte((48 + ((pi * 7 + fid * 19) % 74)) & 255)
+    }
+    os.write(fpath + "", payload + "") >>> (err) {
+        _ := err
+        out_ch <- -11
+        <<
+    }
+    rb := os.read(fpath + "") >>> (err) {
+        _ := err
+        out_ch <- -12
+        <<
+    }
+    os.remove(fpath) >>> (err) {
+        _ := err
+        out_ch <- -13
+        <<
+    }
+    if rb != payload {
+        out_ch <- -14
+        <<
+    }
+    tag := poly1305.sum(&rb, &key) >>> (err) {
+        _ := err
+        out_ch <- -15
+        <<
+    }
+    ok_mac := poly1305.verify(&tag, &rb, &key) >>> (err) {
+        _ := err
+        out_ch <- -16
+        <<
+    }
+    $bad_tag := tag[0:15]
+    bad_tag.push_byte((tag[15] ^ 0x01) & 255)
+    bad_mac := poly1305.verify(&bad_tag, &rb, &key) >>> (err) {
+        _ := err
+        out_ch <- -17
+        <<
+    }
+    d1 := sha256.sum256(rb + "")
+    $st := sha256.new()
+    _ := st.write(&rb)
+    if !ok_mac || bad_mac || d1.len != 64 || d1 != st.sum() {
+        out_ch <- -18
+        <<
+    }
+    out_ch <- rb.len
+}
+
+fn run_xuv22_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+
+    // 1. Single-fiber os.write / os.read / os.remove routed 100% over 0-syscall SQPOLL FIXED_VMO
+    p0 := "/tmp/xuv22_s0.txt"
+    p1 := "/tmp/xuv22_s1.txt"
+    $d0 := ""
+    for i0 in 0:419 {
+        d0.push_byte((65 + (i0 % 26)) & 255)
+    }
+    $d1 := ""
+    for i1 in 0:1537 {
+        d1.push_byte((97 + ((i1 * 3) % 26)) & 255)
+    }
+    os.write(p0 + "", d0 + "") >>> (err) {
+        println("[XUV22-APP] FAIL write p0: " + err.msg())
+        << 250
+    }
+    os.write(p1 + "", d1 + "") >>> (err) {
+        println("[XUV22-APP] FAIL write p1: " + err.msg())
+        << 250
+    }
+    r0 := os.read(p0 + "") >>> (err) {
+        println("[XUV22-APP] FAIL read p0: " + err.msg())
+        << 251
+    }
+    r1 := os.read(p1 + "") >>> (err) {
+        println("[XUV22-APP] FAIL read p1: " + err.msg())
+        << 251
+    }
+    os.remove(p0) >>> (err) {
+        println("[XUV22-APP] FAIL rm p0: " + err.msg())
+        << 251
+    }
+    os.remove(p1) >>> (err) {
+        println("[XUV22-APP] FAIL rm p1: " + err.msg())
+        << 251
+    }
+    zsub_vfs := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if r0 != d0 || r1 != d1 || zsub_vfs < 6 {
+        println("[XUV22-APP] FAIL vfs_0sys zsub_vfs=" + str(zsub_vfs))
+        << 252
+    }
+
+    // 2. x86_64 128-bit MUL/ADC Radix-2^44 Poly1305 vs streaming Mac + RFC 8439 Section 2.5.2
+    pk_arr := [32]int{
+        0x85, 0xD6, 0xBE, 0x78, 0x57, 0x55, 0x6D, 0x33,
+        0x7F, 0x44, 0x52, 0xFE, 0x42, 0xD5, 0x06, 0xA8,
+        0x01, 0x03, 0x80, 0x8A, 0xFB, 0x0D, 0xB2, 0xFD,
+        0x4A, 0xBF, 0xF6, 0xAF, 0x41, 0x49, 0xF5, 0x1B
+    }
+    $pkey := ""
+    for pk in 0:32 {
+        pkey.push_byte(pk_arr[pk])
+    }
+    pmsg := "Cryptographic Forum Research Group"
+    ptag := poly1305.sum(&pmsg, &pkey) >>> (err) {
+        println("[XUV22-APP] FAIL poly1305.sum: " + err.msg())
+        << 253
+    }
+    if hex.encode_to_string(ptag + "") != "a8061dc1305136c6c22b8baf0c0127a9" {
+        println("[XUV22-APP] FAIL poly1305 rfc8439=" + hex.encode_to_string(ptag))
+        << 253
+    }
+    psizes := [8]int{0, 15, 16, 17, 63, 64, 129, 1099}
+    for psi in 0:8 {
+        psz := psizes[psi]
+        $pbuf := ""
+        for pb in 0:psz {
+            pbuf.push_byte(((pb * 29 + psi * 13 + 7) & 127) | 32)
+        }
+        t_fast := poly1305.sum(&pbuf, &pkey) >>> (err) {
+            println("[XUV22-APP] FAIL poly sweep: " + err.msg())
+            << 254
+        }
+        $pm := poly1305.new(&pkey) >>> (err) {
+            println("[XUV22-APP] FAIL poly new: " + err.msg())
+            << 254
+        }
+        $poff := 0
+        while poff < psz {
+            $pend := poff + 11
+            if pend > psz {
+                pend = psz
+            }
+            chunk_p := pbuf[poff:pend]
+            _ := pm.write(&chunk_p)
+            poff = pend
+        }
+        if t_fast != pm.sum() {
+            println("[XUV22-APP] FAIL poly stream mismatch sz=" + str(psz))
+            << 254
+        }
+    }
+
+    // 3. Hardware multi-block SHA-256 (FIPS 180-4 vectors + 2099B 32-block one-shot vs 37B chunked Digest)
+    if !runtime.sha256_hw_active() ||
+       sha256.sum256("") != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ||
+       sha256.sum256("abc") != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ||
+       sha256.sum256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") != "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1" {
+        println("[XUV22-APP] FAIL sha256 fips vectors")
+        << 255
+    }
+    $s2099 := ""
+    for sb in 0:2099 {
+        s2099.push_byte(((sb * 37 + 19) & 127) | 32)
+    }
+    h_one := sha256.sum256(s2099 + "")
+    $hd := sha256.new()
+    $soff := 0
+    while soff < 2099 {
+        $send := soff + 37
+        if send > 2099 {
+            send = 2099
+        }
+        schunk := s2099[soff:send]
+        _ := hd.write(&schunk)
+        soff = send
+    }
+    if h_one != hd.sum() {
+        println("[XUV22-APP] FAIL sha256 2099B stream mismatch")
+        << 255
+    }
+
+    // 4. 4 concurrent fibers doing 0-syscall VFS write/read/remove + Poly1305 + SHA-256
+    fch22 := chan int{cap: 4}
+    for fid22 in 0:4 {
+        xu v22_vfs_crypto_worker(fid22, pkey + "", fch22)
+    }
+    $fsum22 := 0
+    for _ in 0:4 {
+        fr22 := <-fch22
+        if fr22 != 733 {
+            println("[XUV22-APP] FAIL fiber22 rc=" + str(fr22))
+            << 256
+        }
+        fsum22 += fr22
+    }
+    con22 := "[XUV22-CON] vfs_sqpoll_0sys=OK poly1305_sha256_hw=OK fibers_bytes=" + str(fsum22) + "\n"
+    if runtime.xuos_console_ring_write(1, &con22) != con22.len {
+        println("[XUV22-APP] FAIL console22")
+        << 257
+    }
+    zsub_total22 := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_total22 < 18 {
+        println("[XUV22-APP] FAIL zsub_total22=" + str(zsub_total22))
+        << 258
+    }
+    pong_v22 := "XUV22-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v22, 0) < 0 {
+        println("[XUV22-APP] FAIL boot reply v22")
+        << 259
+    }
+    println("[XUV22-APP] vfs_0sys=4x_RW_OK poly1305_mul128=RFC8439_OK sha256_hw=2099B_OK zero_sys=" + str(zsub_total22) + " OK")
+    << 0
+}
+
+fn v23_vmar_blake_worker(fid int, bkey string, out_ch chan int) {
+    $arr := []int{}
+    for i in 0:2048 {
+        arr.push((i + fid) * 3)
+    }
+    $acc := 0
+    for j in 0:arr.len {
+        acc += arr[j]
+    }
+    $msg := ""
+    for m in 0:1153 {
+        msg.push_byte(((m * 19 + fid * 41) % 251) & 255)
+    }
+    b2 := blake2b.sum256(msg + "")
+    $d2 := blake2b.new256()
+    _ := d2.write(&msg)
+    b3 := blake3.sum256(msg + "")
+    $h3 := blake3.new()
+    _ := h3.write(&msg)
+    km := blake3.keyed_hash(&bkey, &msg) >>> (err) {
+        _ := err
+        out_ch <- -20
+        <<
+    }
+    if b2.len != 64 || b2 != d2.sum() || b3.len != 64 || b3 != h3.sum() || km.len != 32 {
+        out_ch <- -21
+        <<
+    }
+    if acc <= 0 {
+        out_ch <- -22
+        <<
+    }
+    out_ch <- arr.len
+}
+
+fn run_xuv23_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    if !runtime.blake2b_avx2_active() || !runtime.blake3_hw_active() {
+        println("[XUV23-APP] FAIL hw simd inactive")
+        << 260
+    }
+
+    // 1. 0-syscall SQPOLL XUR_CAP_VMAR_REMAP (in-place + zero-copy PTE move) & XUR_CAP_VMAR_FREE (>64 KiB 64-bit VMAR + VMO unmap)
+    stride23 := 4294967299
+    step23 := 9000
+    $grow := []int{}
+    grow.reserve(step23)
+    for gi in 0:step23 {
+        grow.push(gi * stride23 + 13)
+    }
+    grow.reserve(step23 * 2)
+    grow.push(9000 * stride23 + 13)
+    $pin23 := []int{}
+    pin23.reserve(step23)
+    pin23.push(77 * stride23 + 9)
+    grow.reserve(step23 * 4)
+    grow.push(9001 * stride23 + 13)
+    if grow.len != 9002 || grow[0] != 13 || grow[8999] != (8999 * stride23 + 13) || grow[9001] != (9001 * stride23 + 13) || pin23[0] != (77 * stride23 + 9) {
+        println("[XUV23-APP] FAIL vmar grow integrity")
+        << 261
+    }
+    for vi in 0:3 {
+        vseed := "XUV23-VMO-UNMAP-0SYS-" + str(vi)
+        tv := runtime.xuos_vmo_create_str(&vseed)
+        tva := runtime.xuos_vmo_map(tv, 1, false)
+        if tv <= 0 || tva <= 4096 || runtime.xuos_view_read_str(tva, 0, vseed.len) != vseed {
+            println("[XUV23-APP] FAIL vmo map/view")
+            << 261
+        }
+        if runtime.xuos_vmo_unmap(tva, 1) != 0 || runtime.xuos_handle_close(tv) != 0 {
+            println("[XUV23-APP] FAIL vmo unmap 0sys")
+            << 261
+        }
+    }
+
+    // 2. 256-bit AVX2 4-column BLAKE2b: RFC 7693 "abc" + 300-byte multi-block + streaming chunk check
+    if blake2b.sum512("abc") != "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923" {
+        println("[XUV23-APP] FAIL blake2b abc")
+        << 262
+    }
+    $m300 := ""
+    for bi in 0:300 {
+        m300.push_byte(bi & 255)
+    }
+    b2_300 := blake2b.sum512(m300 + "")
+    if b2_300 != "d9cf5983dc6b34c0fa1f0226926855ad3eccd2bcdcd8f8053b9a80664d33b5afcc32fd21c70ea14f4ef50ca97c3203c4d1803159f0e01bb6cb1d1c83db52b63c" {
+        println("[XUV23-APP] FAIL blake2b 300B=" + b2_300)
+        << 263
+    }
+    $b2_st := blake2b.new512()
+    $boff := 0
+    while boff < 300 {
+        $bend := boff + 37
+        if bend > 300 { bend = 300 }
+        bpart := m300[boff:bend]
+        _ := b2_st.write(&bpart)
+        boff = bend
+    }
+    if b2_st.sum() != b2_300 {
+        println("[XUV23-APP] FAIL blake2b stream")
+        << 264
+    }
+
+    // 3. 128-bit XMM 4-column SIMD BLAKE3: official vectors (0B, "abc", 1024B) + 2500B 3-chunk Merkle tree + XOF + keyed MAC + derive_key
+    if blake3.sum256("") != "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" ||
+       blake3.sum256("abc") != "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" {
+        println("[XUV23-APP] FAIL blake3 short vectors")
+        << 265
+    }
+    $b1024 := ""
+    for k1 in 0:1024 {
+        b1024.push_byte((k1 % 251) & 255)
+    }
+    if blake3.sum256(b1024 + "") != "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7" {
+        println("[XUV23-APP] FAIL blake3 1024B")
+        << 266
+    }
+    $b2500 := ""
+    for k2 in 0:2500 {
+        b2500.push_byte((k2 % 251) & 255)
+    }
+    b3_2500 := blake3.sum256(b2500 + "")
+    b3_2500_raw := blake3.sum256_bytes(b2500 + "")
+    $h3_st := blake3.new()
+    $koff := 0
+    while koff < 2500 {
+        $kend := koff + 73
+        if kend > 2500 { kend = 2500 }
+        kpart := b2500[koff:kend]
+        _ := h3_st.write(&kpart)
+        koff = kend
+    }
+    xof96 := h3_st.finalize_xof(96) >>> (err) {
+        _ := err
+        << 267
+    }
+    if h3_st.sum() != b3_2500 || xof96.len != 96 || xof96[0:32] != b3_2500_raw {
+        println("[XUV23-APP] FAIL blake3 2500B stream/xof")
+        << 267
+    }
+    $bkey := ""
+    for ki in 0:32 {
+        bkey.push_byte((0x41 + ki) & 255)
+    }
+    dk := blake3.derive_key("XuOS v0.23.0 XUNP-BLAKE3 KDF", &b2500)
+    if dk.len != 32 {
+        println("[XUV23-APP] FAIL blake3 derive_key")
+        << 268
+    }
+
+    // 4. 4 concurrent fibers exercising 0-syscall VMAR remap/free + AVX2 BLAKE2b + SIMD BLAKE3
+    fch23 := chan int{cap: 4}
+    for fid23 in 0:4 {
+        xu v23_vmar_blake_worker(fid23, bkey + "", fch23)
+    }
+    $ftot23 := 0
+    for _ in 0:4 {
+        fr23 := <-fch23
+        if fr23 != 2048 {
+            println("[XUV23-APP] FAIL fiber23 rc=" + str(fr23))
+            << 269
+        }
+        ftot23 += fr23
+    }
+    con23 := "[XUV23-CON] vmar_sqpoll_0sys=OK blake2b_blake3_simd=OK fiber_elems=" + str(ftot23) + "\n"
+    if runtime.xuos_console_ring_write(1, &con23) != con23.len {
+        println("[XUV23-APP] FAIL console23")
+        << 270
+    }
+    zsub_total23 := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_total23 < 8 {
+        println("[XUV23-APP] FAIL zsub_total23=" + str(zsub_total23))
+        << 271
+    }
+    pong_v23 := "XUV23-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v23, 0) < 0 {
+        println("[XUV23-APP] FAIL boot reply v23")
+        << 272
+    }
+    println("[XUV23-APP] vmar_0sys=REMAP_FREE_OK blake2b_avx2=RFC7693_OK blake3_simd=2500B_OK zero_sys=" + str(zsub_total23) + " OK")
+    << 0
+}
+
+fn v24_ecdh_sha512_worker(fid int, alice_raw string, bob_pub_raw string, exp_shared_hex string, out_ch chan int) {
+    ap := ecdh.new_private_key(ecdh.x25519(), &alice_raw) >>> (err) {
+        _ := err
+        out_ch <- -1
+        <<
+    }
+    bp := ecdh.new_public_key(ecdh.x25519(), &bob_pub_raw) >>> (err) {
+        _ := err
+        out_ch <- -2
+        <<
+    }
+    sh := ap.ecdh(&bp) >>> (err) {
+        _ := err
+        out_ch <- -3
+        <<
+    }
+    if hex.encode_to_string(sh + "") != exp_shared_hex {
+        out_ch <- -4
+        <<
+    }
+    $m := "XUV24-FIBER-" + str(fid) + "-"
+    for k in 0:64 {
+        m = m + "ABCD"
+    }
+    d1 := sha512.sum(m + "")
+    $st := sha512.new()
+    _ := st.write_str(m[0:77])
+    _ := st.write_str(m[77:m.len])
+    if d1.len != 128 || st.sum() != d1 {
+        out_ch <- -5
+        <<
+    }
+    out_ch <- 256
+}
+
+fn run_xuv24_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    if !runtime.sha512_hw_active() || !runtime.x25519_hw_active() {
+        println("[XUV24-APP] FAIL hw flags sha512=" + str(runtime.sha512_hw_active()) + " x25519=" + str(runtime.x25519_hw_active()))
+        << 280
+    }
+
+    // 1. Pillar 1: 0-syscall SQPOLL XURING_CAP_VMO_MAP (10) + XURING_CAP_VMAR_FREE (9) + attenuated RO/CoW views
+    $seed24 := "XUV24-ZERO-SYSCALL-VMO-MAP-HEAD!"
+    while seed24.len < 4128 {
+        seed24 = seed24 + "0123456789ABCDEF0123456789ABCDEF"
+    }
+    vh24 := runtime.xuos_vmo_create_str(&seed24)
+    if vh24 <= 0 {
+        println("[XUV24-APP] FAIL vmo_create_str")
+        << 281
+    }
+    ro24 := runtime.xuos_handle_dup(vh24, 21)
+    if ro24 <= 0 {
+        _ := runtime.xuos_handle_close(vh24)
+        println("[XUV24-APP] FAIL handle_dup")
+        << 282
+    }
+    z_before_map := runtime.xuos_ring_zero_sys_submits()
+    va_ro := runtime.xuos_vmo_map(ro24, 2, false)
+    va_rw := runtime.xuos_vmo_map(vh24, 2, true)
+    z_after_map := runtime.xuos_ring_zero_sys_submits()
+    if va_ro <= 4096 || va_rw <= 4096 || (runtime.xuos_sqpoll_active() && (z_after_map - z_before_map) < 2) {
+        if va_ro > 4096 { _ := runtime.xuos_vmo_unmap(va_ro, 2) }
+        if va_rw > 4096 { _ := runtime.xuos_vmo_unmap(va_rw, 2) }
+        _ := runtime.xuos_handle_close(ro24)
+        _ := runtime.xuos_handle_close(vh24)
+        println("[XUV24-APP] FAIL vmo_map_0sys ro=" + str(va_ro) + " rw=" + str(va_rw))
+        << 283
+    }
+    mut_tag := "XUV24-ZERO-SYSCALL-VMO-MUTATED!!"
+    _ := runtime.xuos_view_write_str(va_rw, 4096, &mut_tag)
+    got_h0 := runtime.xuos_view_read_str(va_ro, 0, 32)
+    got_p1 := runtime.xuos_view_read_str(va_ro, 4096, 32)
+    _ := runtime.xuos_vmo_unmap(va_ro, 2)
+    _ := runtime.xuos_vmo_unmap(va_rw, 2)
+    _ := runtime.xuos_handle_close(ro24)
+    _ := runtime.xuos_handle_close(vh24)
+    if got_h0 != "XUV24-ZERO-SYSCALL-VMO-MAP-HEAD!" || got_p1 != mut_tag {
+        println("[XUV24-APP] FAIL vmo view mismatch h0=" + got_h0 + " p1=" + got_p1)
+        << 284
+    }
+
+    // 2. Pillar 2A: x86_64 64-bit RORQ/BSWAPQ multi-block SHA-512 & SHA-384 (FIPS 180-4 vectors)
+    s512_abc := sha512.sum("abc")
+    if s512_abc != "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" {
+        println("[XUV24-APP] FAIL sha512 abc=" + s512_abc)
+        << 285
+    }
+    s384_abc := sha512.sum384_hex("abc")
+    if s384_abc != "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7" {
+        println("[XUV24-APP] FAIL sha384 abc=" + s384_abc)
+        << 286
+    }
+    $m300 := ""
+    for b300 in 0:300 {
+        m300.push_byte(b300 & 255)
+    }
+    s512_300 := sha512.sum(m300 + "")
+    $st512 := sha512.new()
+    $off5 := 0
+    while off5 < 300 {
+        $end5 := off5 + 53
+        if end5 > 300 { end5 = 300 }
+        part5 := m300[off5:end5]
+        _ := st512.write(&part5)
+        off5 = end5
+    }
+    if s512_300 != "f1dca2eb677b303265b0b9baff0e061202818f35c1470a69bbaa9bb66025e948d90e565e69642506c6213aef3cf9e929357a59da263deb34d1236dbdcda279b3" || st512.sum() != s512_300 {
+        println("[XUV24-APP] FAIL sha512 300B=" + s512_300)
+        << 287
+    }
+
+    // 3. Pillar 2B: x86_64 64-bit MULQ/ADCQ 4-limb constant-time X25519 (RFC 7748 Section 6.1 Alice/Bob ECDH)
+    alice_priv := hex.decode_string("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a") >>> (err) {
+        _ := err
+        << 288
+    }
+    bob_priv := hex.decode_string("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb") >>> (err) {
+        _ := err
+        << 288
+    }
+    alice_k := ecdh.new_private_key(ecdh.x25519(), &alice_priv) >>> (err) {
+        _ := err
+        << 289
+    }
+    bob_k := ecdh.new_private_key(ecdh.x25519(), &bob_priv) >>> (err) {
+        _ := err
+        << 289
+    }
+    alice_pub := alice_k.public_key()
+    bob_pub := bob_k.public_key()
+    if hex.encode_to_string(alice_pub.bytes()) != "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a" ||
+       hex.encode_to_string(bob_pub.bytes()) != "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f" {
+        println("[XUV24-APP] FAIL x25519 pubkey")
+        << 290
+    }
+    sh_ab := alice_k.ecdh(&bob_pub) >>> (err) {
+        _ := err
+        << 291
+    }
+    sh_ba := bob_k.ecdh(&alice_pub) >>> (err) {
+        _ := err
+        << 291
+    }
+    exp_shared := "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+    if hex.encode_to_string(sh_ab + "") != exp_shared || hex.encode_to_string(sh_ba + "") != exp_shared {
+        println("[XUV24-APP] FAIL x25519 shared")
+        << 292
+    }
+
+    // 4. 4 concurrent fibers exercising X25519 ECDH + multi-block SHA-512
+    fch24 := chan int{cap: 4}
+    bpub_raw := bob_pub.bytes()
+    for fid24 in 0:4 {
+        xu v24_ecdh_sha512_worker(fid24, alice_priv + "", bpub_raw + "", exp_shared + "", fch24)
+    }
+    $ftot24 := 0
+    for _ in 0:4 {
+        fr24 := <-fch24
+        if fr24 != 256 {
+            println("[XUV24-APP] FAIL fiber24 rc=" + str(fr24))
+            << 293
+        }
+        ftot24 += fr24
+    }
+    con24 := "[XUV24-CON] zero_sys_lifecycle=OK vmo_map_0sys=OK sha512_x25519_hw=OK fibers=" + str(ftot24) + "\n"
+    if runtime.xuos_console_ring_write(1, &con24) != con24.len {
+        println("[XUV24-APP] FAIL console24")
+        << 294
+    }
+    zsub_total24 := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if zsub_total24 < 8 {
+        println("[XUV24-APP] FAIL zsub_total24=" + str(zsub_total24))
+        << 295
+    }
+    pong_v24 := "XUV24-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v24, 0) < 0 {
+        println("[XUV24-APP] FAIL boot reply v24")
+        << 296
+    }
+    println("[XUV24-APP] vmo_map_0sys=OK sha512_x64=FIPS180_OK x25519_mulq=RFC7748_OK zero_sys=" + str(zsub_total24) + " OK")
+    << 0
+}
+
+fn v25_try_close(f $&os.File) {
+    _ := f.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn v25_try_rm(path string) {
+    _ := os.remove(path) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn v25_try_mkdir(path string) {
+    _ := os.mkdir(path) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn v25_file_exists(path string) bool {
+    $f := os.open(path) >>> (err) {
+        _ := err
+        << false
+    }
+    v25_try_close($&f)
+    << true
+}
+
+fn v25_stream_ed25519_worker(fid int, priv64 string, pub32 string, out_ch chan int) {
+    fpath := "/tmp/v25/sub/f" + str(fid) + ".bin"
+    $wf := os.open_file(fpath + "", os.O_RDWR | os.O_CREAT | os.O_TRUNC, 420) >>> (err) {
+        _ := err
+        out_ch <- -1
+        <<
+    }
+    part_a := "XUV25-FIBER-" + str(fid) + "-HEAD|"
+    part_b := "STREAM-PAYLOAD-" + str(fid * 17 + 3)
+    _ := wf.write(part_a + "") >>> (err) {
+        _ := err
+        v25_try_close($&wf)
+        out_ch <- -2
+        <<
+    }
+    _ := wf.write(part_b + "") >>> (err) {
+        _ := err
+        v25_try_close($&wf)
+        out_ch <- -3
+        <<
+    }
+    time.sleep(500000)
+    _ := wf.seek(0, os.SEEK_SET) >>> (err) {
+        _ := err
+        v25_try_close($&wf)
+        out_ch <- -4
+        <<
+    }
+    got := wf.read(128) >>> (err) {
+        _ := err
+        v25_try_close($&wf)
+        out_ch <- -5
+        <<
+    }
+    _ := wf.close() >>> (err) {
+        _ := err
+        out_ch <- -6
+        <<
+    }
+    _ := os.remove(fpath + "") >>> (err) {
+        _ := err
+        out_ch <- -7
+        <<
+    }
+    want := part_a + part_b
+    if got != want {
+        out_ch <- -8
+        <<
+    }
+    sig := ed25519.sign(&priv64, &got) >>> (err) {
+        _ := err
+        out_ch <- -9
+        <<
+    }
+    bad := got + "!"
+    if !ed25519.verify(&pub32, &got, &sig) || ed25519.verify(&pub32, &bad, &sig) {
+        out_ch <- -10
+        <<
+    }
+    out_ch <- 256
+}
+
+fn run_xuv25_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    vops0 := runtime.vfs_stream_ops()
+    if !runtime.ed25519_hw_active() {
+        println("[XUV25-APP] FAIL ed25519_hw_active=false")
+        << 300
+    }
+
+    v25_try_rm("/tmp/v25/sub/r.bin")
+    v25_try_rm("/tmp/v25/sub/s.bin")
+    v25_try_rm("/tmp/v25/sub")
+    v25_try_rm("/tmp/v25")
+
+    // 1. Pillar 1: 0-syscall mkdir + streaming os.File (openat/write/write_at/seek/read_at/read/fstat/fsync/close) + rename + nanosleep
+    v25_try_mkdir("/tmp/v25")
+    _ := os.mkdir("/tmp/v25/sub") >>> (err) {
+        println("[XUV25-APP] FAIL mkdir /tmp/v25/sub: " + err.msg())
+        << 301
+    }
+    if !os.is_dir("/tmp/v25/sub") {
+        println("[XUV25-APP] FAIL is_dir /tmp/v25/sub")
+        << 302
+    }
+    $f := os.open_file("/tmp/v25/sub/s.bin", os.O_RDWR | os.O_CREAT | os.O_TRUNC, 420) >>> (err) {
+        println("[XUV25-APP] FAIL create s.bin: " + err.msg())
+        << 303
+    }
+    w0 := f.write("HEAD0000") >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 304
+    }
+    w1 := f.write("-MIDDLE00-") >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 304
+    }
+    w2 := f.write("TAIL9999!") >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 304
+    }
+    if w0 != 8 || w1 != 10 || w2 != 9 {
+        v25_try_close($&f)
+        println("[XUV25-APP] FAIL stream write counts")
+        << 304
+    }
+    p0 := "XUV25HDR"
+    pm := "STREAM"
+    pw0 := f.write_at(0, &p0) >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 305
+    }
+    pwm := f.write_at(9, &pm) >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 305
+    }
+    if pw0 != 8 || pwm != 6 {
+        v25_try_close($&f)
+        println("[XUV25-APP] FAIL write_at non-trunc")
+        << 305
+    }
+    fst := f.stat_ex() >>> (err) {
+        v25_try_close($&f)
+        println("[XUV25-APP] FAIL fstat: " + err.msg())
+        << 306
+    }
+    end_off := f.seek(0, os.SEEK_END) >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 306
+    }
+    rew_off := f.seek(0, os.SEEK_SET) >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 306
+    }
+    mid_slice := f.read_at(9, 8) >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 306
+    }
+    full_read := f.read(64) >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 306
+    }
+    _ := f.sync() >>> (err) {
+        _ := err
+        v25_try_close($&f)
+        << 306
+    }
+    _ := f.close() >>> (err) {
+        println("[XUV25-APP] FAIL close: " + err.msg())
+        << 307
+    }
+    exp_full := "XUV25HDR-STREAM00-TAIL9999!"
+    if fst.size != 27 || fst.is_dir || end_off != 27 || rew_off != 0 || mid_slice != "STREAM00" || full_read != exp_full {
+        println("[XUV25-APP] FAIL stream verify sz=" + str(fst.size) + " full=" + full_read)
+        << 308
+    }
+    _ := os.rename("/tmp/v25/sub/s.bin", "/tmp/v25/sub/r.bin") >>> (err) {
+        println("[XUV25-APP] FAIL rename: " + err.msg())
+        << 309
+    }
+    if v25_file_exists("/tmp/v25/sub/s.bin") {
+        println("[XUV25-APP] FAIL old s.bin still exists after rename")
+        << 310
+    }
+    $rf := os.open("/tmp/v25/sub/r.bin") >>> (err) {
+        println("[XUV25-APP] FAIL open r.bin: " + err.msg())
+        << 311
+    }
+    r_got := rf.read(64) >>> (err) {
+        _ := err
+        v25_try_close($&rf)
+        << 312
+    }
+    v25_try_close($&rf)
+    if r_got != exp_full {
+        println("[XUV25-APP] FAIL renamed content=" + r_got)
+        << 312
+    }
+    t_sl0 := time.now()
+    time.sleep(1000000)
+    t_sl1 := time.now()
+    if t_sl1 <= t_sl0 {
+        println("[XUV25-APP] FAIL nanosleep clock delta")
+        << 313
+    }
+
+    // 2. Pillar 2: x86_64 64-Bit MULQ/ADCQ Extended Twisted Edwards Ed25519 (RFC 8032 §7.1 TV1 & TV2)
+    seed1 := hex.decode_string("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60") >>> (err) {
+        _ := err
+        << 314
+    }
+    priv1 := ed25519.new_key_from_seed(seed1 + "") >>> (err) {
+        println("[XUV25-APP] FAIL ed25519 key1: " + err.msg())
+        << 314
+    }
+    pub1 := ed25519.public(&priv1) >>> (err) {
+        _ := err
+        << 314
+    }
+    msg_empty := ""
+    sig1 := ed25519.sign(&priv1, &msg_empty) >>> (err) {
+        _ := err
+        << 314
+    }
+    if hex.encode_to_string(pub1 + "") != "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a" ||
+       hex.encode_to_string(sig1 + "") != "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b" ||
+       !ed25519.verify(&pub1, &msg_empty, &sig1) ||
+       !runtime.ed25519_verify_detached(&pub1, &msg_empty, &sig1) {
+        println("[XUV25-APP] FAIL RFC8032 TV1")
+        << 315
+    }
+
+    seed2 := hex.decode_string("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb") >>> (err) {
+        _ := err
+        << 316
+    }
+    priv2 := ed25519.new_key_from_seed(seed2 + "") >>> (err) {
+        println("[XUV25-APP] FAIL ed25519 key2: " + err.msg())
+        << 316
+    }
+    pub2 := ed25519.public(&priv2) >>> (err) {
+        _ := err
+        << 316
+    }
+    msg_r := "r"
+    msg_bad := "s"
+    sig2 := ed25519.sign(&priv2, &msg_r) >>> (err) {
+        _ := err
+        << 316
+    }
+    if hex.encode_to_string(pub2 + "") != "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c" ||
+       hex.encode_to_string(sig2 + "") != "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00" ||
+       !ed25519.verify(&pub2, &msg_r, &sig2) ||
+       ed25519.verify(&pub2, &msg_bad, &sig2) {
+        println("[XUV25-APP] FAIL RFC8032 TV2")
+        << 317
+    }
+
+    // 3. 4 concurrent fibers exercising streaming os.File + nanosleep + Ed25519 Sign/Verify
+    fch25 := chan int{cap: 4}
+    for fid25 in 0:4 {
+        xu v25_stream_ed25519_worker(fid25, priv2 + "", pub2 + "", fch25)
+    }
+    $ftot25 := 0
+    for _ in 0:4 {
+        fr25 := <-fch25
+        if fr25 != 256 {
+            println("[XUV25-APP] FAIL fiber25 rc=" + str(fr25))
+            << 318
+        }
+        ftot25 += fr25
+    }
+
+    v25_try_rm("/tmp/v25/sub/r.bin")
+    v25_try_rm("/tmp/v25/sub")
+    v25_try_rm("/tmp/v25")
+
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    zsub_total25 := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if vops_delta < 20 || zsub_total25 < 20 {
+        println("[XUV25-APP] FAIL telemetry vops=" + str(vops_delta) + " zsub=" + str(zsub_total25))
+        << 319
+    }
+    con25 := "[XUV25-CON] stream_vfs_0sys=OK dir_rename_0sys=OK sleep_0sys=OK ed25519_hw=RFC8032_OK fibers=" + str(ftot25) + "\n"
+    if runtime.xuos_console_ring_write(1, &con25) != con25.len {
+        println("[XUV25-APP] FAIL console25")
+        << 320
+    }
+    pong_v25 := "XUV25-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v25, 0) < 0 {
+        println("[XUV25-APP] FAIL boot reply v25")
+        << 321
+    }
+    println("[XUV25-APP] stream_vfs_0sys=OK ed25519_mulq=RFC8032_OK vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub_total25) + " OK")
+    << 0
+}
+
+fn v26_pipe_writer(pw_in os.File, out_ch chan int) {
+    $pw := pw_in
+    $chunk := ""
+    for i in 0:512 {
+        chunk.push_byte(((i * 37 + 19) & 63) + 48)
+    }
+    $total := 0
+    for step in 0:24 {
+        _ := step
+        n := pw.write(chunk + "") >>> (err) {
+            _ := err
+            v25_try_close($&pw)
+            out_ch <- -1
+            <<
+        }
+        total += n
+    }
+    _ := pw.close() >>> (err) {
+        _ := err
+        out_ch <- -2
+        <<
+    }
+    out_ch <- total
+}
+
+fn v26_gcm_fiber_worker(fid int, key32 string, out_ch chan int) {
+    rel_path := "sub/g" + str(fid) + ".bin"
+    msg := "XUV26-AESGCM-FIBER-" + str(fid) + "-PCLMULQDQ-PAYLOAD!"
+    aad := "XUV26-AAD-" + str(fid)
+    $iv := ""
+    for ni in 0:12 {
+        iv.push_byte((fid * 17 + ni * 13 + 5) & 255)
+    }
+    cip := aes.new_cipher(&key32) >>> (err) {
+        _ := err
+        out_ch <- -1
+        <<
+    }
+    g := cipher.new_gcm(cip) >>> (err) {
+        _ := err
+        out_ch <- -2
+        <<
+    }
+    sealed := g.seal(&iv, &msg, &aad) >>> (err) {
+        _ := err
+        out_ch <- -3
+        <<
+    }
+    _ := os.write(rel_path + "", sealed + "") >>> (err) {
+        _ := err
+        out_ch <- -4
+        <<
+    }
+    disk_ct := os.read(rel_path + "") >>> (err) {
+        _ := err
+        out_ch <- -5
+        <<
+    }
+    _ := os.remove(rel_path + "") >>> (err) {
+        _ := err
+        out_ch <- -6
+        <<
+    }
+    opened := g.open(&iv, &disk_ct, &aad) >>> (err) {
+        _ := err
+        out_ch <- -7
+        <<
+    }
+    if opened != msg {
+        out_ch <- -8
+        <<
+    }
+    bad_aad := aad + "X"
+    if !v26_gcm_open_rejected(&g, &iv, &disk_ct, &bad_aad) {
+        out_ch <- -9
+        <<
+    }
+    out_ch <- 256
+}
+
+fn v26_gcm_open_rejected(g &cipher.GcmKey, iv &string, ct &string, aad &string) bool {
+    _ := g.open(iv, ct, aad) >>> (err) {
+        _ := err
+        << true
+    }
+    << false
+}
+
+fn v26_contains_line(listing &string, target &string) bool {
+    $start := 0
+    for i in 0:listing.len {
+        if (listing[i] & 255) == 10 {
+            if (*listing)[start:i] == *target {
+                << true
+            }
+            start = i + 1
+        }
+    }
+    if start < listing.len && (*listing)[start:listing.len] == *target {
+        << true
+    }
+    << false
+}
+
+fn run_xuv26_suite(boot_h int) int {
+    zsub0 := runtime.xuos_ring_zero_sys_submits()
+    vops0 := runtime.vfs_stream_ops()
+    if !runtime.aes_gcm_hw_active() {
+        println("[XUV26-APP] FAIL aes_gcm_hw_active=false")
+        << 330
+    }
+
+    v25_try_rm("/tmp/v26/sub/rel.txt")
+    v25_try_rm("/tmp/v26/sub/tr.bin")
+    v25_try_rm("/tmp/v26/sub")
+    v25_try_rm("/tmp/v26")
+
+    // 1. Pillar 1a: 0-syscall getcwd/chdir + relative path normalization (".", "..", subdirs) + O_DIRECTORY/getdents64 (os.read_dir)
+    if os.getwd() != "/" {
+        println("[XUV26-APP] FAIL initial cwd=" + os.getwd())
+        << 331
+    }
+    v25_try_mkdir("/tmp/v26")
+    _ := os.chdir("/tmp/v26") >>> (err) {
+        println("[XUV26-APP] FAIL chdir /tmp/v26: " + err.msg())
+        << 332
+    }
+    if os.getwd() != "/tmp/v26" {
+        println("[XUV26-APP] FAIL cwd after chdir: " + os.getwd())
+        << 333
+    }
+    _ := os.mkdir("sub") >>> (err) {
+        println("[XUV26-APP] FAIL relative mkdir sub: " + err.msg())
+        << 334
+    }
+    _ := os.write("sub/rel.txt", "XUV26-REL-CWD-OK!") >>> (err) {
+        println("[XUV26-APP] FAIL relative write: " + err.msg())
+        << 335
+    }
+    _ := os.chdir("sub") >>> (err) {
+        println("[XUV26-APP] FAIL chdir sub: " + err.msg())
+        << 336
+    }
+    if os.getwd() != "/tmp/v26/sub" {
+        println("[XUV26-APP] FAIL nested cwd: " + os.getwd())
+        << 337
+    }
+    rel_dot := os.read("./rel.txt") >>> (err) {
+        println("[XUV26-APP] FAIL read ./rel.txt: " + err.msg())
+        << 338
+    }
+    rel_up := os.read("../sub/rel.txt") >>> (err) {
+        println("[XUV26-APP] FAIL read ../sub/rel.txt: " + err.msg())
+        << 339
+    }
+    if rel_dot != "XUV26-REL-CWD-OK!" || rel_up != "XUV26-REL-CWD-OK!" {
+        println("[XUV26-APP] FAIL rel content mismatch")
+        << 340
+    }
+    dir_cur := os.read_dir(".") >>> (err) {
+        println("[XUV26-APP] FAIL read_dir(.): " + err.msg())
+        << 341
+    }
+    dir_parent := os.read_dir("..") >>> (err) {
+        println("[XUV26-APP] FAIL read_dir(..): " + err.msg())
+        << 342
+    }
+    want_rel := "rel.txt"
+    want_sub := "sub"
+    if !v26_contains_line(&dir_cur, &want_rel) || !v26_contains_line(&dir_parent, &want_sub) {
+        println("[XUV26-APP] FAIL getdents64 dir_cur=" + dir_cur + " dir_parent=" + dir_parent)
+        << 343
+    }
+    _ := os.chdir("..") >>> (err) {
+        println("[XUV26-APP] FAIL chdir ..: " + err.msg())
+        << 344
+    }
+    if os.getwd() != "/tmp/v26" {
+        println("[XUV26-APP] FAIL chdir .. cwd=" + os.getwd())
+        << 345
+    }
+
+    // 2. Pillar 1b: 0-syscall arbitrary ftruncate (shrink + zero-extend) & dup/dup2 shared cursor box
+    $tf := os.open_file("sub/tr.bin", os.O_RDWR | os.O_CREAT | os.O_TRUNC, 420) >>> (err) {
+        println("[XUV26-APP] FAIL open sub/tr.bin: " + err.msg())
+        << 346
+    }
+    _ := tf.write("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!") >>> (err) {
+        _ := err
+        v25_try_close($&tf)
+        << 347
+    }
+    _ := tf.truncate(12) >>> (err) {
+        v25_try_close($&tf)
+        println("[XUV26-APP] FAIL truncate shrink(12): " + err.msg())
+        << 348
+    }
+    st12 := tf.stat_ex() >>> (err) {
+        _ := err
+        v25_try_close($&tf)
+        << 349
+    }
+    _ := tf.truncate(28) >>> (err) {
+        v25_try_close($&tf)
+        println("[XUV26-APP] FAIL truncate extend(28): " + err.msg())
+        << 350
+    }
+    st28 := tf.stat_ex() >>> (err) {
+        _ := err
+        v25_try_close($&tf)
+        << 351
+    }
+    _ := tf.seek(0, os.SEEK_SET) >>> (err) {
+        _ := err
+        v25_try_close($&tf)
+        << 352
+    }
+    $df := os.open("sub/rel.txt") >>> (err) {
+        _ := err
+        v25_try_close($&tf)
+        << 353
+    }
+    tf_fd := tf.descriptor() >>> (err) {
+        _ := err
+        v25_try_close($&df)
+        v25_try_close($&tf)
+        << 354
+    }
+    df_fd := df.descriptor() >>> (err) {
+        _ := err
+        v25_try_close($&df)
+        v25_try_close($&tf)
+        << 354
+    }
+    raw_dup := runtime.dup_fd(tf_fd)
+    if raw_dup < 0 || runtime.dup2_fd(raw_dup, df_fd) != df_fd {
+        v25_try_close($&df)
+        v25_try_close($&tf)
+        println("[XUV26-APP] FAIL dup_fd/dup2_fd")
+        << 355
+    }
+    head5 := tf.read(5) >>> (err) {
+        _ := err
+        v25_try_close($&df)
+        v25_try_close($&tf)
+        << 356
+    }
+    v25_try_close($&tf)
+    tail23 := df.read(32) >>> (err) {
+        _ := err
+        v25_try_close($&df)
+        << 357
+    }
+    v25_try_close($&df)
+    $zeros_ok := tail23.len == 23 && tail23[0:7] == "56789AB"
+    if zeros_ok {
+        for zi in 7:23 {
+            if (tail23[zi] & 255) != 0 {
+                zeros_ok = false
+            }
+        }
+    }
+    if st12.size != 12 || st28.size != 28 || head5 != "01234" || !zeros_ok {
+        println("[XUV26-APP] FAIL truncate/dup verify sz12=" + str(st12.size) + " sz28=" + str(st28.size) + " h5=" + head5)
+        << 358
+    }
+
+    // 3. Pillar 1c: 0-syscall cooperative fiber os.pipe() streaming 12,288 B (3x 4 KiB circular wrap + EOF)
+    $p := os.pipe() >>> (err) {
+        println("[XUV26-APP] FAIL os.pipe: " + err.msg())
+        << 359
+    }
+    pr_ref := $&p.r
+    pw_ref := $&p.w
+    $pr := pr_ref.take() >>> (err) {
+        _ := err
+        << 360
+    }
+    pw_move := pw_ref.take() >>> (err) {
+        _ := err
+        v25_try_close($&pr)
+        << 360
+    }
+    pipe_ch := chan int{cap: 1}
+    xu v26_pipe_writer(pw_move, pipe_ch)
+    $rx_tot := 0
+    $rx_xor := 0
+    while true {
+        got_p := pr.read(700) >>> (err) {
+            v25_try_close($&pr)
+            println("[XUV26-APP] FAIL pipe read: " + err.msg())
+            << 361
+        }
+        if got_p.len == 0 {
+            <-
+        }
+        rx_tot += got_p.len
+        for bi in 0:got_p.len {
+            rx_xor = rx_xor ^ (got_p[bi] & 255)
+        }
+    }
+    v25_try_close($&pr)
+    tx_tot := <-pipe_ch
+    if tx_tot != 12288 || rx_tot != 12288 || rx_xor != 0 {
+        println("[XUV26-APP] FAIL pipe stream tx=" + str(tx_tot) + " rx=" + str(rx_tot) + " xor=" + str(rx_xor))
+        << 362
+    }
+
+    // 4. Pillar 2: Hardware AES-NI + PCLMULQDQ AES-128-GCM & AES-256-GCM (NIST SP 800-38D Test Cases 2 & 14) + 4 concurrent fibers
+    $z16 := ""
+    for k1 in 0:16 { z16.push_byte(0) }
+    $z32 := ""
+    for k2 in 0:32 { z32.push_byte(0) }
+    $z12 := ""
+    for k3 in 0:12 { z12.push_byte(0) }
+    empty_aad := ""
+    c128 := aes.new_cipher(&z16) >>> (err) {
+        println("[XUV26-APP] FAIL aes128: " + err.msg())
+        << 363
+    }
+    g128 := cipher.new_gcm(c128) >>> (err) {
+        println("[XUV26-APP] FAIL gcm128: " + err.msg())
+        << 363
+    }
+    s128 := g128.seal(&z12, &z16, &empty_aad) >>> (err) {
+        println("[XUV26-APP] FAIL seal128: " + err.msg())
+        << 364
+    }
+    if hex.encode_to_string(s128 + "") != "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf" {
+        println("[XUV26-APP] FAIL NIST SP800-38D TC2 got=" + hex.encode_to_string(s128 + ""))
+        << 365
+    }
+    c256 := aes.new_cipher(&z32) >>> (err) {
+        println("[XUV26-APP] FAIL aes256: " + err.msg())
+        << 366
+    }
+    g256 := cipher.new_gcm(c256) >>> (err) {
+        println("[XUV26-APP] FAIL gcm256: " + err.msg())
+        << 366
+    }
+    s256 := g256.seal(&z12, &z16, &empty_aad) >>> (err) {
+        println("[XUV26-APP] FAIL seal256: " + err.msg())
+        << 367
+    }
+    if hex.encode_to_string(s256 + "") != "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919" {
+        println("[XUV26-APP] FAIL NIST SP800-38D TC14 got=" + hex.encode_to_string(s256 + ""))
+        << 368
+    }
+    o256 := g256.open(&z12, &s256, &empty_aad) >>> (err) {
+        println("[XUV26-APP] FAIL open256: " + err.msg())
+        << 369
+    }
+    if o256 != z16 {
+        << 369
+    }
+
+    $fk32 := ""
+    for fki in 0:32 {
+        fk32.push_byte((fki * 29 + 0x47) & 255)
+    }
+    fch26 := chan int{cap: 4}
+    for fi in 0:4 {
+        xu v26_gcm_fiber_worker(fi, fk32 + "", fch26)
+    }
+    $ftot26 := 0
+    for _ in 0:4 {
+        fr26 := <-fch26
+        if fr26 < 0 {
+            println("[XUV26-APP] FAIL fiber26 rc=" + str(fr26))
+            << 370
+        }
+        ftot26 += fr26
+    }
+
+    _ := os.chdir("/") >>> (err) {
+        println("[XUV26-APP] FAIL restore chdir /: " + err.msg())
+        << 371
+    }
+    v25_try_rm("/tmp/v26/sub/rel.txt")
+    v25_try_rm("/tmp/v26/sub/tr.bin")
+    v25_try_rm("/tmp/v26/sub")
+    v25_try_rm("/tmp/v26")
+
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    zsub_total26 := runtime.xuos_ring_zero_sys_submits() - zsub0
+    if vops_delta < 24 || zsub_total26 < 20 || ftot26 != 1024 {
+        println("[XUV26-APP] FAIL telemetry vops=" + str(vops_delta) + " zsub=" + str(zsub_total26))
+        << 372
+    }
+    con26 := "[XUV26-CON] cwd_dir_0sys=OK pipe_dup_trunc_0sys=OK aes_gcm_hw=NIST_OK pipe_bytes=" + str(rx_tot) + " fibers=" + str(ftot26) + "\n"
+    if runtime.xuos_console_ring_write(1, &con26) != con26.len {
+        println("[XUV26-APP] FAIL console26")
+        << 373
+    }
+    pong_v26 := "XUV26-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong_v26, 0) < 0 {
+        println("[XUV26-APP] FAIL boot reply v26")
+        << 374
+    }
+    println("[XUV26-APP] cwd_pipe_0sys=OK aes_gcm_pclmul=NIST_OK vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub_total26) + " OK")
+    << 0
+}
+

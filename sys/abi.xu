@@ -180,9 +180,12 @@ pub const NET_CTL_RELEASE       = u32(2)
 pub const NET_CTL_QUERY         = u32(3)
 pub const NET_CTL_TX_FRAME      = u32(4)
 pub const NET_CTL_RX_FRAME      = u32(5)
+pub const NET_CTL_SYNC_IPV4     = u32(6)
 pub const NET_BACKEND_NONE        = u32(0)
 pub const NET_BACKEND_VIRTIO_PCI  = u32(1)
 pub const NET_BACKEND_VIRTIO_MMIO = u32(2)
+pub const NET_BACKEND_E1000       = u32(3)
+pub const NET_BACKEND_VMXNET3     = u32(4)
 
 pub const INPUT_CTL_ACQUIRE       = u32(1)
 pub const INPUT_CTL_RELEASE       = u32(2)
@@ -310,6 +313,15 @@ pub const KERR_PEER_CLOSED      = -8
 pub const KERR_CANCELED         = -14
 pub const KERR_TIMED_OUT        = -15
 pub const KERR_EXEC_QUARANTINED = -16
+
+@repr("C")
+pub struct XuNetIpv4Sync {
+    pub guest_ip u32
+    pub mask u32
+    pub gw_ip u32
+    pub dns_ip u32
+    pub dhcp_ok u32
+}
 
 @repr("C")
 pub struct WaitEvent {

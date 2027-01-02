@@ -64,7 +64,12 @@ pub fn (d $&AqDesktop) browser_open_url(raw_url string, in_new_tab bool) {
             ipc_msg = ipc_msg + clip_arg
         }
         if ipc_msg.len > 128 { ipc_msg = ipc_msg[0:128] }
-        if xapp_native_spawn_msg(&bp, &ipc_msg) >= 0 {
+        if aq_async_wm_is_enabled() {
+            bkey := "browser"
+            if aq_xapp_launch_or_activate(&bp, &bkey, &ipc_msg, raw_url.len == 0) >= 0 {
+                spawned = true
+            }
+        } else if xapp_native_spawn_msg(&bp, &ipc_msg) >= 0 {
             spawned = true
             d.sync_child_ipc_reply_for("browser")
         }

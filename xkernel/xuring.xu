@@ -11,7 +11,6 @@ $freestanding
 // Supports both batched 1-syscall submission (`xuring_enter`) and dual-core
 // zero-syscall submission (`XURING_FLAG_SQPOLL` serviced asynchronously on the AP core).
 
-#core/mem
 #core/sync
 
 pub const XURING_MAGIC = 0x474E495255583031u64 // "01XURING"
@@ -215,7 +214,7 @@ static $g_xuring_console_bytes sync.AtomicU64
 
 pub fn xuring_subsystem_reset() {
     unsafe {
-        mem.memset((($&g_xurings[0]) as *raw XuRingSlot) as *raw u8, u8(0), sizeof([XURING_MAX]XuRingSlot))
+        raw_zero((($&g_xurings[0]) as *raw XuRingSlot) as *raw u8, sizeof([XURING_MAX]XuRingSlot))
         g_xuring_lock = sync.irq_spinlock_new()
         g_xuring_active_count = u32(0)
         g_xuring_sqpoll_rings = sync.atomic_u32_new(u32(0))
@@ -254,7 +253,7 @@ pub fn xuring_attenuate_app_caps(app_id *raw u8, app_id_len int, new_cap_mask u3
                 slot_u := (($&g_xurings[i]) as *raw XuRingSlot) as usize
                 os_u := slot_u + usize(offsetof(XuRingSlot, owner_session))
                 aid_ptr := (os_u + usize(offsetof(SyscallSessionState, app_id))) as *raw u8
-                if mem.memcmp(aid_ptr, app_id, app_id_len) == 0 {
+                if raw_eq(aid_ptr, app_id, app_id_len) {
                     g_xurings[i].cap_mask = g_xurings[i].cap_mask & new_cap_mask
                     g_xurings[i].owner_session.cap_mask = g_xurings[i].owner_session.cap_mask & new_cap_mask
                 }
@@ -406,7 +405,7 @@ pub fn xuring_release_id(id u32) {
             if g_xurings[idx].active != u8(0) {
                 vmo_to_rel = g_xurings[idx].vmo_id
                 reg_vmo_to_rel = g_xurings[idx].reg_vmo_id
-                mem.memset((($&g_xurings[idx]) as *raw XuRingSlot) as *raw u8, u8(0), sizeof(XuRingSlot))
+                raw_zero((($&g_xurings[idx]) as *raw XuRingSlot) as *raw u8, sizeof(XuRingSlot))
                 if g_xuring_active_count > u32(0) {
                     g_xuring_active_count -= u32(1)
                 }
@@ -442,14 +441,11 @@ pub fn xuring_create_raw(out_ring_id *raw u32, out_vmo_id *raw u32) int {
         << KERR_NO_MEM
     }
 
-    unsafe {
-        hdr := usize(kva) as *raw XuRingHeader
-        mem.memset(usize(kva) as *raw u8, u8(0), PAGE_BYTES)
-        (*hdr).magic = XURING_MAGIC
-        (*hdr).version = XURING_VERSION
-        (*hdr).sq_entries = u32(XURING_SQ_CAP)
-        (*hdr).cq_entries = u32(XURING_CQ_CAP)
-    }
+    kva_zero_page(kva)
+    kva_wr_u64(kva, 0, XURING_MAGIC)
+    kva_wr_u32(kva, 8, XURING_VERSION)
+    kva_wr_u32(kva, 12, u32(XURING_SQ_CAP))
+    kva_wr_u32(kva, 16, u32(XURING_CQ_CAP))
 
     $slot := -1
     unsafe {
@@ -458,7 +454,7 @@ pub fn xuring_create_raw(out_ring_id *raw u32, out_vmo_id *raw u32) int {
             $i := 0
             while i < XURING_MAX {
                 if g_xurings[i].active == u8(0) {
-                    mem.memset((($&g_xurings[i]) as *raw XuRingSlot) as *raw u8, u8(0), sizeof(XuRingSlot))
+                    raw_zero((($&g_xurings[i]) as *raw XuRingSlot) as *raw u8, sizeof(XuRingSlot))
                     g_xurings[i].active = u8(1)
                     if syscall_session_is_sandboxed() {
                         g_xurings[i].sandboxed = u8(1)
@@ -479,10 +475,8 @@ pub fn xuring_create_raw(out_ring_id *raw u32, out_vmo_id *raw u32) int {
     if slot < 0 {
         << KERR_NO_SPACE
     }
-    unsafe {
-        *out_ring_id = u32(slot + 1)
-        *out_vmo_id = v_caller.into_raw()
-    }
+    raw_wr_u32(out_ring_id, u32(slot + 1))
+    raw_wr_u32(out_vmo_id, v_caller.into_raw())
     << KERR_OK
 }
 
@@ -526,11 +520,8 @@ pub fn xuring_setup_ex(ring_id u32, ht_id u32, flags u64, reg_vmo_h int) int {
         }
         if want_reg_vmo {
             $vk := OBJ_NONE
-            $rc_v := KERR_OK
-            unsafe {
-                rc_v = ht.resolve_full_retain(reg_vmo_h, OBJ_VMO, RIGHT_READ,
-                                              ($&vk) as *raw u8, ($&new_reg_rights) as *raw u8, ($&new_reg_vid) as *raw u32)
-            }
+            rc_v := ht.resolve_full_retain(reg_vmo_h, OBJ_VMO, RIGHT_READ,
+                                           ($&vk) as *raw u8, ($&new_reg_rights) as *raw u8, ($&new_reg_vid) as *raw u32)
             if rc_v != KERR_OK {
                 << rc_v
             }
@@ -613,22 +604,19 @@ pub fn xuring_setup_ex(ring_id u32, ht_id u32, flags u64, reg_vmo_h int) int {
     }
     pa := hal_pa_to_kva(vmo_page_pa_by_id(vid, 0))
     if pa != u64(0) {
-        unsafe {
-            hdr := usize(pa) as *raw XuRingHeader
-            $hfl := (*hdr).flags
-            if enable_sqpoll {
-                hfl = hfl | XURING_FLAG_SQPOLL | XURING_FLAG_SQPOLL_ACTIVE
-            } else {
-                hfl = hfl & ((XURING_FLAG_SQPOLL | XURING_FLAG_SQPOLL_ACTIVE) ^ 0xFFFFFFFFFFFFFFFFu64)
-            }
-            if has_reg_after {
-                hfl = hfl | XURING_FLAG_REG_VMO
-            } else {
-                hfl = hfl & (XURING_FLAG_REG_VMO ^ 0xFFFFFFFFFFFFFFFFu64)
-            }
-            (*hdr).flags = hfl
-            sync.fence(sync.ORDER_RELEASE)
+        $hfl := kva_rd_u64(pa, 56)
+        if enable_sqpoll {
+            hfl = hfl | XURING_FLAG_SQPOLL | XURING_FLAG_SQPOLL_ACTIVE
+        } else {
+            hfl = hfl & ((XURING_FLAG_SQPOLL | XURING_FLAG_SQPOLL_ACTIVE) ^ 0xFFFFFFFFFFFFFFFFu64)
         }
+        if has_reg_after {
+            hfl = hfl | XURING_FLAG_REG_VMO
+        } else {
+            hfl = hfl & (XURING_FLAG_REG_VMO ^ 0xFFFFFFFFFFFFFFFFu64)
+        }
+        kva_wr_u64(pa, 56, hfl)
+        sync.fence(sync.ORDER_RELEASE)
     }
     << KERR_OK
 }
@@ -642,9 +630,7 @@ pub fn xuring_setup(ring_id u32, ht_id u32, flags u64) int {
 pub fn xuring_query_signals(ring_id u32, out_pending *raw u32) u32 {
     pa := xuring_vmo_pa(ring_id)
     if pa == u64(0) {
-        if (out_pending as usize) != usize(0) {
-            unsafe { *out_pending = u32(0) }
-        }
+        raw_wr_u32(out_pending, u32(0))
         << u32(0)
     }
     kva := hal_pa_to_kva(pa)
@@ -699,10 +685,7 @@ fn xuring_resolve_io_vmo(ht &HandleTableRef, vmo_h int, byte_off u64, byte_len i
         need = RIGHT_WRITE
     }
     $vid := u32(0)
-    $rc := KERR_OK
-    unsafe {
-        rc = ht.resolve(vmo_h, OBJ_VMO, need, ($&vid) as *raw u32)
-    }
+    rc := ht.resolve(vmo_h, OBJ_VMO, need, ($&vid) as *raw u32)
     if rc != KERR_OK {
         << rc
     }
@@ -714,9 +697,7 @@ fn xuring_resolve_io_vmo(ht &HandleTableRef, vmo_h int, byte_off u64, byte_len i
     if byte_off > total_bytes || u64(byte_len) > (total_bytes - byte_off) {
         << KERR_INVALID_ARG
     }
-    unsafe {
-        *out_vmo_id = vid
-    }
+    raw_wr_u32(out_vmo_id, vid)
     << KERR_OK
 }
 
@@ -779,10 +760,7 @@ fn xuring_exec_blk_io(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe, 
             << i64(KERR_INVALID_ARG)
         }
         $vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, !is_write, ($&vid) as *raw u32)
-        }
+        rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, !is_write, ($&vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -825,10 +803,8 @@ fn xuring_exec_blk_io(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe, 
     $done := 0
     while done < len {
         if is_write {
-            unsafe {
-                if !hal_copy_from_user(($&sbuf[0]) as *raw u8, sqe.addr + u64(done), usize(512)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+            if !hal_copy_from_user(($&sbuf[0]) as *raw u8, sqe.addr + u64(done), usize(512)) {
+                << i64(KERR_BAD_ADDRESS)
             }
         }
         brc := hal_blk_io(is_write, sector0 + u64(done / 512), ($&sbuf[0]) as *raw u8, 512)
@@ -836,10 +812,8 @@ fn xuring_exec_blk_io(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe, 
             << i64(brc)
         }
         if !is_write {
-            unsafe {
-                if !hal_copy_to_user(sqe.addr + u64(done), ($&sbuf[0]) as *raw u8, usize(512)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+            if !hal_copy_to_user(sqe.addr + u64(done), ($&sbuf[0]) as *raw u8, usize(512)) {
+                << i64(KERR_BAD_ADDRESS)
             }
         }
         done += 512
@@ -858,10 +832,8 @@ fn xuring_exec_vfs_read(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
         << i64(KERR_INVALID_ARG)
     }
     $kpath := [112]u8{}
-    unsafe {
-        mem.memcpy(($&kpath[0]) as *raw u8, usize(ring_pa + p_off) as *raw u8, plen)
-        kpath[plen] = u8(0)
-    }
+    kva_copy_out(ring_pa, int(p_off), ($&kpath[0]) as *raw u8, plen)
+    kpath[plen] = u8(0)
     subop := sqe.arg0 & XURING_VFS_SUBOP_MASK
     $is_stat := false
     $is_listdir := false
@@ -901,10 +873,7 @@ fn xuring_exec_vfs_read(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
         }
         if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe {
-                rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, ld_max, true, ($&vid) as *raw u32)
-            }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, ld_max, true, ($&vid) as *raw u32)
             if rc != KERR_OK {
                 << i64(rc)
             }
@@ -930,10 +899,7 @@ fn xuring_exec_vfs_read(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
     }
     if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
         $vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, max_len, true, ($&vid) as *raw u32)
-        }
+        rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, max_len, true, ($&vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -982,10 +948,8 @@ fn xuring_exec_vfs_read(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
             << i64(got)
         }
         if got > 0 {
-            unsafe {
-                if !hal_copy_to_user(sqe.addr + u64(done), ($&fbuf[0]) as *raw u8, usize(got)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+            if !hal_copy_to_user(sqe.addr + u64(done), ($&fbuf[0]) as *raw u8, usize(got)) {
+                << i64(KERR_BAD_ADDRESS)
             }
         }
         done += got
@@ -1010,10 +974,8 @@ fn xuring_exec_vfs_write_inner(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe
         << i64(KERR_INVALID_ARG)
     }
     $kpath := [112]u8{}
-    unsafe {
-        mem.memcpy(($&kpath[0]) as *raw u8, usize(ring_pa + p_off) as *raw u8, plen)
-        kpath[plen] = u8(0)
-    }
+    kva_copy_out(ring_pa, int(p_off), ($&kpath[0]) as *raw u8, plen)
+    kpath[plen] = u8(0)
     if eff_sandboxed {
         if (eff_caps & XAPP_CAP_VFS_TMP_RW) == u32(0) {
             _ := syscall_session_has_cap(XAPP_CAP_VFS_TMP_RW)
@@ -1091,21 +1053,16 @@ fn xuring_exec_vfs_write_inner(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe
             << i64(KERR_INVALID_ARG)
         }
         $ren_buf := [64]u8{}
-        unsafe {
-            mem.memcpy(($&ren_buf[0]) as *raw u8, usize(ring_pa + sqe.addr) as *raw u8, wlen)
-            ren_buf[wlen] = u8(0)
-            << i64(svc_vfs_write_at(($&kpath[0]) as *raw u8, plen, 268435456, ($&ren_buf[0]) as *raw u8, wlen))
-        }
+        kva_copy_out(ring_pa, int(sqe.addr), ($&ren_buf[0]) as *raw u8, wlen)
+        ren_buf[wlen] = u8(0)
+        << i64(svc_vfs_write_at(($&kpath[0]) as *raw u8, plen, 268435456, ($&ren_buf[0]) as *raw u8, wlen))
     }
     if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
         if sqe.addr > (0xFFFFFFFFFFFFFFFFu64 - u64(wlen)) {
             << i64(KERR_INVALID_ARG)
         }
         $vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, wlen, false, ($&vid) as *raw u32)
-        }
+        rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, wlen, false, ($&vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -1146,10 +1103,8 @@ fn xuring_exec_vfs_write_inner(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe
     while done < wlen {
         $chunk := wlen - done
         if chunk > 512 { chunk = 512 }
-        unsafe {
-            if !hal_copy_from_user(($&wbuf[0]) as *raw u8, sqe.addr + u64(done), usize(chunk)) {
-                << i64(KERR_BAD_ADDRESS)
-            }
+        if !hal_copy_from_user(($&wbuf[0]) as *raw u8, sqe.addr + u64(done), usize(chunk)) {
+            << i64(KERR_BAD_ADDRESS)
         }
         wrote := svc_vfs_write_at(($&kpath[0]) as *raw u8, plen, nt_flag | (file_off + done), ($&wbuf[0]) as *raw u8, chunk)
         if wrote < 0 {
@@ -1180,11 +1135,8 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
     if sub_op == XURING_UDP_BIND {
         port_u := len & 0xFFFF
         $bind_u := u32(sqe.addr & u64(0xFFFFFFFF))
-        $ubrc := 0
-        unsafe {
-            ubrc = svc_net_tcp_io(packed_op, 0 as *raw u8, port_u, ($&bind_u) as *raw u32)
-            *out_aux = u64(bind_u)
-        }
+        ubrc := svc_net_tcp_io(packed_op, 0 as *raw u8, port_u, ($&bind_u) as *raw u32)
+        raw_wr_u64(out_aux, u64(bind_u))
         << i64(ubrc)
     }
     if sub_op == XURING_TCP_LISTEN {
@@ -1193,29 +1145,20 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             << i64(KERR_INVALID_ARG)
         }
         $bind_ip := u32(sqe.addr & u64(0xFFFFFFFF))
-        $lrc := 0
-        unsafe {
-            lrc = svc_net_tcp_io(packed_op, 0 as *raw u8, port, ($&bind_ip) as *raw u32)
-            *out_aux = u64(bind_ip)
-        }
+        lrc := svc_net_tcp_io(packed_op, 0 as *raw u8, port, ($&bind_ip) as *raw u32)
+        raw_wr_u64(out_aux, u64(bind_ip))
         << i64(lrc)
     }
     if sub_op == XURING_TCP_ACCEPT {
         $peer_ip := u32(0)
-        $arc := 0
-        unsafe {
-            arc = svc_net_tcp_io(packed_op, 0 as *raw u8, 0, ($&peer_ip) as *raw u32)
-            *out_aux = u64(peer_ip)
-        }
+        arc := svc_net_tcp_io(packed_op, 0 as *raw u8, 0, ($&peer_ip) as *raw u32)
+        raw_wr_u64(out_aux, u64(peer_ip))
         << i64(arc)
     }
     if sub_op == XURING_TCP_POLL {
         $aux_w := u32(0)
-        $prc := 0
-        unsafe {
-            prc = svc_net_tcp_io(packed_op, 0 as *raw u8, 0, ($&aux_w) as *raw u32)
-            *out_aux = u64(aux_w)
-        }
+        prc := svc_net_tcp_io(packed_op, 0 as *raw u8, 0, ($&aux_w) as *raw u32)
+        raw_wr_u64(out_aux, u64(aux_w))
         << i64(prc)
     }
     if sub_op == XURING_TCP_OPEN {
@@ -1227,33 +1170,27 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             if !xuring_arena_slice_ok(sqe.addr, len) {
                 << i64(KERR_BAD_ADDRESS)
             }
-            unsafe { mem.memcpy(($&hp[0]) as *raw u8, usize(ring_pa + sqe.addr) as *raw u8, len) }
+            kva_copy_out(ring_pa, int(sqe.addr), ($&hp[0]) as *raw u8, len)
         } else if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe { rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, false, ($&vid) as *raw u32) }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, false, ($&vid) as *raw u32)
             if rc != KERR_OK { << i64(rc) }
             pidx := int(sqe.addr / u64(PAGE_BYTES))
             poff := int(sqe.addr & u64(PAGE_BYTES - 1))
             if poff + len > PAGE_BYTES { << i64(KERR_INVALID_ARG) }
             pa := hal_pa_to_kva(vmo_page_pa_by_id(vid, pidx))
             if pa == u64(0) { << i64(KERR_BAD_ADDRESS) }
-            unsafe { mem.memcpy(($&hp[0]) as *raw u8, usize(pa + u64(poff)) as *raw u8, len) }
+            kva_copy_out(pa, poff, ($&hp[0]) as *raw u8, len)
         } else if phys_only {
             << i64(KERR_INVALID_ARG)
         } else {
-            unsafe {
-                if !hal_copy_from_user(($&hp[0]) as *raw u8, sqe.addr, usize(len)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+            if !hal_copy_from_user(($&hp[0]) as *raw u8, sqe.addr, usize(len)) {
+                << i64(KERR_BAD_ADDRESS)
             }
         }
         $ip := u32(0)
-        $orc := 0
-        unsafe {
-            orc = svc_net_tcp_io((tcp_slot << u8(4)) | XURING_TCP_OPEN, ($&hp[0]) as *raw u8, len, ($&ip) as *raw u32)
-            *out_aux = u64(ip)
-        }
+        orc := svc_net_tcp_io((tcp_slot << u8(4)) | XURING_TCP_OPEN, ($&hp[0]) as *raw u8, len, ($&ip) as *raw u32)
+        raw_wr_u64(out_aux, u64(ip))
         if orc < 0 {
             << i64(KERR_IO_ERROR)
         }
@@ -1265,8 +1202,7 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe { rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, true, ($&vid) as *raw u32) }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, true, ($&vid) as *raw u32)
             if rc != KERR_OK { << i64(rc) }
             $done := 0
             while done < len {
@@ -1307,10 +1243,8 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 << i64(got)
             }
             if got > 0 {
-                unsafe {
-                    if !hal_copy_to_user(sqe.addr + u64(done), ($&nbuf[0]) as *raw u8, usize(got)) {
-                        << i64(KERR_BAD_ADDRESS)
-                    }
+                if !hal_copy_to_user(sqe.addr + u64(done), ($&nbuf[0]) as *raw u8, usize(got)) {
+                    << i64(KERR_BAD_ADDRESS)
                 }
             }
             done += got
@@ -1324,8 +1258,7 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe { rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, false, ($&vid) as *raw u32) }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, false, ($&vid) as *raw u32)
             if rc != KERR_OK { << i64(rc) }
             $done := 0
             while done < len {
@@ -1364,10 +1297,8 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         while done < len {
             $chunk := len - done
             if chunk > 512 { chunk = 512 }
-            unsafe {
-                if !hal_copy_from_user(($&nbuf[0]) as *raw u8, sqe.addr + u64(done), usize(chunk)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+            if !hal_copy_from_user(($&nbuf[0]) as *raw u8, sqe.addr + u64(done), usize(chunk)) {
+                << i64(KERR_BAD_ADDRESS)
             }
             wrote := svc_net_tcp_io((tcp_slot << u8(4)) | XURING_TCP_WRITE, ($&nbuf[0]) as *raw u8, chunk, 0 as *raw u32)
             if wrote == KERR_WOULD_BLOCK {
@@ -1394,8 +1325,7 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe { rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, false, ($&vid) as *raw u32) }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, false, ($&vid) as *raw u32)
             if rc != KERR_OK { << i64(rc) }
             pidx := int(sqe.addr / u64(PAGE_BYTES))
             poff := int(sqe.addr & u64(PAGE_BYTES - 1))
@@ -1408,10 +1338,8 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             << i64(KERR_INVALID_ARG)
         }
         $ubuf := [1488]u8{}
-        unsafe {
-            if !hal_copy_from_user(($&ubuf[0]) as *raw u8, sqe.addr, usize(len)) {
-                << i64(KERR_BAD_ADDRESS)
-            }
+        if !hal_copy_from_user(($&ubuf[0]) as *raw u8, sqe.addr, usize(len)) {
+            << i64(KERR_BAD_ADDRESS)
         }
         << i64(svc_net_tcp_io(packed_op, ($&ubuf[0]) as *raw u8, len, 0 as *raw u32))
     }
@@ -1424,42 +1352,32 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             if !xuring_arena_slice_ok(sqe.addr, len) {
                 << i64(KERR_BAD_ADDRESS)
             }
-            $grc := 0
-            unsafe {
-                grc = svc_net_tcp_io(packed_op, usize(ring_pa + sqe.addr) as *raw u8, len, ($&upeer) as *raw u32)
-                *out_aux = u64(upeer)
-            }
+            grc := svc_net_tcp_io(packed_op, usize(ring_pa + sqe.addr) as *raw u8, len, ($&upeer) as *raw u32)
+            raw_wr_u64(out_aux, u64(upeer))
             << i64(grc)
         }
         if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe { rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, true, ($&vid) as *raw u32) }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, len, true, ($&vid) as *raw u32)
             if rc != KERR_OK { << i64(rc) }
             pidx := int(sqe.addr / u64(PAGE_BYTES))
             poff := int(sqe.addr & u64(PAGE_BYTES - 1))
             if poff + len > PAGE_BYTES { << i64(KERR_INVALID_ARG) }
             pa := hal_pa_to_kva(vmo_ensure_unique_page(vid, pidx))
             if pa == u64(0) { << i64(KERR_BAD_ADDRESS) }
-            $grc2 := 0
-            unsafe {
-                grc2 = svc_net_tcp_io(packed_op, usize(pa + u64(poff)) as *raw u8, len, ($&upeer) as *raw u32)
-                *out_aux = u64(upeer)
-            }
+            grc2 := svc_net_tcp_io(packed_op, usize(pa + u64(poff)) as *raw u8, len, ($&upeer) as *raw u32)
+            raw_wr_u64(out_aux, u64(upeer))
             << i64(grc2)
         }
         if phys_only {
             << i64(KERR_INVALID_ARG)
         }
         $rbuf := [1488]u8{}
-        $grc3 := 0
-        unsafe {
-            grc3 = svc_net_tcp_io(packed_op, ($&rbuf[0]) as *raw u8, len, ($&upeer) as *raw u32)
-            *out_aux = u64(upeer)
-            if grc3 >= 0 {
-                if !hal_copy_to_user(sqe.addr, ($&rbuf[0]) as *raw u8, usize(6 + grc3)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+        grc3 := svc_net_tcp_io(packed_op, ($&rbuf[0]) as *raw u8, len, ($&upeer) as *raw u32)
+        raw_wr_u64(out_aux, u64(upeer))
+        if grc3 >= 0 {
+            if !hal_copy_to_user(sqe.addr, ($&rbuf[0]) as *raw u8, usize(6 + grc3)) {
+                << i64(KERR_BAD_ADDRESS)
             }
         }
         << i64(grc3)
@@ -1473,22 +1391,17 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             if !xuring_arena_slice_ok(sqe.addr, len) {
                 << i64(KERR_BAD_ADDRESS)
             }
-            unsafe { mem.memcpy(($&hname[0]) as *raw u8, usize(ring_pa + sqe.addr) as *raw u8, len) }
+            kva_copy_out(ring_pa, int(sqe.addr), ($&hname[0]) as *raw u8, len)
         } else if phys_only {
             << i64(KERR_INVALID_ARG)
         } else {
-            unsafe {
-                if !hal_copy_from_user(($&hname[0]) as *raw u8, sqe.addr, usize(len)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+            if !hal_copy_from_user(($&hname[0]) as *raw u8, sqe.addr, usize(len)) {
+                << i64(KERR_BAD_ADDRESS)
             }
         }
         $resolved_ip := u32(0)
-        $drc := 0
-        unsafe {
-            drc = svc_net_tcp_io(packed_op, ($&hname[0]) as *raw u8, len, ($&resolved_ip) as *raw u32)
-            *out_aux = u64(resolved_ip)
-        }
+        drc := svc_net_tcp_io(packed_op, ($&hname[0]) as *raw u8, len, ($&resolved_ip) as *raw u32)
+        raw_wr_u64(out_aux, u64(resolved_ip))
         << i64(drc)
     }
     if sub_op == XURING_TCP_WRITEV {
@@ -1507,27 +1420,22 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 << i64(KERR_INVALID_ARG)
             }
             $cbuf := [1472]u8{}
-            unsafe {
-                if hdr_len > 0 {
-                    mem.memcpy(($&cbuf[0]) as *raw u8, usize(ring_pa + hdr_off) as *raw u8, hdr_len)
-                }
-                if body_len > 0 {
-                    mem.memcpy((($&cbuf[0]) as *raw u8) + hdr_len, usize(ring_pa + sqe.addr) as *raw u8, body_len)
-                }
+            if hdr_len > 0 {
+                kva_copy_out(ring_pa, int(hdr_off), ($&cbuf[0]) as *raw u8, hdr_len)
+            }
+            if body_len > 0 {
+                kva_copy_out(ring_pa, int(sqe.addr), (((($&cbuf[0]) as *raw u8) as usize) + usize(hdr_len)) as *raw u8, body_len)
             }
             << i64(svc_net_tcp_io(write_op, ($&cbuf[0]) as *raw u8, hdr_len + body_len, 0 as *raw u32))
         }
         if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe { rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, body_len, false, ($&vid) as *raw u32) }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, body_len, false, ($&vid) as *raw u32)
             if rc != KERR_OK { << i64(rc) }
             if hdr_len + body_len <= 1460 {
                 $cbuf2 := [1472]u8{}
-                unsafe {
-                    if hdr_len > 0 {
-                        mem.memcpy(($&cbuf2[0]) as *raw u8, usize(ring_pa + hdr_off) as *raw u8, hdr_len)
-                    }
+                if hdr_len > 0 {
+                    kva_copy_out(ring_pa, int(hdr_off), ($&cbuf2[0]) as *raw u8, hdr_len)
                 }
                 $copied_b := 0
                 while copied_b < body_len {
@@ -1538,9 +1446,7 @@ fn xuring_exec_net_tcp(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                     if pa == u64(0) { << i64(KERR_BAD_ADDRESS) }
                     $chunk := PAGE_BYTES - poff
                     if chunk > body_len - copied_b { chunk = body_len - copied_b }
-                    unsafe {
-                        mem.memcpy((($&cbuf2[0]) as *raw u8) + hdr_len + copied_b, usize(pa + u64(poff)) as *raw u8, chunk)
-                    }
+                    kva_copy_out(pa, poff, (((($&cbuf2[0]) as *raw u8) as usize) + usize(hdr_len + copied_b)) as *raw u8, chunk)
                     copied_b += chunk
                 }
                 << i64(svc_net_tcp_io(write_op, ($&cbuf2[0]) as *raw u8, hdr_len + body_len, 0 as *raw u32))
@@ -1613,8 +1519,7 @@ fn xuring_exec_ui_step(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $vid := u32(0)
-            $rc := KERR_OK
-            unsafe { rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, max_b, true, ($&vid) as *raw u32) }
+            rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, max_b, true, ($&vid) as *raw u32)
             if rc != KERR_OK { << i64(rc) }
             pidx := int(sqe.addr / u64(PAGE_BYTES))
             poff := int(sqe.addr & u64(PAGE_BYTES - 1))
@@ -1631,10 +1536,8 @@ fn xuring_exec_ui_step(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         if req > 512 { req = 512 }
         got := svc_ui_step(XURING_UI_INPUT_POLL, u64(0), u64(0), ($&ibuf[0]) as *raw u8, req)
         if got > 0 {
-            unsafe {
-                if !hal_copy_to_user(sqe.addr, ($&ibuf[0]) as *raw u8, usize(got)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
+            if !hal_copy_to_user(sqe.addr, ($&ibuf[0]) as *raw u8, usize(got)) {
+                << i64(KERR_BAD_ADDRESS)
             }
         }
         << i64(got)
@@ -1676,6 +1579,13 @@ fn xuring_owner_aspace(ring_id u32) u64 {
     }
 }
 
+fn xuring_note_cap_op(out_aux *raw u64, aux_val u64, delta u64) {
+    unsafe {
+        _ := g_xuring_cap_ops.fetch_add(delta)
+    }
+    raw_wr_u64(out_aux, aux_val)
+}
+
 fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe, out_aux *raw u64, phys_only bool) i64 {
     sub_op := u8(sqe.arg0 & u64(0xFF))
     if sub_op == XURING_CAP_CLOSE {
@@ -1685,7 +1595,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         rc := ht.close(h)
         if rc == KERR_OK {
-            unsafe { _ := g_xuring_cap_ops.fetch_add(u64(1)) }
+            xuring_note_cap_op(0 as *raw u64, u64(0), u64(1))
         }
         << i64(rc)
     }
@@ -1721,9 +1631,10 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             k += 1
         }
         if closed_cnt > 0 {
-            unsafe { _ := g_xuring_cap_ops.fetch_add(u64(closed_cnt)) }
+            xuring_note_cap_op(out_aux, closed_mask, u64(closed_cnt))
+        } else {
+            raw_wr_u64(out_aux, closed_mask)
         }
-        unsafe { *out_aux = closed_mask }
         if closed_cnt == 0 && first_err < 0 {
             << i64(first_err)
         }
@@ -1733,20 +1644,14 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         new_rights := u8((sqe.arg0 >> u64(8)) & u64(0xFF))
         nh := ht.dup_with_rights(int(sqe.handle), new_rights)
         if nh >= 0 {
-            unsafe {
-                _ := g_xuring_cap_ops.fetch_add(u64(1))
-                *out_aux = u64(new_rights)
-            }
+            xuring_note_cap_op(out_aux, u64(new_rights), u64(1))
         }
         << i64(nh)
     }
     if sub_op == XURING_CAP_CHAN_CREATE {
         $ea := u32(0)
         $eb := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = chan_create_pair_raw(($&ea) as *raw u32, ($&eb) as *raw u32)
-        }
+        rc := chan_create_pair_raw(($&ea) as *raw u32, ($&eb) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -1762,10 +1667,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             chan_release_ep(eb)
             << i64(hb)
         }
-        unsafe {
-            _ := g_xuring_cap_ops.fetch_add(u64(1))
-            *out_aux = u64(u32(ha)) | (u64(u32(hb)) << u64(32))
-        }
+        xuring_note_cap_op(out_aux, u64(u32(ha)) | (u64(u32(hb)) << u64(32)), u64(1))
         << i64(ha)
     }
     if sub_op == XURING_CAP_VMO_READ {
@@ -1775,18 +1677,12 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         src_off := sqe.arg0 >> u64(8)
         $src_vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = xuring_resolve_io_vmo(ht, int(sqe.handle), src_off, n, false, ($&src_vid) as *raw u32)
-        }
+        $rc := xuring_resolve_io_vmo(ht, int(sqe.handle), src_off, n, false, ($&src_vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
         if n == 0 {
-            unsafe {
-                _ := g_xuring_cap_ops.fetch_add(u64(1))
-                *out_aux = u64(0)
-            }
+            xuring_note_cap_op(out_aux, u64(0), u64(1))
             << i64(0)
         }
         if (sqe.flags & XURING_SQE_RING_BUF) != u8(0) {
@@ -1806,16 +1702,12 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 if chunk > n - done {
                     chunk = n - done
                 }
-                unsafe {
-                    mem.memcpy(usize(ring_pa + sqe.addr + u64(done)) as *raw u8, usize(spa + u64(spoff)) as *raw u8, chunk)
-                }
+                kva_copy(ring_pa, int(sqe.addr) + done, spa, spoff, chunk)
                 done += chunk
             }
         } else if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $dst_vid := u32(0)
-            unsafe {
-                rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, true, ($&dst_vid) as *raw u32)
-            }
+            rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, true, ($&dst_vid) as *raw u32)
             if rc != KERR_OK {
                 << i64(rc)
             }
@@ -1839,18 +1731,13 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 if chunk > n - done {
                     chunk = n - done
                 }
-                unsafe {
-                    mem.memcpy(usize(dpa + u64(dpoff)) as *raw u8, usize(spa + u64(spoff)) as *raw u8, chunk)
-                }
+                kva_copy(dpa, dpoff, spa, spoff, chunk)
                 done += chunk
             }
         } else {
             << i64(KERR_INVALID_ARG)
         }
-        unsafe {
-            _ := g_xuring_cap_ops.fetch_add(u64(1))
-            *out_aux = u64(n)
-        }
+        xuring_note_cap_op(out_aux, u64(n), u64(1))
         << i64(n)
     }
     if sub_op == XURING_CAP_VMO_WRITE {
@@ -1860,18 +1747,12 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         dst_off := sqe.arg0 >> u64(8)
         $dst_vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = xuring_resolve_io_vmo(ht, int(sqe.handle), dst_off, n, true, ($&dst_vid) as *raw u32)
-        }
+        $rc := xuring_resolve_io_vmo(ht, int(sqe.handle), dst_off, n, true, ($&dst_vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
         if n == 0 {
-            unsafe {
-                _ := g_xuring_cap_ops.fetch_add(u64(1))
-                *out_aux = u64(0)
-            }
+            xuring_note_cap_op(out_aux, u64(0), u64(1))
             << i64(0)
         }
         if (sqe.flags & XURING_SQE_RING_BUF) != u8(0) {
@@ -1891,16 +1772,12 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 if chunk > n - done {
                     chunk = n - done
                 }
-                unsafe {
-                    mem.memcpy(usize(dpa + u64(dpoff)) as *raw u8, usize(ring_pa + sqe.addr + u64(done)) as *raw u8, chunk)
-                }
+                kva_copy(dpa, dpoff, ring_pa, int(sqe.addr) + done, chunk)
                 done += chunk
             }
         } else if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
             $src_vid := u32(0)
-            unsafe {
-                rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, false, ($&src_vid) as *raw u32)
-            }
+            rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, false, ($&src_vid) as *raw u32)
             if rc != KERR_OK {
                 << i64(rc)
             }
@@ -1924,26 +1801,18 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 if chunk > n - done {
                     chunk = n - done
                 }
-                unsafe {
-                    mem.memcpy(usize(dpa + u64(dpoff)) as *raw u8, usize(spa + u64(spoff)) as *raw u8, chunk)
-                }
+                kva_copy(dpa, dpoff, spa, spoff, chunk)
                 done += chunk
             }
         } else {
             << i64(KERR_INVALID_ARG)
         }
-        unsafe {
-            _ := g_xuring_cap_ops.fetch_add(u64(1))
-            *out_aux = u64(n)
-        }
+        xuring_note_cap_op(out_aux, u64(n), u64(1))
         << i64(n)
     }
     if sub_op == XURING_CAP_VMO_CLONE_COW {
         $vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = ht.resolve_and_retain(int(sqe.handle), OBJ_VMO, RIGHT_READ, ($&vid) as *raw u32)
-        }
+        rc := ht.resolve_and_retain(int(sqe.handle), OBJ_VMO, RIGHT_READ, ($&vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -1959,10 +1828,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             vmo_release_id(raw_cid)
             << i64(nh)
         }
-        unsafe {
-            _ := g_xuring_cap_ops.fetch_add(u64(1))
-            *out_aux = u64(raw_cid)
-        }
+        xuring_note_cap_op(out_aux, u64(raw_cid), u64(1))
         << i64(nh)
     }
     if sub_op == XURING_CAP_VMO_CREATE {
@@ -1981,10 +1847,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 }
                 seed_ring = true
             } else if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
-                $rc := KERR_OK
-                unsafe {
-                    rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, false, ($&src_vid) as *raw u32)
-                }
+                rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, false, ($&src_vid) as *raw u32)
                 if rc != KERR_OK {
                     << i64(rc)
                 }
@@ -2012,9 +1875,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 if chunk > n - done {
                     chunk = n - done
                 }
-                unsafe {
-                    mem.memcpy(usize(dpa + u64(dpoff)) as *raw u8, usize(ring_pa + sqe.addr + u64(done)) as *raw u8, chunk)
-                }
+                kva_copy(dpa, dpoff, ring_pa, int(sqe.addr) + done, chunk)
                 done += chunk
             }
         } else if seed_vmo {
@@ -2038,9 +1899,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
                 if chunk > n - done {
                     chunk = n - done
                 }
-                unsafe {
-                    mem.memcpy(usize(dpa + u64(dpoff)) as *raw u8, usize(spa + u64(spoff)) as *raw u8, chunk)
-                }
+                kva_copy(dpa, dpoff, spa, spoff, chunk)
                 done += chunk
             }
         }
@@ -2049,10 +1908,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             vmo_release_id(raw_vid)
             << i64(nh)
         }
-        unsafe {
-            _ := g_xuring_cap_ops.fetch_add(u64(1))
-            *out_aux = u64(raw_vid)
-        }
+        xuring_note_cap_op(out_aux, u64(raw_vid), u64(1))
         << i64(nh)
     }
     if sub_op == XURING_CAP_VMAR_REMAP {
@@ -2067,10 +1923,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         res := hal_vmar_ctl_for(aspace, XURING_CAP_VMAR_REMAP, sqe.addr, old_len, new_len)
         if res > i64(4096) {
-            unsafe {
-                _ := g_xuring_cap_ops.fetch_add(u64(1))
-                *out_aux = new_len
-            }
+            xuring_note_cap_op(out_aux, new_len, u64(1))
         }
         << res
     }
@@ -2085,10 +1938,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         res := hal_vmar_ctl_for(aspace, XURING_CAP_VMAR_FREE, sqe.addr, byte_len, u64(0))
         if res == i64(0) {
-            unsafe {
-                _ := g_xuring_cap_ops.fetch_add(u64(1))
-                *out_aux = byte_len
-            }
+            xuring_note_cap_op(out_aux, byte_len, u64(1))
         }
         << res
     }
@@ -2109,10 +1959,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
             need = need | RIGHT_WRITE
         }
         $vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = ht.resolve_and_retain(int(sqe.handle), OBJ_VMO, need, ($&vid) as *raw u32)
-        }
+        rc := ht.resolve_and_retain(int(sqe.handle), OBJ_VMO, need, ($&vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -2129,10 +1976,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         res := hal_vmar_ctl_for(aspace, XURING_CAP_VMO_MAP, packed_a0, u64(start_page), u64(page_count))
         vmo_release_id(vid)
         if res > i64(4096) {
-            unsafe {
-                _ := g_xuring_cap_ops.fetch_add(u64(1))
-                *out_aux = u64(page_count) * u64(PAGE_BYTES)
-            }
+            xuring_note_cap_op(out_aux, u64(page_count) * u64(PAGE_BYTES), u64(1))
         }
         << res
     }
@@ -2143,10 +1987,7 @@ fn xuring_exec_cap_ctl(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe,
         }
         res := hal_vmar_ctl_for(aspace, XURING_CAP_PROC_EXIT, sqe.addr, u64(0), u64(0))
         if res == i64(0) {
-            unsafe {
-                _ := g_xuring_cap_ops.fetch_add(u64(1))
-                *out_aux = sqe.addr
-            }
+            xuring_note_cap_op(out_aux, sqe.addr, u64(1))
         }
         << res
     }
@@ -2163,7 +2004,7 @@ fn xuring_exec_console_write(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &
         << i64(KERR_INVALID_ARG)
     }
     if n == 0 {
-        unsafe { *out_aux = u64(fd) }
+        raw_wr_u64(out_aux, u64(fd))
         << i64(0)
     }
     if (sqe.flags & XURING_SQE_RING_BUF) != u8(0) {
@@ -2173,10 +2014,7 @@ fn xuring_exec_console_write(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &
         hal_log_buf(usize(ring_pa + sqe.addr) as *raw u8, n)
     } else if (sqe.flags & XURING_SQE_VMO_IO) != u8(0) {
         $src_vid := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, false, ($&src_vid) as *raw u32)
-        }
+        rc := xuring_resolve_sqe_vmo(ring_id, sqe, ht, n, false, ($&src_vid) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -2204,12 +2042,10 @@ fn xuring_exec_console_write(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &
             if chunk > 256 {
                 chunk = 256
             }
-            unsafe {
-                if !hal_copy_from_user(($&cbuf[0]) as *raw u8, sqe.addr + u64(done), usize(chunk)) {
-                    << i64(KERR_BAD_ADDRESS)
-                }
-                hal_log_buf(($&cbuf[0]) as *raw u8, chunk)
+            if !hal_copy_from_user(($&cbuf[0]) as *raw u8, sqe.addr + u64(done), usize(chunk)) {
+                << i64(KERR_BAD_ADDRESS)
             }
+            hal_log_buf(($&cbuf[0]) as *raw u8, chunk)
             done += chunk
         }
     } else {
@@ -2217,18 +2053,16 @@ fn xuring_exec_console_write(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &
     }
     unsafe {
         _ := g_xuring_console_bytes.fetch_add(u64(n))
-        *out_aux = u64(fd)
     }
+    raw_wr_u64(out_aux, u64(fd))
     << i64(n)
 }
 
 fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe, out_aux *raw u64, phys_only bool, eff_sandboxed bool, eff_caps u32, batch_now u64) i64 {
-    unsafe {
-        *out_aux = u64(0)
-    }
+    raw_wr_u64(out_aux, u64(0))
     op := sqe.opcode
     if op == XURING_OP_NOP {
-        unsafe { *out_aux = sqe.arg0 }
+        raw_wr_u64(out_aux, sqe.arg0)
         << i64(0)
     }
     if op == XURING_OP_CLOCK_NOW {
@@ -2293,10 +2127,7 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
             << i64(KERR_INVALID_ARG)
         }
         $ep_id := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = ht.resolve_and_retain(int(sqe.handle), OBJ_CHANNEL, RIGHT_WRITE, ($&ep_id) as *raw u32)
-        }
+        rc := ht.resolve_and_retain(int(sqe.handle), OBJ_CHANNEL, RIGHT_WRITE, ($&ep_id) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -2308,13 +2139,11 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
                 cap_release_object(OBJ_CHANNEL, ep_id)
                 << i64(KERR_BUSY)
             }
-            unsafe {
-                rc2 := ht.resolve_full_retain(int(sqe.attach_h), OBJ_NONE, RIGHT_TRANSFER,
-                                              ($&cap_kind) as *raw u8, ($&cap_rights) as *raw u8, ($&cap_obj) as *raw u32)
-                if rc2 != KERR_OK {
-                    cap_release_object(OBJ_CHANNEL, ep_id)
-                    << i64(rc2)
-                }
+            rc2 := ht.resolve_full_retain(int(sqe.attach_h), OBJ_NONE, RIGHT_TRANSFER,
+                                          ($&cap_kind) as *raw u8, ($&cap_rights) as *raw u8, ($&cap_obj) as *raw u32)
+            if rc2 != KERR_OK {
+                cap_release_object(OBJ_CHANNEL, ep_id)
+                << i64(rc2)
             }
         }
         $kbuf := [128]u8{}
@@ -2332,14 +2161,12 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
                 cap_release_object(OBJ_CHANNEL, ep_id)
                 << i64(KERR_INVALID_ARG)
             } else {
-                unsafe {
-                    if !hal_copy_from_user(($&kbuf[0]) as *raw u8, sqe.addr, usize(len)) {
-                        if cap_kind != OBJ_NONE && cap_obj != u32(0) { cap_release_object(cap_kind, cap_obj) }
-                        cap_release_object(OBJ_CHANNEL, ep_id)
-                        << i64(KERR_BAD_ADDRESS)
-                    }
-                    src_ptr = ($&kbuf[0]) as *raw u8
+                if !hal_copy_from_user(($&kbuf[0]) as *raw u8, sqe.addr, usize(len)) {
+                    if cap_kind != OBJ_NONE && cap_obj != u32(0) { cap_release_object(cap_kind, cap_obj) }
+                    cap_release_object(OBJ_CHANNEL, ep_id)
+                    << i64(KERR_BAD_ADDRESS)
                 }
+                src_ptr = ($&kbuf[0]) as *raw u8
             }
         }
         send_rc := chan_send_cap_raw(ep_id, u32(sqe.arg0), src_ptr, len, cap_kind, cap_rights, cap_obj)
@@ -2362,10 +2189,7 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
             << i64(KERR_INVALID_ARG)
         }
         $ep_id := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = ht.resolve_and_retain(int(sqe.handle), OBJ_CHANNEL, RIGHT_READ, ($&ep_id) as *raw u32)
-        }
+        $rc := ht.resolve_and_retain(int(sqe.handle), OBJ_CHANNEL, RIGHT_READ, ($&ep_id) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
@@ -2387,15 +2211,13 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
         $rx_rights := u8(0)
         $rx_obj := u32(0)
         $out_ptr := 0 as *raw u8
-        unsafe {
-            if dst_ring {
-                out_ptr = usize(ring_pa + sqe.addr) as *raw u8
-            } else {
-                out_ptr = ($&kbuf[0]) as *raw u8
-            }
-            rc = chan_recv_cap_raw(ep_id, ($&rx_tag) as *raw u32, out_ptr, cap, ($&rx_len) as *raw int,
-                                   ($&rx_kind) as *raw u8, ($&rx_rights) as *raw u8, ($&rx_obj) as *raw u32)
+        if dst_ring {
+            out_ptr = usize(ring_pa + sqe.addr) as *raw u8
+        } else {
+            out_ptr = ($&kbuf[0]) as *raw u8
         }
+        rc = chan_recv_cap_raw(ep_id, ($&rx_tag) as *raw u32, out_ptr, cap, ($&rx_len) as *raw int,
+                               ($&rx_kind) as *raw u8, ($&rx_rights) as *raw u8, ($&rx_obj) as *raw u32)
         cap_release_object(OBJ_CHANNEL, ep_id)
         if rc != KERR_OK {
             << i64(rc)
@@ -2409,18 +2231,14 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
             }
         }
         if rx_len > 0 && !dst_ring {
-            unsafe {
-                if !hal_copy_to_user(sqe.addr, ($&kbuf[0]) as *raw u8, usize(rx_len)) {
-                    if new_h > 0 {
-                        _ := ht.close(new_h)
-                    }
-                    << i64(KERR_BAD_ADDRESS)
+            if !hal_copy_to_user(sqe.addr, ($&kbuf[0]) as *raw u8, usize(rx_len)) {
+                if new_h > 0 {
+                    _ := ht.close(new_h)
                 }
+                << i64(KERR_BAD_ADDRESS)
             }
         }
-        unsafe {
-            *out_aux = u64(rx_tag) | (u64(u32(new_h)) << u64(32))
-        }
+        raw_wr_u64(out_aux, u64(rx_tag) | (u64(u32(new_h)) << u64(32)))
         << i64(rx_len)
     }
 
@@ -2433,19 +2251,13 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
             << i64(KERR_INVALID_ARG)
         }
         $ws_id := u32(0)
-        $rc := KERR_OK
-        unsafe {
-            rc = ht.resolve_and_retain(int(sqe.handle), OBJ_WAITSET, RIGHT_WAIT, ($&ws_id) as *raw u32)
-        }
+        rc := ht.resolve_and_retain(int(sqe.handle), OBJ_WAITSET, RIGHT_WAIT, ($&ws_id) as *raw u32)
         if rc != KERR_OK {
             << i64(rc)
         }
         ws := waitset_ref(ws_id)
         $evs := [16]WaitEvent{}
-        $got := 0
-        unsafe {
-            got = ws.poll(($&evs[0]) as *raw WaitEvent, max_ev)
-        }
+        got := ws.poll(($&evs[0]) as *raw WaitEvent, max_ev)
         cap_release_object(OBJ_WAITSET, ws_id)
         if got < 0 {
             << i64(got)
@@ -2456,19 +2268,13 @@ fn xuring_exec_sqe_mode(ring_id u32, ring_pa u64, ht &HandleTableRef, sqe &XuSqe
                 if !xuring_arena_slice_ok(sqe.addr, bytes) {
                     << i64(KERR_BAD_ADDRESS)
                 }
-                unsafe {
-                    mem.memcpy(usize(ring_pa + sqe.addr) as *raw u8, ($&evs[0]) as *raw u8, bytes)
-                }
+                kva_copy_in(ring_pa, int(sqe.addr), ($&evs[0]) as *raw u8, bytes)
             } else if sqe.addr != u64(0) {
-                unsafe {
-                    if !hal_copy_to_user(sqe.addr, ($&evs[0]) as *raw u8, usize(bytes)) {
-                        << i64(KERR_BAD_ADDRESS)
-                    }
+                if !hal_copy_to_user(sqe.addr, ($&evs[0]) as *raw u8, usize(bytes)) {
+                    << i64(KERR_BAD_ADDRESS)
                 }
             }
-            unsafe {
-                *out_aux = evs[0].key
-            }
+            raw_wr_u64(out_aux, evs[0].key)
         }
         << i64(got)
     }
@@ -2839,10 +2645,7 @@ pub fn xuring_enter(ring_id u32, ht_id u32, max_submit u32) int {
         << KERR_BAD_HANDLE
     }
     $vmo_id := u32(0)
-    $rc := KERR_OK
-    unsafe {
-        rc = xuring_claim_slot(ring_id, true, ($&vmo_id) as *raw u32, 0 as *raw u32)
-    }
+    rc := xuring_claim_slot(ring_id, true, ($&vmo_id) as *raw u32, 0 as *raw u32)
     if rc != KERR_OK {
         << rc
     }
@@ -2897,10 +2700,7 @@ pub fn xuring_poll_sqpoll_once() int {
                 ring_id := u32(i + 1)
                 $vmo_id := u32(0)
                 $ht_id := u32(0)
-                $crc := KERR_OK
-                unsafe {
-                    crc = xuring_claim_slot(ring_id, false, ($&vmo_id) as *raw u32, ($&ht_id) as *raw u32)
-                }
+                crc := xuring_claim_slot(ring_id, false, ($&vmo_id) as *raw u32, ($&ht_id) as *raw u32)
                 if crc == KERR_OK {
                     pa := hal_pa_to_kva(vmo_page_pa_by_id(vmo_id, 0))
                     ht := handle_table_ref(ht_id)
@@ -2909,9 +2709,9 @@ pub fn xuring_poll_sqpoll_once() int {
                         $owner_sess := empty_syscall_session()
                         unsafe {
                             owner_sess = g_xurings[i].owner_session
-                            syscall_session_save(($&saved_sess) as *raw SyscallSessionState)
-                            syscall_session_restore(($&owner_sess) as *raw SyscallSessionState)
                         }
+                        syscall_session_save(($&saved_sess) as *raw SyscallSessionState)
+                        syscall_session_restore(($&owner_sess) as *raw SyscallSessionState)
                         if has_sq {
                             done := xuring_drain_claimed(ring_id, pa, &ht, u32(XURING_SQ_CAP), true)
                             if done > 0 {
@@ -2922,9 +2722,7 @@ pub fn xuring_poll_sqpoll_once() int {
                         if fired > 0 {
                             total_done += fired
                         }
-                        unsafe {
-                            syscall_session_restore(($&saved_sess) as *raw SyscallSessionState)
-                        }
+                        syscall_session_restore(($&saved_sess) as *raw SyscallSessionState)
                     }
                     xuring_unclaim_slot(ring_id)
                 }

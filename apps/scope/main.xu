@@ -87,6 +87,10 @@ struct ScopeState {
     show_pin bool
     pinned bool
     maximized bool
+    wc_touch widgets.WindowControlTouchState
+    dark bool
+    accent string
+    corner_radius int
     mx int
     my int
 }
@@ -349,13 +353,12 @@ fn (st $&ScopeState) refresh() {
     st.cpu_hist.push(clamp_f(wave, 0.12, 0.88))
 }
 
-fn draw_kpi_card(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
+fn draw_kpi_card(base *raw u32, th &xdf.XuTheme, fstack &font.FontStack, atl $&font.GlyphAtlas,
                  x int, y int, w int, h int, title string, value string, accent int) {
-    fill_rect(base, x, y, w, h, xdf.XU_DARK_ELEVATED, 255)
-    stroke_rect(base, x, y, w, h, xdf.XU_DARK_BORDER, 255)
-    fill_rect(base, x, y, 4, h, accent, 255)
-    draw_text(base, fstack, atl, f64(x + 16), f64(y + 12), 12.2, xdf.XU_DARK_MUTED, 245, false, title, x + 8, y, x + w - 8, y + h)
-    draw_text(base, fstack, atl, f64(x + 16), f64(y + 36), 17.5, xdf.XU_DARK_TEXT, 255, true, value, x + 8, y, x + w - 8, y + h)
+    xdf.draw_card(base, sc_w(), sc_h(), th, x, y, w, h)
+    xdf.fill_circle_clipped(base, sc_w(), sc_w(), sc_h(), x + 20, y + 20, 4, accent, 255)
+    draw_text(base, fstack, atl, f64(x + 30), f64(y + 13), 12.0, th.muted, 255, false, title, x + 12, y, x + w - 12, y + h)
+    draw_text(base, fstack, atl, f64(x + 16), f64(y + 39), 17.5, th.text, 255, true, value, x + 12, y, x + w - 12, y + h)
 }
 
 fn xi_icon(cp int) string {
@@ -368,16 +371,8 @@ fn xi_icon(cp int) string {
 
 fn text_width(fstack &font.FontStack, atl $&font.GlyphAtlas, size f64, text &string) f64 { << xdf.text_width(fstack, atl, size, text) }
 
-fn draw_tooltip(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, ax int, ay int, txt string) {
-    if txt.len == 0 { << }
-    tw := int(text_width(fstack, atl, 11.4, &txt)) + 16
-    th := 24
-    tx := clamp_i(ax - tw / 2, 12, sc_w() - tw - 12)
-    ty := ay
-    fill_rect(base, tx + 2, ty + 2, tw, th, 0x000000, 95)
-    fill_rect(base, tx, ty, tw, th, 0x1E1B2B, 248)
-    stroke_rect(base, tx, ty, tw, th, 0x3F3B54, 235)
-    draw_text(base, fstack, atl, f64(tx + 8), f64(ty + 5), 11.4, 0xF8FAFC, 255, false, txt, tx + 2, ty, tx + tw - 2, ty + th)
+fn draw_tooltip(base *raw u32, th &xdf.XuTheme, fstack &font.FontStack, atl $&font.GlyphAtlas, ax int, ay int, txt string) {
+    xdf.draw_tooltip(base, sc_w(), sc_h(), th, fstack, atl, ax, ay, txt)
 }
 
 fn scope_wc_slots(st &ScopeState) []int {
@@ -410,20 +405,60 @@ fn scope_wc_hit_btn(st &ScopeState, mx int, my int) int {
     << kind
 }
 
-fn scope_load_wc_prefs(out_min $&bool, out_max $&bool, out_pin $&bool) {
-    raw := try_read_ro("/tmp/desktop.conf", "")
+fn scope_now_ms(frame int) i64 {
+    t := i64(time.now() / 1000000)
+    if t > i64(0) { << t }
+    << i64(frame + 1) * i64(16)
+}
+
+fn scope_clamp_popover(st $&widgets.WindowControlTouchState, max_w int, max_h int) {
+    if st.popover_x + widgets.WIN_CTRL_POP_SIZE > max_w { st.popover_x = max_w - widgets.WIN_CTRL_POP_SIZE }
+    if st.popover_y + widgets.WIN_CTRL_POP_SIZE > max_h { st.popover_y = max_h - widgets.WIN_CTRL_POP_SIZE }
+    if st.popover_x < 0 { st.popover_x = 0 }
+    if st.popover_y < 0 { st.popover_y = 0 }
+}
+
+fn scope_apply_xun_wc_prefs(path string, out_min $&bool, out_max $&bool, out_pin $&bool, out_im $&int) {
+    raw := try_read_ro(path, "")
     if raw.len == 0 { << }
     lines := strings.split(&raw, "\n")
     for ln in lines {
-        eq := strings.index_of(&ln, "=")
-        if eq > 0 && eq + 1 < ln.len {
-            k := ln[0:eq]
-            v := ln[eq + 1 : ln.len]
-            if k == "winctrl_min" { *out_min = v == "1" }
-            else if k == "winctrl_max" { *out_max = v == "1" }
-            else if k == "winctrl_pin" { *out_pin = v == "1" }
+        tr := strings.trim_space(&ln)
+        if tr.len == 0 || (tr[0] & 255) == 35 { -> }
+        col := strings.index_of(&tr, ":")
+        if col <= 0 || col + 1 >= tr.len { -> }
+        k := strings.trim_space(&tr[0:col])
+        $v := strings.trim_space(&tr[col + 1 : tr.len])
+        if strings.has_prefix(&v, "!b ") { v = strings.trim_space(&v[3:v.len]) }
+        if v.len >= 2 && (v[0] & 255) == 34 && (v[v.len - 1] & 255) == 34 { v = v[1 : v.len - 1] }
+        if k == "window_controls_min" { *out_min = v == "true" || v == "1" }
+        else if k == "window_controls_max" { *out_max = v == "true" || v == "1" }
+        else if k == "window_controls_pin" { *out_pin = v == "true" || v == "1" }
+        else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+    }
+}
+
+fn scope_load_wc_prefs(out_min $&bool, out_max $&bool, out_pin $&bool, out_im $&int) {
+    scope_apply_xun_wc_prefs("/etc/defaults/system.xun", out_min, out_max, out_pin, out_im)
+    scope_apply_xun_wc_prefs("/etc/xu/system.xun", out_min, out_max, out_pin, out_im)
+    scope_apply_xun_wc_prefs("/tmp/xu/system.xun", out_min, out_max, out_pin, out_im)
+    raw := try_read_ro("/tmp/desktop.conf", "")
+    if raw.len > 0 {
+        lines := strings.split(&raw, "\n")
+        for ln in lines {
+            eq := strings.index_of(&ln, "=")
+            if eq > 0 && eq + 1 < ln.len {
+                k := ln[0:eq]
+                v := ln[eq + 1 : ln.len]
+                if k == "winctrl_min" { *out_min = v == "1" }
+                else if k == "winctrl_max" { *out_max = v == "1" }
+                else if k == "winctrl_pin" { *out_pin = v == "1" }
+                else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+            }
         }
     }
+    e_im := os.getenv("XU_INPUT_MODE")
+    if e_im.len > 0 { *out_im = widgets.parse_window_input_mode(&e_im) }
 }
 
 // mask bits: 1=TL, 2=TR, 4=BR, 8=BL
@@ -438,101 +473,85 @@ fn fill_quad_tile(base *raw u32, x int, y int, w int, h int, r int, mask int, fi
 
 fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
                            mfstack &font.FontStack, matl $&font.GlyphAtlas) {
-    // Obsidian Canvas background
-    fill_rect(base, 0, 0, sc_w(), sc_h(), xdf.XU_DARK_CANVAS, 255)
+    sw := sc_w()
+    sh := sc_h()
+    th := xdf.xu_theme_resolve(st.dark, &st.accent, st.corner_radius)
+    ft_y := sh - xdf.XU_STATUS_H
+    cw_full := sw - 48
+    iw := sw - 80
 
-    // Top Header Bar (y = 0..56)
-    fill_rect(base, 0, 0, sc_w(), 56, xdf.XU_DARK_SURFACE, 255)
-    fill_rect(base, 0, 55, sc_w(), 1, xdf.XU_DARK_BORDER, 255)
+    fill_rect(base, 0, 0, sw, sh, th.canvas, 255)
 
-    // Default Scope official LOGO (32x32 vertically centered with equal left margin in 56px header); hovering reveals joined quadrant buttons
-    hov_ctrl := st.mx >= 12 && st.mx < 44 && st.my >= 12 && st.my < 44
+    // Unified 46px full-width app header (no redundant top-right close button)
+    ttl := scope_tr(&st.loc, "scope.title")
+    xdf.draw_app_header(base, sw, sh, &th, fstack, atl, ttl + "", sw - 156)
+
+    // Morphing 32x32 window controls at (7, 7)
+    hov_ctrl := !st.wc_touch.is_touch_mode() && !st.wc_touch.is_popover_open() && st.mx >= 7 && st.mx < 39 && st.my >= 7 && st.my < 39
     if !hov_ctrl {
-        fill_quad_tile(base, 12, 12, 32, 32, 8, 15, 0x131926)
-        draw_line(base, 17, 29, 22, 29, xdf.XU_SUCCESS, 255)
-        draw_line(base, 22, 29, 25, 20, 0x34D399, 255)
-        draw_line(base, 25, 20, 29, 35, xdf.XU_SKY, 255)
-        draw_line(base, 29, 35, 32, 25, 0x34D399, 255)
-        draw_line(base, 32, 25, 34, 29, xdf.XU_SUCCESS, 255)
-        draw_line(base, 34, 29, 39, 29, xdf.XU_SUCCESS, 255)
+        xdf.fill_rrect_clipped(base, sw, sw, sh, 7, 7, 32, 32, 8, sel_i(th.dark, 0x18181B, 0xE4E4E7), 255)
+        draw_line(base, 12, 24, 17, 24, th.success, 255)
+        draw_line(base, 17, 24, 20, 15, th.success, 255)
+        draw_line(base, 20, 15, 24, 30, th.info, 255)
+        draw_line(base, 24, 30, 27, 20, th.success, 255)
+        draw_line(base, 27, 20, 29, 24, th.success, 255)
+        draw_line(base, 29, 24, 34, 24, th.success, 255)
         if st.pinned {
-            fill_circle(base, 38, 38, 3, 0x131926, 255)
-            fill_circle(base, 38, 38, 2, 0x2563EB, 255)
+            fill_circle(base, 33, 33, 3, sel_i(th.dark, 0x18181B, 0xE4E4E7), 255)
+            fill_circle(base, 33, 33, 2, 0x2563EB, 255)
         }
     } else {
         wp := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
-        widgets.paint_window_controls_grid_argb_ptr(base, sc_w(), sc_h(), sc_w(), 1, 12, 12, true, st.mx, st.my, &wp, st.pinned, st.maximized)
+        widgets.paint_window_controls_grid_argb_ptr(base, sw, sh, sw, 1, 7, 7, th.dark, st.mx, st.my, &wp, st.pinned, st.maximized)
     }
 
-    ttl := scope_tr(&st.loc, "scope.title")
-    sub := scope_tr(&st.loc, "scope.subtitle")
-    draw_text(base, fstack, atl, 56.0, 9.0, 17.0, xdf.XU_DARK_TEXT, 255, true, ttl, 52, 0, 480, 56)
-    draw_text(base, fstack, atl, 56.0, 31.0, 11.4, xdf.XU_DARK_MUTED, 235, false, sub, 52, 0, 480, 56)
+    // Inline capability badge after title
+    ttl_w := int(text_width(fstack, atl, 15.0, &ttl) + 0.5)
+    cap_x := 51 + ttl_w + 14
+    if cap_x + 180 < sw - 148 {
+        _ := xdf.draw_badge(base, sw, sh, &th, fstack, atl, cap_x, 12, 22, scope_tr(&st.loc, "scope.cap_badge"), th.success, th.success_soft)
+    }
 
-    // Capability isolation pill
-    cap_txt := scope_tr(&st.loc, "scope.cap_badge")
-    fill_rect(base, 488, 15, 304, 26, xdf.XU_DARK_ELEVATED, 255)
-    stroke_rect(base, 488, 15, 304, 26, xdf.XU_SUCCESS, 200)
-    draw_text(base, fstack, atl, 498.0, 20.0, 10.6, xdf.XU_SUCCESS, 255, true, cap_txt, 490, 14, 790, 42)
+    // Right-aligned header icon actions: Filter, Rate, Refresh (32x30, 8px gap)
+    b_flt_x := sw - 128
+    b_rate_x := sw - 88
+    b_ref_x := sw - 48
+    hov_flt := st.mx >= b_flt_x && st.mx < b_flt_x + 32 && st.my >= 8 && st.my < 38
+    hov_rate := st.mx >= b_rate_x && st.mx < b_rate_x + 32 && st.my >= 8 && st.my < 38
+    hov_ref := st.mx >= b_ref_x && st.mx < b_ref_x + 32 && st.my >= 8 && st.my < 38
+    xdf.draw_icon_button(base, sw, sh, &th, fstack, atl, b_flt_x, 8, 32, 30, xi_icon(0xEA34), st.log_filter_focused, hov_flt)
+    xdf.draw_icon_button(base, sw, sh, &th, fstack, atl, b_rate_x, 8, 32, 30, xi_icon(sel_i(st.refresh_mode == 3, 0xE95E, 0xEA2E)), st.refresh_mode == 3, hov_rate)
+    xdf.draw_icon_button(base, sw, sh, &th, fstack, atl, b_ref_x, 8, 32, 30, xi_icon(0xE960), false, hov_ref)
 
-    // XuIcons Quick Log Filter (922..958), Auto-refresh rate (966..1002) & Manual Refresh (1010..1046) + Close (1058..1260)
-    hov_flt := st.mx >= 922 && st.mx <= 958 && st.my >= 13 && st.my <= 43
-    fill_rect(base, 922, 13, 36, 30, sel_i(hov_flt || st.log_filter_focused, xdf.XU_SKY, xdf.XU_DARK_ELEVATED), 255)
-    stroke_rect(base, 922, 13, 36, 30, sel_i(st.log_filter_focused, xdf.XU_SKY, xdf.XU_DARK_BORDER), 220)
-    draw_text(base, fstack, atl, 932.0, 19.0, 15.0, sel_i(hov_flt || st.log_filter_focused, xdf.XU_DARK_VOID, xdf.XU_SKY), 255, false, xi_icon(0xEA34), 922, 13, 958, 43)
-
-    hov_rate := st.mx >= 966 && st.mx <= 1002 && st.my >= 13 && st.my <= 43
-    rate_accent := sel_i(st.refresh_mode == 3, xdf.XU_AMBER, xdf.XU_PURPLE)
-    fill_rect(base, 966, 13, 36, 30, sel_i(hov_rate, rate_accent, xdf.XU_DARK_ELEVATED), 255)
-    stroke_rect(base, 966, 13, 36, 30, rate_accent, 220)
-    draw_text(base, fstack, atl, 976.0, 19.0, 15.0, sel_i(hov_rate, xdf.XU_DARK_VOID, rate_accent), 255, false, xi_icon(sel_i(st.refresh_mode == 3, 0xE95E, 0xEA2E)), 966, 13, 1002, 43)
-
-    hov_ref := st.mx >= 1010 && st.mx <= 1046 && st.my >= 13 && st.my <= 43
-    fill_rect(base, 1010, 13, 36, 30, sel_i(hov_ref, xdf.XU_SKY, xdf.XU_DARK_ELEVATED), 255)
-    stroke_rect(base, 1010, 13, 36, 30, xdf.XU_SKY, 220)
-    draw_text(base, fstack, atl, 1020.0, 19.0, 15.0, sel_i(hov_ref, xdf.XU_DARK_VOID, xdf.XU_SKY), 255, false, xi_icon(0xE960), 1010, 13, 1046, 43)
-
-    hov_ret := st.mx >= 1058 && st.mx <= 1260 && st.my >= 13 && st.my <= 43
-    fill_rect(base, 1058, 13, 202, 30, sel_i(hov_ret, xdf.XU_BRAND_GLOW, xdf.XU_BRAND_500), 255)
-    draw_text(base, fstack, atl, 1076.0, 20.0, 12.2, 0xFFFFFF, 255, true, scope_tr(&st.loc, "scope.btn_close"), 1058, 13, 1260, 43)
-
-    // 4-Tab Segmented Bar (y = 70..110)
+    // 4-Tab Segmented Bar (y = 58..94)
     tabs := [
         xi_icon(0xE932) + "  " + scope_tr(&st.loc, "scope.tab_cpu"),
         xi_icon(0xE952) + "  " + scope_tr(&st.loc, "scope.tab_mem"),
         xi_icon(0xE965) + "  " + scope_tr(&st.loc, "scope.tab_log"),
         xi_icon(0xE948) + "  " + scope_tr(&st.loc, "scope.tab_storage")
     ]
-    fill_rect(base, 24, 70, 1232, 40, xdf.XU_DARK_SURFACE, 255)
-    stroke_rect(base, 24, 70, 1232, 40, xdf.XU_DARK_BORDER, 255)
+    xdf.draw_segmented_frame(base, sw, sh, &th, 24, 58, cw_full, 36)
+    tab_step := (cw_full - 8) / 4
+    tab_w := tab_step - 4
     for ti in 0:4 {
-        tx := 30 + ti * 306
+        tx := 28 + ti * tab_step
         sel := st.tab == ti
-        hov_t := st.mx >= tx && st.mx <= tx + 300 && st.my >= 74 && st.my <= 106
-        if sel {
-            fill_rect(base, tx, 74, 300, 32, xdf.XU_BRAND_500, 255)
-        } else if hov_t {
-            fill_rect(base, tx, 74, 300, 32, xdf.XU_DARK_ELEVATED, 255)
-        }
-        draw_text(base, fstack, atl, f64(tx + 18), 81.0, 13.0, sel_i(sel, 0xFFFFFF, xdf.XU_DARK_MUTED), 255, sel, tabs[ti], tx, 74, tx + 300, 106)
+        hov_t := st.mx >= tx && st.mx < tx + tab_w && st.my >= 62 && st.my < 90
+        xdf.draw_segmented_item(base, sw, sh, &th, fstack, atl, tx, 62, tab_w, 28, tabs[ti], sel, hov_t)
     }
 
-    // Main Content Area (y = 124..758)
+    // Main Content Area (y = 108..ft_y)
     if st.tab == 0 {
-        // CPU & Marshal QoS sparkline card
-        fill_rect(base, 24, 124, 1232, 224, xdf.XU_DARK_SURFACE, 255)
-        stroke_rect(base, 24, 124, 1232, 224, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, fstack, atl, 40.0, 138.0, 14.0, xdf.XU_DARK_TEXT, 255, true, scope_tr(&st.loc, "scope.hdr_cpu"), 32, 128, 1240, 166)
+        xdf.draw_card(base, sw, sh, &th, 24, 108, cw_full, 224)
+        draw_text(base, fstack, atl, 40.0, 122.0, 14.0, th.text, 255, true, scope_tr(&st.loc, "scope.hdr_cpu"), 32, 112, sw - 40, 150)
 
         gx := 40
-        gy := 170
-        gw := 1200
+        gy := 154
+        gw := iw
         gh := 160
-        fill_rect(base, gx, gy, gw, gh, xdf.XU_DARK_CANVAS, 255)
-        stroke_rect(base, gx, gy, gw, gh, xdf.XU_DARK_BORDER, 255)
-        // Grid lines
+        xdf.draw_inset_panel(base, sw, sh, &th, gx, gy, gw, gh, true)
         for gi in 1:4 {
-            fill_rect(base, gx + 1, gy + (gh * gi) / 4, gw - 2, 1, xdf.XU_DARK_BORDER, 160)
+            fill_rect(base, gx + 1, gy + (gh * gi) / 4, gw - 2, 1, th.border, 160)
         }
         span_n := st.cpu_hist.len - 1
         if span_n > 0 {
@@ -542,82 +561,75 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
                 x1 := gx + 12 + i * step_x
                 y0 := gy + gh - 12 - int(st.cpu_hist[i - 1] * f64(gh - 28))
                 y1 := gy + gh - 12 - int(st.cpu_hist[i] * f64(gh - 28))
-                fill_rect(base, x1 - 1, y1, 3, (gy + gh - 8) - y1, xdf.XU_BRAND_500, 65)
-                draw_line(base, x0, y0, x1, y1, xdf.XU_BRAND_GLOW, 255)
+                fill_rect(base, x1 - 1, y1, 3, (gy + gh - 8) - y1, th.accent, 52)
+                draw_line(base, x0, y0, x1, y1, th.accent, 255)
             }
         }
 
-        // 3 KPI cards row 1
-        kw := 398
-        draw_kpi_card(base, fstack, atl, 24, 364, kw, 84,
+        kw := (cw_full - 32) / 3
+        draw_kpi_card(base, &th, fstack, atl, 24, 348, kw, 84,
             scope_tr(&st.loc, "scope.kpi_tasks"),
-            str(st.tasks_cnt) + " tasks · " + str(st.ticks) + " ticks", xdf.XU_BRAND_GLOW)
-        draw_kpi_card(base, fstack, atl, 441, 364, kw, 84,
+            str(st.tasks_cnt) + " tasks · " + str(st.ticks) + " ticks", th.accent)
+        draw_kpi_card(base, &th, fstack, atl, 24 + kw + 16, 348, kw, 84,
             scope_tr(&st.loc, "scope.kpi_ram"),
-            str(st.mem_used_mb) + " / " + str(st.mem_tot_mb) + " MB", xdf.XU_SKY)
-        draw_kpi_card(base, fstack, atl, 858, 364, kw, 84,
+            str(st.mem_used_mb) + " / " + str(st.mem_tot_mb) + " MB", th.info)
+        draw_kpi_card(base, &th, fstack, atl, 24 + (kw + 16) * 2, 348, kw, 84,
             scope_tr(&st.loc, "scope.kpi_cs"),
-            str(st.cs_pages) + " SHA-256 · " + str(st.sbx_denials) + " MAC deny", xdf.XU_AMBER)
+            str(st.cs_pages) + " SHA-256 · " + str(st.sbx_denials) + " MAC deny", th.warning)
 
-        // 3 KPI cards row 2
-        draw_kpi_card(base, fstack, atl, 24, 464, kw, 84,
+        draw_kpi_card(base, &th, fstack, atl, 24, 448, kw, 84,
             scope_tr(&st.loc, "scope.kpi_wkdm"),
-            str(st.wkdm_pages) + " pages · " + str(st.wkdm_saved_kb) + " KB saved", xdf.XU_SUCCESS)
-        draw_kpi_card(base, fstack, atl, 441, 464, kw, 84,
+            str(st.wkdm_pages) + " pages · " + str(st.wkdm_saved_kb) + " KB saved", th.success)
+        draw_kpi_card(base, &th, fstack, atl, 24 + kw + 16, 448, kw, 84,
             scope_tr(&st.loc, "scope.kpi_pf"),
             str(st.demand_pfs) + " #PF · " + str(st.cow_faults) + " OOL CoW", xdf.XU_PURPLE)
-        draw_kpi_card(base, fstack, atl, 858, 464, kw, 84,
+        draw_kpi_card(base, &th, fstack, atl, 24 + (kw + 16) * 2, 448, kw, 84,
             scope_tr(&st.loc, "scope.kpi_svcs"),
-            str(st.launchd_svcs) + " active Mach services", xdf.XU_BRAND_500)
+            str(st.launchd_svcs) + " active Mach services", th.brand)
 
-        // Raw Telemetry Snapshot Box
-        fill_rect(base, 24, 566, 1232, 186, xdf.XU_DARK_SURFACE, 255)
-        stroke_rect(base, 24, 566, 1232, 186, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, fstack, atl, 40.0, 580.0, 13.5, xdf.XU_AMBER, 255, true, scope_tr(&st.loc, "scope.mach_hdr"), 32, 570, 1240, 610)
-        draw_text(base, mfstack, matl, 40.0, 612.0, 12.6, xdf.XU_DARK_TEXT, 245, false, "stat: " + st.stat_raw, 36, 608, 1240, 646)
-        draw_text(base, mfstack, matl, 40.0, 646.0, 12.6, xdf.XU_SKY, 245, false, "mach: " + st.mach_raw, 36, 640, 1240, 680)
+        raw_h := min_i(186, ft_y - 560)
+        xdf.draw_card(base, sw, sh, &th, 24, 548, cw_full, raw_h)
+        draw_text(base, fstack, atl, 40.0, 562.0, 13.5, th.text, 255, true, scope_tr(&st.loc, "scope.mach_hdr"), 32, 552, sw - 40, 592)
+        draw_text(base, mfstack, matl, 40.0, 594.0, 12.2, th.text, 245, false, "stat: " + st.stat_raw, 36, 590, sw - 40, 628)
+        draw_text(base, mfstack, matl, 40.0, 628.0, 12.2, th.info, 245, false, "mach: " + st.mach_raw, 36, 622, sw - 40, 662)
         $abi_s := "xuos-x64"
         if xu_target_arch() == 0 { abi_s = "xuos-arm64" }
-        draw_text(base, mfstack, matl, 40.0, 684.0, 12.4, xdf.XU_DARK_MUTED, 235, false, "bundle: /apps/XuScope.xapp (org.xulang.scope) · locale=" + st.loc + " · ABI=" + abi_s, 36, 678, 1240, 720)
+        draw_text(base, mfstack, matl, 40.0, 666.0, 12.0, th.muted, 245, false, "bundle: /apps/XuScope.xapp (org.xulang.scope) · locale=" + st.loc + " · ABI=" + abi_s, 36, 660, sw - 40, 548 + raw_h - 4)
     } else if st.tab == 1 {
-        // Memory & Fold (WKdm) + IORegistry
-        fill_rect(base, 24, 124, 1232, 150, xdf.XU_DARK_SURFACE, 255)
-        stroke_rect(base, 24, 124, 1232, 150, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, fstack, atl, 40.0, 138.0, 14.0, xdf.XU_DARK_TEXT, 255, true, scope_tr(&st.loc, "scope.hdr_mem"), 32, 128, 1240, 168)
+        xdf.draw_card(base, sw, sh, &th, 24, 108, cw_full, 150)
+        draw_text(base, fstack, atl, 40.0, 122.0, 14.0, th.text, 255, true, scope_tr(&st.loc, "scope.hdr_mem"), 32, 112, sw - 40, 152)
 
         $pct := 25
         if st.mem_tot_mb > 0 {
             pct = clamp_i((st.mem_used_mb * 100) / st.mem_tot_mb, 2, 100)
         }
-        fill_rect(base, 40, 178, 1200, 26, xdf.XU_DARK_CANVAS, 255)
-        stroke_rect(base, 40, 178, 1200, 26, xdf.XU_DARK_BORDER, 255)
-        fill_rect(base, 42, 180, (1196 * pct) / 100, 22, xdf.XU_SUCCESS, 255)
+        xdf.draw_progress_bar(base, sw, sh, &th, 40, 162, iw, 22, pct, th.success)
         mem_txt := str(st.mem_used_mb) + " MB / " + str(st.mem_tot_mb) + " MB (" + str(pct) + "%)  ·  Fold (WKdm): " + str(st.wkdm_pages) + " pages (" + str(st.wkdm_saved_kb) + " KB saved)  ·  Demand #PF: " + str(st.demand_pfs)
-        draw_text(base, mfstack, matl, 40.0, 218.0, 13.0, xdf.XU_DARK_TEXT, 255, false, mem_txt, 36, 212, 1240, 256)
+        draw_text(base, mfstack, matl, 40.0, 202.0, 12.6, th.text, 255, false, mem_txt, 36, 196, sw - 40, 240)
 
-        // IORegistry list
-        fill_rect(base, 24, 290, 1232, 462, xdf.XU_DARK_SURFACE, 255)
-        stroke_rect(base, 24, 290, 1232, 462, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, fstack, atl, 40.0, 304.0, 13.5, xdf.XU_SKY, 255, true, scope_tr(&st.loc, "scope.ioreg_hdr"), 32, 296, 1240, 336)
+        ioreg_h := min_i(476, ft_y - 286)
+        xdf.draw_card(base, sw, sh, &th, 24, 274, cw_full, ioreg_h)
+        draw_text(base, fstack, atl, 40.0, 288.0, 13.5, th.text, 255, true, scope_tr(&st.loc, "scope.ioreg_hdr"), 32, 280, sw - 40, 320)
 
-        max_rows := 18
+        max_rows := max_i(8, (ioreg_h - 60) / 22)
         max_sc := max_i(0, st.ioreg_lines.len - max_rows)
         sc := clamp_i(st.ioreg_scroll, 0, max_sc)
         $r := 0
         while r < max_rows && (sc + r) < st.ioreg_lines.len {
             ln := st.ioreg_lines[sc + r]
-            ry := 340 + r * 22
+            ry := 324 + r * 22
             if (r & 1) == 1 {
-                fill_rect(base, 36, ry - 2, 1196, 21, xdf.XU_DARK_CANVAS, 180)
+                xdf.fill_rrect_clipped(base, sw, sw, sh, 36, ry - 2, iw - 4, 21, th.radius_sm, th.elevated, 200)
             }
-            draw_text(base, mfstack, matl, 44.0, f64(ry), 12.4, xdf.XU_DARK_TEXT, 245, false, ln, 40, ry - 2, 1230, ry + 20)
+            draw_text(base, mfstack, matl, 44.0, f64(ry), 12.2, th.text, 245, false, ln, 40, ry - 2, sw - 50, ry + 20)
             r += 1
         }
     } else if st.tab == 2 {
-        // Tab 2: Annals Unified Log (/proc/oslog)
-        fill_rect(base, 24, 124, 1232, 628, xdf.XU_DARK_SURFACE, 255)
-        stroke_rect(base, 24, 124, 1232, 628, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, fstack, atl, 40.0, 138.0, 14.0, xdf.XU_AMBER, 255, true, scope_tr(&st.loc, "scope.oslog_hdr"), 32, 128, 748, 168)
+        log_h := min_i(644, ft_y - 120)
+        xdf.draw_card(base, sw, sh, &th, 24, 108, cw_full, log_h)
+        qx := sw - 498
+        bx_deny := sw - 236
+        draw_text(base, fstack, atl, 40.0, 122.0, 14.0, th.text, 255, true, scope_tr(&st.loc, "scope.oslog_hdr"), 32, 112, qx - 10, 152)
 
         q_low := strings.to_lower(&st.log_filter)
         $deny_cnt := 0
@@ -630,39 +642,33 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
                 rl_low := strings.to_lower(&raw_ln)
                 ok_ln = strings.contains(&rl_low, q_low + "")
             }
-            if ok_ln {
-                disp_lines.push(raw_ln + "")
-            }
+            if ok_ln { disp_lines.push(raw_ln + "") }
         }
 
-        hov_q := st.mx >= 756 && st.mx <= 1010 && st.my >= 132 && st.my <= 160
-        fill_rect(base, 756, 132, 254, 28, xdf.XU_DARK_CANVAS, 255)
-        stroke_rect(base, 756, 132, 254, 28, sel_i(st.log_filter_focused, xdf.XU_SKY, sel_i(hov_q, xdf.XU_AMBER, xdf.XU_DARK_BORDER)), 255)
+        hov_q := st.mx >= qx && st.mx < qx + 250 && st.my >= 116 && st.my < 144
+        xdf.fill_rrect_clipped(base, sw, sw, sh, qx, 116, 250, 28, th.radius_md, th.canvas, 255)
+        xdf.stroke_rrect_clipped(base, sw, sw, sh, qx, 116, 250, 28, th.radius_md, sel_i(st.log_filter_focused, th.accent, sel_i(hov_q, th.ctrl_border, th.border)), 255)
         $q_disp := scope_tr(&st.loc, "scope.log_search_ph")
-        $q_col := xdf.XU_DARK_MUTED
+        $q_col := th.muted
         if st.log_filter_focused || st.log_filter.len > 0 {
             $cur_m := ""
             if st.log_filter_focused { cur_m = "_" }
             q_disp = "/ " + st.log_filter + cur_m
-            q_col = xdf.XU_DARK_TEXT
+            q_col = th.text
         }
-        draw_text(base, mfstack, matl, 766.0, 138.0, 11.6, q_col, 250, false, q_disp, 760, 132, 986, 160)
+        draw_text(base, mfstack, matl, f64(qx + 10), 122.0, 11.6, q_col, 250, false, q_disp, qx + 6, 116, qx + 226, 144)
         if st.log_filter.len > 0 {
-            draw_text(base, fstack, atl, 990.0, 138.0, 13.0, xdf.XU_BRAND_GLOW, 255, false, xi_icon(0xEA22), 986, 132, 1008, 160)
+            draw_text(base, fstack, atl, f64(qx + 230), 122.0, 13.0, th.danger, 255, false, xi_icon(0xEA22), qx + 226, 116, qx + 248, 144)
         }
 
-        hov_flt := st.mx >= 1020 && st.mx <= 1240 && st.my >= 132 && st.my <= 160
+        hov_flt_d := st.mx >= bx_deny && st.mx < bx_deny + 200 && st.my >= 116 && st.my < 144
         $flt_lbl := scope_tr(&st.loc, "scope.btn_deny_only") + " (" + str(deny_cnt) + ")"
         if st.deny_only {
             flt_lbl = scope_tr(&st.loc, "scope.btn_all_logs") + " [" + str(deny_cnt) + "]"
         }
-        flt_bg := sel_i(st.deny_only || hov_flt, xdf.XU_AMBER, xdf.XU_DARK_ELEVATED)
-        flt_fg := sel_i(st.deny_only || hov_flt, xdf.XU_DARK_VOID, xdf.XU_AMBER)
-        fill_rect(base, 1020, 132, 220, 28, flt_bg, 255)
-        stroke_rect(base, 1020, 132, 220, 28, xdf.XU_AMBER, 230)
-        draw_text(base, fstack, atl, 1034.0, 138.0, 11.8, flt_fg, 255, true, flt_lbl, 1022, 132, 1238, 160)
+        xdf.draw_button(base, sw, sh, &th, fstack, atl, bx_deny, 116, 200, 28, flt_lbl, sel_i(st.deny_only, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), hov_flt_d, false)
 
-        max_rows := 25
+        max_rows := min_i(26, max_i(10, (ft_y - 174) / 22))
         max_sc := max_i(0, disp_lines.len - max_rows)
         sc := clamp_i(st.log_scroll, 0, max_sc)
         end_idx := disp_lines.len - sc
@@ -672,35 +678,31 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
         $idx := start_idx
         while idx < end_idx && r < max_rows {
             ln := disp_lines[idx]
-            ry := 174 + r * 22
+            ry := 158 + r * 22
             if (r & 1) == 1 {
-                fill_rect(base, 36, ry - 2, 1196, 21, xdf.XU_DARK_CANVAS, 180)
+                xdf.fill_rrect_clipped(base, sw, sw, sh, 36, ry - 2, iw - 4, 21, th.radius_sm, th.elevated, 200)
             }
-            $col := xdf.XU_DARK_TEXT
-            if strings.contains(&ln, "WARN") || strings.contains(&ln, "DENY") { col = xdf.XU_AMBER }
-            else if strings.contains(&ln, "ERR") || strings.contains(&ln, "FAIL") { col = xdf.XU_BRAND_GLOW }
-            else if strings.contains(&ln, "OK") || strings.contains(&ln, "PASS") { col = xdf.XU_SUCCESS }
-            draw_text(base, mfstack, matl, 44.0, f64(ry), 12.2, col, 248, false, ln, 40, ry - 2, 1230, ry + 20)
+            $col := th.text
+            if strings.contains(&ln, "WARN") || strings.contains(&ln, "DENY") { col = th.warning }
+            else if strings.contains(&ln, "ERR") || strings.contains(&ln, "FAIL") { col = th.danger }
+            else if strings.contains(&ln, "OK") || strings.contains(&ln, "PASS") { col = th.success }
+            draw_text(base, mfstack, matl, 44.0, f64(ry), 12.0, col, 248, false, ln, 40, ry - 2, sw - 50, ry + 20)
             r += 1
             idx += 1
         }
     } else {
-        // Tab 3: Mounted Block Storage Volumes, Inode Pools & XUFS v5 Page Cache
-        fill_rect(base, 24, 124, 1232, 104, xdf.XU_DARK_SURFACE, 255)
-        stroke_rect(base, 24, 124, 1232, 104, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, fstack, atl, 40.0, 136.0, 14.0, xdf.XU_SKY, 255, true, scope_tr(&st.loc, "scope.hdr_storage"), 32, 128, 1240, 166)
+        xdf.draw_card(base, sw, sh, &th, 24, 108, cw_full, 104)
+        draw_text(base, fstack, atl, 40.0, 120.0, 14.0, th.text, 255, true, scope_tr(&st.loc, "scope.hdr_storage"), 32, 112, sw - 40, 150)
         $mounted_cnt := 1
         if st.fat32_secs > 0 { mounted_cnt += 1 }
         if st.ext2_secs > 0 { mounted_cnt += 1 }
         bc_tot := st.blkfs_cache_hits + st.blkfs_cache_misses
         $bc_rate := 0
-        if bc_tot > 0 {
-            bc_rate = (st.blkfs_cache_hits * 100 + bc_tot / 2) / bc_tot
-        }
+        if bc_tot > 0 { bc_rate = (st.blkfs_cache_hits * 100 + bc_tot / 2) / bc_tot }
         sum_line := "Active Mounts: " + str(mounted_cnt) + "/3  ·  XUFS pcache: 128K (hits=" + str(st.xufs_pcache_hits) + ")  ·  Block LRU: 64K WB (hits=" + str(st.blkfs_cache_hits) + "/" + str(bc_tot) + " · " + str(bc_rate) + "% · dirty=" + str(st.blkfs_cache_dirty) + " · bg=" + str(st.blkfs_cache_bg) + " · flushes=" + str(st.blkfs_cache_flushes) + ")"
-        draw_text(base, mfstack, matl, 40.0, 168.0, 12.6, xdf.XU_DARK_TEXT, 248, false, sum_line, 36, 164, 1240, 194)
+        draw_text(base, mfstack, matl, 40.0, 152.0, 12.4, th.text, 248, false, sum_line, 36, 148, sw - 40, 178)
         sub_line := "Integrity & Ops: CRC32C + CoW B+Tree (XUFS0050)  ·  VFAT LFN + BFS Dirs (FAT32)  ·  Multi-BG Orlov + Doubly/Triply-Indirect + Aged/WM pdflush (ext2 RW)"
-        draw_text(base, mfstack, matl, 40.0, 196.0, 12.2, xdf.XU_DARK_MUTED, 235, false, sub_line, 36, 192, 1240, 222)
+        draw_text(base, mfstack, matl, 40.0, 180.0, 12.0, th.muted, 245, false, sub_line, 36, 176, sw - 40, 206)
 
         $x_tot := 549 + st.xufs_data_secs
         if x_tot <= 0 { x_tot = 1 }
@@ -729,7 +731,7 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
             "External NVMe / VirtIO Volume  ·  /Volumes/NVMe  (" + sel_s(st.fat32_secs > 0, "FAT32 · VFAT LFN · In-Place Rename · RW", "FAT32 · Not Attached") + ")",
             "External SATA / VirtIO Volume  ·  /Volumes/SATA  (" + sel_s(st.ext2_secs > 0, "ext2 · " + str(max_i(1, st.ext2_groups)) + "-BG Orlov · In-Place Rename · RW", "ext2 · Not Attached") + ")"
         ]
-        v_cols := [xdf.XU_BRAND_GLOW, xdf.XU_AMBER, xdf.XU_SUCCESS]
+        v_cols := [th.accent, th.warning, th.success]
         v_useds := [x_used, f_used, e_used]
         v_frees := [x_free, f_free, e_free]
         v_tots := [x_tot, f_tot, e_tot]
@@ -745,33 +747,36 @@ fn (st &ScopeState) render(base *raw u32, fstack &font.FontStack, atl $&font.Gly
         ]
 
         for vi in 0:3 {
-            cy := 242 + vi * 172
-            fill_rect(base, 24, cy, 1232, 156, xdf.XU_DARK_SURFACE, 255)
-            stroke_rect(base, 24, cy, 1232, 156, xdf.XU_DARK_BORDER, 255)
-            fill_rect(base, 24, cy, 4, 156, v_cols[vi], 255)
-            draw_text(base, fstack, atl, 44.0, f64(cy + 14), 14.0, xdf.XU_DARK_TEXT, 255, true, v_titles[vi], 36, cy + 8, 900, cy + 44)
-
+            cy := 228 + vi * 160
+            xdf.draw_card(base, sw, sh, &th, 24, cy, cw_full, 146)
+            xdf.fill_circle_clipped(base, sw, sw, sh, 44, cy + 23, 4, v_cols[vi], 255)
+            draw_text(base, fstack, atl, 54.0, f64(cy + 14), 13.8, th.text, 255, true, v_titles[vi], 48, cy + 8, sw - 380, cy + 44)
             cap_str := fmt_sectors_h(v_useds[vi]) + " / " + fmt_sectors_h(v_tots[vi]) + "  (" + fmt_sectors_h(v_frees[vi]) + " free · " + str(v_pcts[vi]) + "%)"
-            draw_text(base, mfstack, matl, 880.0, f64(cy + 16), 12.8, v_cols[vi], 255, true, cap_str, 860, cy + 8, 1244, cy + 44)
-
-            fill_rect(base, 44, cy + 54, 1192, 24, xdf.XU_DARK_CANVAS, 255)
-            stroke_rect(base, 44, cy + 54, 1192, 24, xdf.XU_DARK_BORDER, 255)
-            if v_pcts[vi] > 0 {
-                fill_rect(base, 46, cy + 56, (1188 * v_pcts[vi]) / 100, 20, v_cols[vi], 245)
-            }
-            draw_text(base, mfstack, matl, 44.0, f64(cy + 96), 12.4, xdf.XU_DARK_MUTED, 245, false, v_details[vi], 40, cy + 90, 1244, cy + 144)
+            cw_t := int(text_width(mfstack, matl, 12.2, &cap_str) + 0.5)
+            draw_text(base, mfstack, matl, f64(sw - cw_t - 44), f64(cy + 15), 12.2, v_cols[vi], 255, true, cap_str, sw - 380, cy + 8, sw - 36, cy + 44)
+            xdf.draw_progress_bar(base, sw, sh, &th, 44, cy + 54, cw_full - 40, 20, v_pcts[vi], v_cols[vi])
+            draw_text(base, mfstack, matl, 44.0, f64(cy + 94), 12.0, th.muted, 245, false, v_details[vi], 40, cy + 88, sw - 36, cy + 138)
         }
     }
 
-    // Footer bar
-    ft_y := sc_h() - 34
-    fill_rect(base, 0, ft_y, sc_w(), 34, xdf.XU_DARK_SURFACE, 255)
-    fill_rect(base, 0, ft_y, sc_w(), 1, xdf.XU_DARK_BORDER, 255)
-    draw_text(base, fstack, atl, 24.0, f64(ft_y + 9), 11.4, xdf.XU_DARK_MUTED, 235, false, scope_tr(&st.loc, "scope.footer"), 20, ft_y + 2, sc_w() - 20, sc_h() - 2)
+    // Unified 32px footer status bar
+    $abi_foot := "xuos-x64"
+    if xu_target_arch() == 0 { abi_foot = "xuos-arm64" }
+    xdf.draw_status_bar(base, sw, sh, &th, fstack, atl, mfstack, matl, th.success, scope_tr(&st.loc, "scope.footer"), "XuOS " + xdf.XU_OS_VERSION + " · " + abi_foot + " · " + st.loc)
 
-    if hov_flt { draw_tooltip(base, fstack, atl, 940, 48, "Log Search (Cmd+F)") }
-    else if hov_rate { draw_tooltip(base, fstack, atl, 984, 48, scope_rate_label(&st.loc, st.refresh_mode) + " (T)") }
-    else if hov_ref { draw_tooltip(base, fstack, atl, 1028, 48, scope_tr(&st.loc, "scope.btn_refresh") + " (R)") }
+    if hov_flt { draw_tooltip(base, &th, fstack, atl, b_flt_x + 16, 48, "Log Search (Cmd+F)") }
+    else if hov_rate { draw_tooltip(base, &th, fstack, atl, b_rate_x + 16, 48, scope_rate_label(&st.loc, st.refresh_mode) + " (T)") }
+    else if hov_ref { draw_tooltip(base, &th, fstack, atl, b_ref_x + 16, 48, scope_tr(&st.loc, "scope.btn_refresh") + " (R)") }
+
+    if st.wc_touch.is_popover_open() {
+        $ppx := 0
+        $ppy := 0
+        $ppw := 0
+        $pph := 0
+        st.wc_touch.popover_bounds($&ppx, $&ppy, $&ppw, $&pph)
+        wp_pop := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+        widgets.paint_window_controls_popover_argb_ptr(base, sw, sh, sw, 1, ppx, ppy, th.dark, st.mx, st.my, &wp_pop, st.pinned, st.maximized, st.wc_touch.active_btn)
+    }
 }
 
 fn try_write_tmp_denied() bool {
@@ -781,12 +786,43 @@ fn try_write_tmp_denied() bool {
     << false
 }
 
+fn scope_remap_window(want_max bool, wx int, wy int, ww int, wh int) u64 {
+    $tw := ww
+    $th := wh
+    $tx := wx
+    $ty := wy
+    if !want_max {
+        tw = min_i(ww, 1100)
+        th = min_i(wh, 732)
+        tx = wx + max_i(0, (ww - tw) / 2)
+        ty = wy + max_i(0, (wh - th) / 2)
+    }
+    nva := compositor.comp_app_fb_map_at(u32(714), compositor.ROLE_DESKTOP_WINDOW, tx, ty, tw, th)
+    if nva != u64(0) {
+        unsafe {
+            g_sc_w = tw
+            g_sc_h = th
+        }
+    }
+    << nva
+}
+
 fn main() int {
     sc_init_size()
     mode_str := sys.sys_native_telemetry(6)
     is_smoke := strings.contains(&mode_str, "smoke")
 
-    fb_va := compositor.comp_app_fb_map(u32(714), compositor.ROLE_DESKTOP_WINDOW, sc_w(), sc_h())
+    $fb_va := u64(0)
+    $wx := 0
+    $wy := 0
+    $ww := sc_w()
+    $wh := sc_h()
+    has_wa := !is_smoke && compositor.comp_query_work_area($&wx, $&wy, $&ww, $&wh)
+    if has_wa {
+        fb_va = scope_remap_window(false, wx, wy, ww, wh)
+    } else {
+        fb_va = compositor.comp_app_fb_map(u32(714), compositor.ROLE_DESKTOP_WINDOW, sc_w(), sc_h())
+    }
     if fb_va == u64(0) {
         println("[XUSCOPE] failed to map zero-copy framebuffer")
         << 1
@@ -820,10 +856,7 @@ fn main() int {
     for i in 0:24 {
         hist.push(0.20 + f64((i * 7) % 19) * 0.016)
     }
-    $wc_min := true
-    $wc_max := true
-    $wc_pin := true
-    scope_load_wc_prefs($&wc_min, $&wc_max, $&wc_pin)
+    prefs := xdf.xu_load_system_prefs()
     $st := ScopeState{
         loc: cur_loc + "",
         tab: 0,
@@ -866,11 +899,15 @@ fn main() int {
         log_filter: "",
         log_filter_focused: false,
         refresh_mode: 0,
-        show_min: wc_min,
-        show_max: wc_max,
-        show_pin: wc_pin,
+        show_min: prefs.show_min,
+        show_max: prefs.show_max,
+        show_pin: prefs.show_pin,
         pinned: false,
         maximized: false,
+        wc_touch: widgets.window_control_touch_state_new(prefs.input_mode),
+        dark: prefs.dark,
+        accent: prefs.accent + "",
+        corner_radius: prefs.corner_radius,
         mx: 640,
         my: 400
     }
@@ -888,6 +925,8 @@ fn main() int {
                 else if kv == "tab=1" { st.tab = 1 }
                 else if kv == "tab=2" { st.tab = 2 }
                 else if kv == "tab=3" { st.tab = 3 }
+                else if kv == "theme=light" { st.dark = false }
+                else if kv == "theme=dark" { st.dark = true }
             }
         }
     }
@@ -1007,43 +1046,71 @@ fn main() int {
                 prev_my := st.my
                 st.mx = ex
                 st.my = ey
-                if ey <= 168 || prev_my <= 168 { dirty = true }
+                wp_mv := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                if st.wc_touch.on_move(&wp_mv, 7, 7, ex, ey, scope_now_ms(frame), (eval & 1) != 0) {
+                    dirty = true
+                }
+                if ey <= 154 || prev_my <= 154 { dirty = true }
             } else if ekind == 2 {
                 st.mx = ex
                 st.my = ey
-                wbtn := scope_wc_hit_btn(&st, ex, ey)
-                if wbtn == 0 || (ex >= 1058 && ex <= 1260 && ey >= 13 && ey <= 43) {
-                    send_exit_reply(&st)
-                    << 0
-                }
-                if wbtn == 2 {
-                    st.maximized = !st.maximized
+                sw_c := sc_w()
+                cw_full := sw_c - 48
+                tab_step := (cw_full - 8) / 4
+                wp_dn := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                $wbtn := widgets.WIN_BTN_NONE
+                if st.wc_touch.on_down(&wp_dn, 7, 7, ex, ey, scope_now_ms(frame), (eval & 0x01000000) != 0, $&wbtn) {
+                    if wbtn == widgets.WIN_BTN_CLOSE {
+                        send_exit_reply(&st)
+                        compositor.comp_client_close()
+                        << 0
+                    }
+                    if wbtn == widgets.WIN_BTN_MIN {
+                        _ := compositor.comp_app_minimize()
+                    }
+                    if wbtn == widgets.WIN_BTN_MAX {
+                        next_max := !st.maximized
+                        if has_wa {
+                            nva := scope_remap_window(next_max, wx, wy, ww, wh)
+                            if nva != u64(0) {
+                                st.maximized = next_max
+                                unsafe { base = nva as *raw u32 }
+                            }
+                        } else {
+                            st.maximized = next_max
+                        }
+                    }
+                    if wbtn == widgets.WIN_BTN_PIN {
+                        st.pinned = !st.pinned
+                        _ := compositor.comp_app_set_pin(st.pinned)
+                    }
+                    if st.wc_touch.is_popover_open() { scope_clamp_popover($&st.wc_touch, sw_c, sc_h()) }
                     dirty = true
+                    ->
                 }
-                if wbtn == 3 {
-                    st.pinned = !st.pinned
-                    dirty = true
+                if !st.maximized && !st.wc_touch.is_popover_open() && ey >= 0 && ey < xdf.XU_HEADER_H && ex >= 48 && ex < sw_c - 138 {
+                    _ := compositor.comp_app_begin_drag()
                 }
                 // Quick Log Filter icon
-                if ex >= 922 && ex <= 958 && ey >= 13 && ey <= 43 {
+                if ex >= sw_c - 128 && ex < sw_c - 96 && ey >= 8 && ey < 38 {
                     st.tab = 2
                     st.log_filter_focused = true
                     st.refresh()
                     dirty = true
                 }
                 // Auto-refresh rate toggle icon
-                if ex >= 966 && ex <= 1002 && ey >= 13 && ey <= 43 {
+                if ex >= sw_c - 88 && ex < sw_c - 56 && ey >= 8 && ey < 38 {
                     st.refresh_mode = (st.refresh_mode + 1) % 4
                     dirty = true
                 }
                 // Refresh icon
-                if ex >= 1010 && ex <= 1046 && ey >= 13 && ey <= 43 {
+                if ex >= sw_c - 48 && ex < sw_c - 16 && ey >= 8 && ey < 38 {
                     st.refresh()
                     dirty = true
                 }
-                // Tab bar clicks
-                if ey >= 70 && ey <= 110 && ex >= 30 && ex <= 1254 {
-                    nt := clamp_i((ex - 30) / 306, 0, 3)
+                // Tab bar clicks (y = 58..94)
+                if ey >= 58 && ey <= 94 && ex >= 28 && ex <= 24 + cw_full {
+                    nt := clamp_i((ex - 28) / tab_step, 0, 3)
                     if nt != st.tab {
                         st.tab = nt
                         st.refresh()
@@ -1051,8 +1118,8 @@ fn main() int {
                     }
                 }
                 // Tab 2 live keyword filter input box
-                if st.tab == 2 && ex >= 756 && ex <= 1010 && ey >= 132 && ey <= 160 {
-                    if st.log_filter.len > 0 && ex >= 986 {
+                if st.tab == 2 && ex >= sw_c - 498 && ex < sw_c - 248 && ey >= 116 && ey < 144 {
+                    if st.log_filter.len > 0 && ex >= sw_c - 272 {
                         st.log_filter = ""
                         st.log_scroll = 0
                     }
@@ -1063,9 +1130,41 @@ fn main() int {
                     dirty = true
                 }
                 // Tab 2 CAP DENY filter toggle button
-                if st.tab == 2 && ex >= 1020 && ex <= 1240 && ey >= 132 && ey <= 160 {
+                if st.tab == 2 && ex >= sw_c - 236 && ex < sw_c - 36 && ey >= 116 && ey < 144 {
                     st.deny_only = !st.deny_only
                     st.log_scroll = 0
+                    dirty = true
+                }
+            } else if ekind == 3 {
+                st.mx = ex
+                st.my = ey
+                wp_up := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                $wbtn := widgets.WIN_BTN_NONE
+                if st.wc_touch.on_up(&wp_up, ex, ey, scope_now_ms(frame), $&wbtn) {
+                    if wbtn == widgets.WIN_BTN_CLOSE {
+                        send_exit_reply(&st)
+                        compositor.comp_client_close()
+                        << 0
+                    }
+                    if wbtn == widgets.WIN_BTN_MIN {
+                        _ := compositor.comp_app_minimize()
+                    }
+                    if wbtn == widgets.WIN_BTN_MAX {
+                        next_max := !st.maximized
+                        if has_wa {
+                            nva := scope_remap_window(next_max, wx, wy, ww, wh)
+                            if nva != u64(0) {
+                                st.maximized = next_max
+                                unsafe { base = nva as *raw u32 }
+                            }
+                        } else {
+                            st.maximized = next_max
+                        }
+                    }
+                    if wbtn == widgets.WIN_BTN_PIN {
+                        st.pinned = !st.pinned
+                        _ := compositor.comp_app_set_pin(st.pinned)
+                    }
                     dirty = true
                 }
             } else if ekind == 6 {
@@ -1074,6 +1173,7 @@ fn main() int {
                 has_cmd := (mods & (xdf.MOD_CMD | xdf.MOD_CTRL)) != 0
                 if has_cmd && (key == 113 || key == 81 || key == 119 || key == 87) {
                     send_exit_reply(&st)
+                    compositor.comp_client_close()
                     << 0
                 }
                 if has_cmd && (key == 100 || key == 68) {
@@ -1108,12 +1208,18 @@ fn main() int {
                         dirty = true
                     }
                 } else if key == 27 {
+                    if st.wc_touch.is_popover_open() {
+                        _ := st.wc_touch.dismiss()
+                        dirty = true
+                        ->
+                    }
                     if st.log_filter.len > 0 {
                         st.log_filter = ""
                         st.log_scroll = 0
                         dirty = true
                     } else {
                         send_exit_reply(&st)
+                        compositor.comp_client_close()
                         << 0
                     }
                 } else if !has_cmd && key == 47 && st.tab == 2 {

@@ -50,18 +50,18 @@ KERNEL_DRV_SRCS    := $(KERNEL_DRV_BUS) $(KERNEL_DRV_BOARD) $(KERNEL_DRV_STORAGE
 KERNEL_FS_SRCS     := fs/xufs_format.xu fs/xufs_vol.xu fs/xufs_alloc.xu fs/xufs_crypt.xu fs/xufs_btree.xu fs/xufs_cache.xu fs/xufs_fsck.xu fs/xufs.xu fs/installer.xu
 KERNEL_NET_SRCS    := net/dhcp_dns.xu net/tls13.xu net/http_client.xu net/socket.xu
 KERNEL_SHARED_DIAG_SRCS := fs/xufs_selftest.xu net/net_selftest.xu
-KERNEL_XUCORE_SRCS := xucore/xucore_vfs.xu xucore/xucore_sys.xu
+KERNEL_XUCORE_SRCS := xucore/xucore_vfs.xu xucore/xucore_sys.xu xucore/xucore_drvhost.xu
 KERNEL_PROC_SRCS   := proc/core_user.xu proc/sched.xu proc/ipc.xu proc/exec_vfs.xu proc/personality.xu proc/proc_ctx.xu proc/user_mm.xu proc/user_sock.xu proc/user_media_drm.xu proc/user_vfs_mm.xu proc/user_vfs_export.xu proc/user_signal_time.xu proc/foreign_drvhost.xu proc/user_syscall.xu proc/user_loader.xu proc/user_xapp.xu
 KERNEL_BRIDGE_LINUX := bridge/linux/linux_drvhost.xu
 KERNEL_BRIDGE_MAC  := bridge/macos/commpage.xu bridge/macos/mach.xu bridge/macos/kqueue.xu bridge/macos/gcd.xu bridge/macos/iokit.xu bridge/macos/apfs.xu bridge/macos/codesign.xu bridge/macos/sandbox.xu bridge/macos/launchd.xu bridge/macos/darwin_notify.xu bridge/macos/oslog.xu bridge/macos/macos_drvhost.xu
 KERNEL_BRIDGE_WIN  := bridge/windows/nt_env.xu bridge/windows/win_bridge.xu bridge/windows/win_drvhost.xu
 KERNEL_SHELL_CORE_SRCS := shell/shell.xu
-KERNEL_SHELL_DIAG_SRCS := shell/diag_cmds.xu shell/user_selftest.xu shell/sim_fixture.xu
+KERNEL_SHELL_DIAG_SRCS := shell/diag_cmds.xu shell/user_selftest.xu shell/user_selftest_waves.xu shell/user_selftest_sec_sysd.xu shell/sim_fixture.xu
 KERNEL_SHELL_STUB_SRCS := shell/diag_stub.xu
-SURFACE_PKG_SRCS   := surfaces/mod.xu surfaces/perception_ring.xu surfaces/embedded_ui/mod.xu surfaces/mobile_ui/mod.xu surfaces/desktop_ui/mod.xu surfaces/server_ui/mod.xu
+SURFACE_PKG_SRCS   := surfaces/mod.xu surfaces/interaction.xu surfaces/widgets_contract.xu surfaces/perception_ring.xu surfaces/embedded_ui/mod.xu surfaces/mobile_ui/mod.xu surfaces/desktop_ui/mod.xu surfaces/server_ui/mod.xu
 DRIVER_CORE_PKG_SRCS := drivers/mod.xu drivers/class_ops.xu drivers/devmgr.xu drivers/drvhost.xu drivers/power_match.xu drivers/iommu_msix.xu drivers/virtio_pci.xu drivers/z_limits_64.xu drivers/z_limits_32.xu drivers/sim/z_sim_hooks_off.xu
 DRIVER_SIM_PKG_SRCS  := drivers/sim/dma_fence.xu drivers/sim/suspend_dirty.xu drivers/sim/qos_telemetry.xu drivers/sim/clk_ras.xu drivers/sim/pmu_opp.xu drivers/sim/pcie_sriov.xu drivers/sim/cxl_mem.xu drivers/sim/ufshci_mcq.xu drivers/sim/nvme_zns.xu drivers/sim/virtio_fs.xu drivers/sim/virtio_vsock.xu drivers/sim/virtio_iommu.xu drivers/sim/virtio_crypto.xu drivers/sim/virtio_mem.xu drivers/sim/virtio_pmem.xu drivers/sim/virtio_snd.xu drivers/sim/virtio_gpio.xu drivers/sim/virtio_i2c.xu drivers/sim/virtio_can.xu drivers/sim/virtio_spi.xu drivers/sim/virtio_rtc.xu drivers/sim/virtio_scmi.xu drivers/sim/z_sim_arena_dyn64.xu drivers/sim/z_sim_arena_static.xu drivers/sim/z_sim_hooks_on.xu
-XKERNEL_CORE_PKG_SRCS := xkernel/error.xu xkernel/owned.xu xkernel/handle.xu xkernel/channel.xu xkernel/waitset.xu xkernel/process.xu xkernel/service.xu xkernel/fence.xu xkernel/master_owner.xu xkernel/display.xu xkernel/net_master.xu xkernel/input_master.xu xkernel/audio_master.xu xkernel/crash.xu xkernel/task.xu xkernel/futex.xu xkernel/xuring.xu xkernel/io_step.xu xkernel/policy_kern.xu xkernel/pcc_gate.xu xkernel/exec_guard.xu xkernel/perm.xu xkernel/auth.xu xkernel/audit.xu xkernel/mpu.xu xkernel/xex.xu xkernel/xapp.xu xkernel/surface_policy.xu xkernel/syscall.xu xkernel/blkfs_cache.xu xkernel/blkfs_gpt.xu xkernel/blkfs_fat32.xu xkernel/blkfs_ext2.xu xkernel/vfs.xu xkernel/vnode.xu xkernel/z_pool_storage.xu xkernel/z_pool_storage_static.xu xkernel/z_pool_storage_dyn64.xu
+XKERNEL_CORE_PKG_SRCS := xkernel/error.xu xkernel/safe_raw.xu xkernel/owned.xu xkernel/handle.xu xkernel/channel.xu xkernel/waitset.xu xkernel/process.xu xkernel/service.xu xkernel/fence.xu xkernel/master_owner.xu xkernel/display.xu xkernel/net_master.xu xkernel/input_master.xu xkernel/audio_master.xu xkernel/crash.xu xkernel/task.xu xkernel/futex.xu xkernel/xuring.xu xkernel/io_step.xu xkernel/policy_kern.xu xkernel/pcc_gate.xu xkernel/exec_guard.xu xkernel/perm.xu xkernel/auth.xu xkernel/audit.xu xkernel/mpu.xu xkernel/xex.xu xkernel/xapp.xu xkernel/surface_policy.xu xkernel/syscall.xu xkernel/blkfs_cache.xu xkernel/blkfs_gpt.xu xkernel/blkfs_fat32.xu xkernel/blkfs_ext2.xu xkernel/vfs.xu xkernel/vnode.xu xkernel/z_pool_storage.xu xkernel/z_pool_storage_static.xu xkernel/z_pool_storage_dyn64.xu
 XKERNEL_DIAG_PKG_SRCS := xkernel/selftest.xu xkernel/z_selftest_subsys.xu
 KERNEL_CORE_PKG_SRCS := kmeta/mod.xu $(DRIVER_CORE_PKG_SRCS) $(XKERNEL_CORE_PKG_SRCS)
 KERNEL_PKG_SRCS      := $(KERNEL_CORE_PKG_SRCS) $(DRIVER_SIM_PKG_SRCS) $(XKERNEL_DIAG_PKG_SRCS) $(SURFACE_PKG_SRCS)
@@ -100,10 +100,10 @@ ifeq ($(WITH_HORIZON),1)
 BROWSER_SRCS := $(shell find $(BROWSER_DIR) -maxdepth 3 -name '*.xu' ! -path '$(BROWSER_DIR)/tests/*' ! -name '*_test.xu') $(BROWSER_DIR)/xu.xun $(SYS_PKG_SRCS)
 BROWSER_MANIFEST := $(BROWSER_DIR)/manifest.xun
 X64_HORIZON_DEPS := build/xubrowser.xex $(BROWSER_MANIFEST)
-X64_HORIZON_DISK_ARGS := /apps/XuBrowser.xapp/manifest.xun=$(BROWSER_MANIFEST) /apps/XuBrowser.xapp/bin/main-x64.xex=build/xubrowser.xex
+X64_HORIZON_DISK_ARGS := /apps/XuBrowser.xapp/manifest.xun=$(BROWSER_MANIFEST) /apps/XuBrowser.xapp/bin/main-x64.xex=build/xubrowser.xex $(if $(wildcard $(BROWSER_DIR)/assets/logo.png),/apps/XuBrowser.xapp/logo.png=$(BROWSER_DIR)/assets/logo.png)
 ARM64_HORIZON_XEX := build/arm64/xubrowser_arm64.xex
 ARM64_HORIZON_MANIFEST := $(BROWSER_MANIFEST)
-ARM64_HORIZON_DISK_ARGS := /apps/XuBrowser.xapp/manifest.xun=$(BROWSER_MANIFEST) /apps/XuBrowser.xapp/bin/main-arm64.xex=build/arm64/xubrowser_arm64.xex
+ARM64_HORIZON_DISK_ARGS := /apps/XuBrowser.xapp/manifest.xun=$(BROWSER_MANIFEST) /apps/XuBrowser.xapp/bin/main-arm64.xex=build/arm64/xubrowser_arm64.xex $(if $(wildcard $(BROWSER_DIR)/assets/logo.png),/apps/XuBrowser.xapp/logo.png=$(BROWSER_DIR)/assets/logo.png)
 else
 BROWSER_SRCS :=
 BROWSER_MANIFEST :=
@@ -120,10 +120,10 @@ ifeq ($(WITH_FORGE),1)
 FORGE_SRCS := $(shell find $(FORGE_DIR) -maxdepth 3 -name '*.xu' ! -path '$(FORGE_DIR)/tests/*' ! -name '*_test.xu') $(FORGE_DIR)/xu.xun
 FORGE_MANIFEST := $(FORGE_DIR)/manifest.xun
 X64_FORGE_DEPS := build/xuforge.xex $(FORGE_MANIFEST)
-X64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-x64.xex=build/xuforge.xex
+X64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-x64.xex=build/xuforge.xex $(if $(wildcard $(FORGE_DIR)/assets/logo.png),/apps/XuForge.xapp/logo.png=$(FORGE_DIR)/assets/logo.png)
 ARM64_FORGE_XEX := build/arm64/xuforge_arm64.xex
 ARM64_FORGE_MANIFEST := $(FORGE_MANIFEST)
-ARM64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-arm64.xex=build/arm64/xuforge_arm64.xex
+ARM64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-arm64.xex=build/arm64/xuforge_arm64.xex $(if $(wildcard $(FORGE_DIR)/assets/logo.png),/apps/XuForge.xapp/logo.png=$(FORGE_DIR)/assets/logo.png)
 RV64_FORGE_MANIFEST := $(FORGE_MANIFEST)
 RV64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
 else
@@ -144,10 +144,10 @@ ifeq ($(WITH_PROMPT),1)
 PROMPT_SRCS := $(shell find $(PROMPT_DIR) -maxdepth 3 -name '*.xu' ! -path '$(PROMPT_DIR)/tests/*' ! -name '*_test.xu') $(PROMPT_DIR)/xu.xun
 PROMPT_MANIFEST := $(PROMPT_DIR)/manifest.xun
 X64_PROMPT_DEPS := build/xuprompt.xex $(PROMPT_MANIFEST)
-X64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-x64.xex=build/xuprompt.xex
+X64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-x64.xex=build/xuprompt.xex $(if $(wildcard $(PROMPT_DIR)/assets/logo.png),/apps/XuPrompt.xapp/logo.png=$(PROMPT_DIR)/assets/logo.png)
 ARM64_PROMPT_XEX := build/arm64/xuprompt_arm64.xex
 ARM64_PROMPT_MANIFEST := $(PROMPT_MANIFEST)
-ARM64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-arm64.xex=build/arm64/xuprompt_arm64.xex
+ARM64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-arm64.xex=build/arm64/xuprompt_arm64.xex $(if $(wildcard $(PROMPT_DIR)/assets/logo.png),/apps/XuPrompt.xapp/logo.png=$(PROMPT_DIR)/assets/logo.png)
 RV64_PROMPT_MANIFEST := $(PROMPT_MANIFEST)
 RV64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
 else
@@ -168,10 +168,10 @@ ifeq ($(WITH_FOLIO),1)
 FOLIO_SRCS := $(shell find $(FOLIO_DIR) -maxdepth 3 -name '*.xu' ! -path '$(FOLIO_DIR)/tests/*' ! -name '*_test.xu') $(FOLIO_DIR)/xu.xun
 FOLIO_MANIFEST := $(FOLIO_DIR)/manifest.xun
 X64_FOLIO_DEPS := build/xufolio.xex $(FOLIO_MANIFEST)
-X64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-x64.xex=build/xufolio.xex
+X64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-x64.xex=build/xufolio.xex $(if $(wildcard $(FOLIO_DIR)/assets/logo.png),/apps/XuFolio.xapp/logo.png=$(FOLIO_DIR)/assets/logo.png)
 ARM64_FOLIO_XEX := build/arm64/xufolio_arm64.xex
 ARM64_FOLIO_MANIFEST := $(FOLIO_MANIFEST)
-ARM64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-arm64.xex=build/arm64/xufolio_arm64.xex
+ARM64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-arm64.xex=build/arm64/xufolio_arm64.xex $(if $(wildcard $(FOLIO_DIR)/assets/logo.png),/apps/XuFolio.xapp/logo.png=$(FOLIO_DIR)/assets/logo.png)
 RV64_FOLIO_MANIFEST := $(FOLIO_MANIFEST)
 RV64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
 else
@@ -192,10 +192,10 @@ ifeq ($(WITH_ASSETS),1)
 ASSETS_APP_SRCS := $(shell find $(ASSETS_APP_DIR) -maxdepth 3 -name '*.xu' ! -path '$(ASSETS_APP_DIR)/tests/*' ! -name '*_test.xu') $(ASSETS_APP_DIR)/xu.xun
 ASSETS_APP_MANIFEST := $(ASSETS_APP_DIR)/xapp.xun
 X64_ASSETS_DEPS := build/xuassets.xex $(ASSETS_APP_MANIFEST)
-X64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-x64.xex=build/xuassets.xex
+X64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-x64.xex=build/xuassets.xex $(if $(wildcard $(ASSETS_APP_DIR)/assets/logo.png),/apps/XuAssets.xapp/logo.png=$(ASSETS_APP_DIR)/assets/logo.png)
 ARM64_ASSETS_XEX := build/arm64/xuassets_arm64.xex
 ARM64_ASSETS_MANIFEST := $(ASSETS_APP_MANIFEST)
-ARM64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-arm64.xex=build/arm64/xuassets_arm64.xex
+ARM64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-arm64.xex=build/arm64/xuassets_arm64.xex $(if $(wildcard $(ASSETS_APP_DIR)/assets/logo.png),/apps/XuAssets.xapp/logo.png=$(ASSETS_APP_DIR)/assets/logo.png)
 RV64_ASSETS_MANIFEST := $(ASSETS_APP_MANIFEST)
 RV64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
 else
@@ -382,8 +382,10 @@ build/arm64/xudrv_rng.xex: $(DRV_RNG_XU_SRCS) scripts/xuos_sign.py | build/arm64
 	$(XU) build --target=xuos-arm64 $(XEX_BUILD_FLAGS) $(DRV_RNG_XU_SRCS) -o $@
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
-build/xuos_hosted_app.xex: apps/hosted/main.xu scripts/xuos_sign.py | build $(HOST_SIGNER_BIN)
-	$(XU) build --target=xuos-x64 $(XEX_BUILD_FLAGS) apps/hosted/main.xu -o build/xuos_hosted_app.xex
+HOSTED_APP_SRCS := apps/hosted/main.xu apps/hosted/suites_v09_v26.xu apps/hosted/suites_v27_v44.xu apps/hosted/suites_v45_v57.xu
+
+build/xuos_hosted_app.xex: $(HOSTED_APP_SRCS) scripts/xuos_sign.py | build $(HOST_SIGNER_BIN)
+	$(XU) build --target=xuos-x64 $(XEX_BUILD_FLAGS) $(HOSTED_APP_SRCS) -o build/xuos_hosted_app.xex
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
 build/linux_app: userprog/guest_cli.xu | build
@@ -601,7 +603,7 @@ check:
 	$(XU) check --target=x64-none apps/native/main.xu apps/native/sys_x64.xu
 	$(XU) check --target=x64-none userprog/proccap.xu apps/native/sys_x64.xu
 	$(XU) check --target=xuos-x64 apps/native/main.xu apps/native/sys_x64.xu
-	$(XU) check --target=xuos-x64 apps/hosted/main.xu
+	$(XU) check --target=xuos-x64 $(HOSTED_APP_SRCS)
 	$(XU) check apps/desktop
 	$(XU) check --target=xuos-x64 apps/desktop
 ifeq ($(WITH_HORIZON),1)
@@ -928,8 +930,8 @@ build/arm64/xucore_native_arm64.xex: apps/native/main.xu apps/native/sys_arm64.x
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 	$(PYTHON) scripts/xuos_sign.py gen-pkg-fixtures $@ bin/main-arm64.xex $@.pkgfix
 
-build/arm64/xuos_hosted_arm64.xex: apps/hosted/main.xu scripts/xuos_sign.py | build/arm64 $(wildcard $(XU)) $(HOST_SIGNER_BIN)
-	$(XU) build --target=xuos-arm64 $(XEX_BUILD_FLAGS) apps/hosted/main.xu -o $@
+build/arm64/xuos_hosted_arm64.xex: $(HOSTED_APP_SRCS) scripts/xuos_sign.py | build/arm64 $(wildcard $(XU)) $(HOST_SIGNER_BIN)
+	$(XU) build --target=xuos-arm64 $(XEX_BUILD_FLAGS) $(HOSTED_APP_SRCS) -o $@
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
 $(foreach s,$(XEX_SPECS),$(eval $(call ARM64_XEX_RULE,$(word 1,$(subst :, ,$(s))),$(word 2,$(subst :, ,$(s))),$(word 3,$(subst :, ,$(s))))))
@@ -970,11 +972,14 @@ build/arm64/windows_arm64_app.exe: userprog/guest_cli.xu | build/arm64 $(wildcar
 
 ARM64_GUEST_BINS := build/arm64/linux_arm64_app build/arm64/macos_arm64_app build/arm64/windows_arm64_app.exe
 
-ARM64_XEX_BINS := build/arm64/app_arm64.xex build/arm64/xucore_native_arm64.xex build/arm64/xuos_hosted_arm64.xex build/arm64/xudesktop_arm64.xex $(ARM64_HORIZON_XEX) build/arm64/xuscope_arm64.xex $(ARM64_FORGE_XEX) $(ARM64_PROMPT_XEX) $(ARM64_FOLIO_XEX) $(ARM64_ASSETS_XEX) build/arm64/xuatelier_arm64.xex build/arm64/xuhallmark_arm64.xex build/arm64/xuinstaller_arm64.xex build/arm64/xudisplayd_arm64.xex build/arm64/xuherald_arm64.xex build/arm64/xulifecycled_arm64.xex build/arm64/xupowerd_arm64.xex build/arm64/xuportald_arm64.xex build/arm64/xuxunpd_arm64.xex build/arm64/xupkgd_arm64.xex build/arm64/xunetd_arm64.xex build/arm64/xuaudiod_arm64.xex build/arm64/xusecagentd_arm64.xex build/arm64/xukeychaind_arm64.xex build/arm64/xumobile_arm64.xex build/arm64/xuembedded_arm64.xex
+ARM64_XEX_BINS := build/arm64/app_arm64.xex build/arm64/xudrv_rng.xex build/arm64/xucore_native_arm64.xex build/arm64/xuos_hosted_arm64.xex build/arm64/xudesktop_arm64.xex $(ARM64_HORIZON_XEX) build/arm64/xuscope_arm64.xex $(ARM64_FORGE_XEX) $(ARM64_PROMPT_XEX) $(ARM64_FOLIO_XEX) $(ARM64_ASSETS_XEX) build/arm64/xuatelier_arm64.xex build/arm64/xuhallmark_arm64.xex build/arm64/xuinstaller_arm64.xex build/arm64/xudisplayd_arm64.xex build/arm64/xuherald_arm64.xex build/arm64/xulifecycled_arm64.xex build/arm64/xupowerd_arm64.xex build/arm64/xuportald_arm64.xex build/arm64/xuxunpd_arm64.xex build/arm64/xupkgd_arm64.xex build/arm64/xunetd_arm64.xex build/arm64/xuaudiod_arm64.xex build/arm64/xusecagentd_arm64.xex build/arm64/xukeychaind_arm64.xex build/arm64/xumobile_arm64.xex build/arm64/xuembedded_arm64.xex
 
-build/arm64/disk.img: $(ARM64_XEX_BINS) $(ARM64_GUEST_BINS) $(ARM64_XU_DEPS) build/arm64/virtio_drvhost_arm64.elf apps/native/manifest.xun apps/hosted/manifest.xun $(ARM64_HORIZON_MANIFEST) apps/scope/manifest.xun $(ARM64_FORGE_MANIFEST) $(ARM64_PROMPT_MANIFEST) $(ARM64_FOLIO_MANIFEST) $(ARM64_ASSETS_MANIFEST) apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun $(XU_ASSETS_DEPS) scripts/mkdisk.py | build/arm64
+build/arm64/disk.img: $(ARM64_XEX_BINS) $(ARM64_GUEST_BINS) $(ARM64_XU_DEPS) build/arm64/virtio_drvhost_arm64.elf apps/drv_rng_xu/manifest.xun apps/native/manifest.xun apps/hosted/manifest.xun $(ARM64_HORIZON_MANIFEST) apps/scope/manifest.xun $(ARM64_FORGE_MANIFEST) $(ARM64_PROMPT_MANIFEST) $(ARM64_FOLIO_MANIFEST) $(ARM64_ASSETS_MANIFEST) apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun apps/desktop/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun $(XU_ASSETS_DEPS) scripts/mkdisk.py | build/arm64
 	$(PYTHON) scripts/mkdisk.py build/arm64/disk.img \
 		/bin/virtio_drvhost_arm64.elf=build/arm64/virtio_drvhost_arm64.elf \
+		/bin/xudrv_rng.xex=build/arm64/xudrv_rng.xex \
+		/apps/XuDrvRng.xapp/manifest.xun=apps/drv_rng_xu/manifest.xun \
+		/apps/XuDrvRng.xapp/bin/main-arm64.xex=build/arm64/xudrv_rng.xex \
 		/bin/xucore_native.xex=build/arm64/xucore_native_arm64.xex \
 		/bin/linux_arm64_app=build/arm64/linux_arm64_app \
 		/bin/macos_arm64_app=build/arm64/macos_arm64_app \
@@ -1086,7 +1091,7 @@ check-arm64: build/arm64/gen_xex_arm64.xu
 	$(XU) check --target=arm64-none --cfg=release --cfg=profile_mobile $(ARM64_RELEASE_XU_SRCS)
 	$(XU) check --target=xuos-arm64 apps/arm64_xex/main.xu
 	$(XU) check --target=xuos-arm64 apps/native/main.xu apps/native/sys_arm64.xu
-	$(XU) check --target=xuos-arm64 apps/hosted/main.xu
+	$(XU) check --target=xuos-arm64 $(HOSTED_APP_SRCS)
 	$(XU) check --target=xuos-arm64 apps/desktop
 ifeq ($(WITH_HORIZON),1)
 	@test -f "$(BROWSER_DIR)/xu.xun" || (echo "Missing Horizon repo at $(BROWSER_DIR); set HORIZON_ROOT=..." && exit 1)
@@ -1190,11 +1195,18 @@ build/riscv64/xu%_rv64.xex: $(RV64_XAPP_COMMON) userprog/rv64_xapps/daemon_rv64.
 	$(PYTHON) scripts/pack_xex_rv64.py --xu $(XU) -o $@ $(RV64_XAPP_COMMON) userprog/rv64_xapps/daemon_rv64.xu userprog/rv64_xapps/cfg_$*.xu
 	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
-RV64_ALL_XEX := build/riscv64/xucore_native_rv64.xex build/riscv64/xuherald_rv64.xex build/riscv64/xuapp_stub_rv64.xex $(RV64_DAEMON_XEX)
+build/riscv64/xudrv_rng_rv64.xex: $(DRV_RNG_XU_SRCS) scripts/pack_xex_rv64.py scripts/xuos_sign.py | build/riscv64 $(wildcard $(XU)) $(HOST_SIGNER_BIN)
+	$(PYTHON) scripts/pack_xex_rv64.py --xu $(XU) --entry __xu_start -o $@ $(DRV_RNG_XU_SRCS)
+	$(PYTHON) scripts/xuos_sign.py sign-xex $@
 
-build/riscv64/disk.img: build/riscv64/linux_app_rv64 $(RV64_ALL_XEX) $(XU_ASSETS_DEPS) apps/native/manifest.xun apps/hosted/manifest.xun apps/desktop/manifest.xun apps/scope/manifest.xun $(RV64_FORGE_MANIFEST) $(RV64_PROMPT_MANIFEST) $(RV64_FOLIO_MANIFEST) $(RV64_ASSETS_MANIFEST) apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun scripts/mkdisk.py | build/riscv64
+RV64_ALL_XEX := build/riscv64/xucore_native_rv64.xex build/riscv64/xudrv_rng_rv64.xex build/riscv64/xuherald_rv64.xex build/riscv64/xuapp_stub_rv64.xex $(RV64_DAEMON_XEX)
+
+build/riscv64/disk.img: build/riscv64/linux_app_rv64 $(RV64_ALL_XEX) $(XU_ASSETS_DEPS) apps/drv_rng_xu/manifest.xun apps/native/manifest.xun apps/hosted/manifest.xun apps/desktop/manifest.xun apps/scope/manifest.xun $(RV64_FORGE_MANIFEST) $(RV64_PROMPT_MANIFEST) $(RV64_FOLIO_MANIFEST) $(RV64_ASSETS_MANIFEST) apps/atelier/manifest.xun apps/hallmark/manifest.xun apps/installer/manifest.xun services/displayd/manifest.xun services/herald/manifest.xun services/lifecycled/manifest.xun services/powerd/manifest.xun services/portald/manifest.xun services/xunpd/manifest.xun services/pkgd/manifest.xun services/netd/manifest.xun services/audiod/manifest.xun services/secagentd/manifest.xun services/keychaind/manifest.xun shells/mobile/manifest.xun shells/embedded/manifest.xun scripts/mkdisk.py | build/riscv64
 	$(PYTHON) scripts/mkdisk.py build/riscv64/disk.img \
 		/bin/linux_app_rv64=build/riscv64/linux_app_rv64 \
+		/bin/xudrv_rng.xex=build/riscv64/xudrv_rng_rv64.xex \
+		/apps/XuDrvRng.xapp/manifest.xun=apps/drv_rng_xu/manifest.xun \
+		/apps/XuDrvRng.xapp/bin/main-riscv64.xex=build/riscv64/xudrv_rng_rv64.xex \
 		/bin/xucore_native.xex=build/riscv64/xucore_native_rv64.xex \
 		/apps/XuNative.xapp/manifest.xun=apps/native/manifest.xun \
 		/apps/XuNative.xapp/bin/main-riscv64.xex=build/riscv64/xucore_native_rv64.xex \

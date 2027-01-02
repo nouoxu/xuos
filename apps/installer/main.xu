@@ -5,6 +5,7 @@
 #strings
 #time
 #ui/font
+#ui/widgets
 #unicode/utf8
 #xuos/compositor
 #xuos/sys
@@ -14,8 +15,6 @@
 // Capabilities: xuos.display.fb0, xuos.input.events, xuos.vfs.ro, xuos.disk.admin, xuos.sys.power
 // Drives GPT partitioning, FAT32 ESP + scalable XuFS v5 formatting, UEFI + Legacy BIOS installation
 // through kernel capability-gated syscall XU_SYS_INSTALL_CTL.
-
-// Official XU Brand Master Manual v2.6.0 Palette
 
 static $g_inst_w int = 1280
 static $g_inst_h int = 800
@@ -55,8 +54,119 @@ struct InstallerState {
     action_ok bool
     inst_done bool
     st sys.XuInstallStatus
+    show_min bool
+    show_max bool
+    show_pin bool
+    pinned bool
+    maximized bool
+    dark bool
+    accent string
+    corner_radius int
+    wc_touch widgets.WindowControlTouchState
     mx int
     my int
+}
+
+fn inst_now_ms(tick int) i64 {
+    t := i64(time.now() / 1000000)
+    if t > i64(0) { << t }
+    << i64(tick + 1) * i64(16)
+}
+
+fn inst_clamp_popover(st $&widgets.WindowControlTouchState, max_w int, max_h int) {
+    if st.popover_x + widgets.WIN_CTRL_POP_SIZE > max_w { st.popover_x = max_w - widgets.WIN_CTRL_POP_SIZE }
+    if st.popover_y + widgets.WIN_CTRL_POP_SIZE > max_h { st.popover_y = max_h - widgets.WIN_CTRL_POP_SIZE }
+    if st.popover_x < 0 { st.popover_x = 0 }
+    if st.popover_y < 0 { st.popover_y = 0 }
+}
+
+fn inst_apply_xun_wc_prefs(path string, out_min $&bool, out_max $&bool, out_pin $&bool, out_im $&int) {
+    raw := xdf.try_read_ro(path, "")
+    if raw.len == 0 { << }
+    lines := strings.split(&raw, "\n")
+    for ln in lines {
+        tr := strings.trim_space(&ln)
+        if tr.len == 0 || (tr[0] & 255) == 35 { -> }
+        col := strings.index_of(&tr, ":")
+        if col <= 0 || col + 1 >= tr.len { -> }
+        k := strings.trim_space(&tr[0:col])
+        $v := strings.trim_space(&tr[col + 1 : tr.len])
+        if strings.has_prefix(&v, "!b ") { v = strings.trim_space(&v[3:v.len]) }
+        if v.len >= 2 && (v[0] & 255) == 34 && (v[v.len - 1] & 255) == 34 { v = v[1 : v.len - 1] }
+        if k == "window_controls_min" { *out_min = v == "true" || v == "1" }
+        else if k == "window_controls_max" { *out_max = v == "true" || v == "1" }
+        else if k == "window_controls_pin" { *out_pin = v == "true" || v == "1" }
+        else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+    }
+}
+
+fn inst_load_wc_prefs(out_min $&bool, out_max $&bool, out_pin $&bool, out_im $&int) {
+    inst_apply_xun_wc_prefs("/etc/defaults/system.xun", out_min, out_max, out_pin, out_im)
+    inst_apply_xun_wc_prefs("/etc/xu/system.xun", out_min, out_max, out_pin, out_im)
+    inst_apply_xun_wc_prefs("/tmp/xu/system.xun", out_min, out_max, out_pin, out_im)
+    raw := xdf.try_read_ro("/tmp/desktop.conf", "")
+    if raw.len > 0 {
+        lines := strings.split(&raw, "\n")
+        for ln in lines {
+            eq := strings.index_of(&ln, "=")
+            if eq > 0 && eq + 1 < ln.len {
+                k := ln[0:eq]
+                v := ln[eq + 1 : ln.len]
+                if k == "winctrl_min" { *out_min = v == "1" }
+                else if k == "winctrl_max" { *out_max = v == "1" }
+                else if k == "winctrl_pin" { *out_pin = v == "1" }
+                else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+            }
+        }
+    }
+    e_im := os.getenv("XU_INPUT_MODE")
+    if e_im.len > 0 { *out_im = widgets.parse_window_input_mode(&e_im) }
+}
+
+fn inst_fill_rrect(base *raw u32, x int, y int, w int, h int, r int, rgb int) {
+    sw := inst_w()
+    sh := inst_h()
+    rr := r * r
+    for py in y:(y + h) {
+        if py < 0 || py >= sh { -> }
+        row := py * sw
+        for px in x:(x + w) {
+            if px < 0 || px >= sw { -> }
+            $dx := 0
+            $dy := 0
+            if px < x + r { dx = (x + r) - px }
+            else if px >= x + w - r { dx = px - (x + w - r - 1) }
+            if py < y + r { dy = (y + r) - py }
+            else if py >= y + h - r { dy = py - (y + h - r - 1) }
+            if dx * dx + dy * dy <= rr {
+                unsafe {
+                    p := ((base as usize) + usize((row + px) * 4)) as *raw u32
+                    *p = u32(0xFF000000 | rgb)
+                }
+            }
+        }
+    }
+}
+
+fn inst_fill_circle(base *raw u32, cx int, cy int, r int, rgb int) {
+    sw := inst_w()
+    sh := inst_h()
+    rr := r * r
+    for py in (cy - r):(cy + r + 1) {
+        if py < 0 || py >= sh { -> }
+        dy := py - cy
+        row := py * sw
+        for px in (cx - r):(cx + r + 1) {
+            if px < 0 || px >= sw { -> }
+            dx := px - cx
+            if dx * dx + dy * dy <= rr {
+                unsafe {
+                    p := ((base as usize) + usize((row + px) * 4)) as *raw u32
+                    *p = u32(0xFF000000 | rgb)
+                }
+            }
+        }
+    }
 }
 
 fn clamp_i(v int, lo int, hi int) int { << xdf.clamp_i(v, lo, hi) }
@@ -116,7 +226,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "串口控制台 (Shell)" }
         if key == "live_lock" { << "[当前根盘 · 已锁定]" }
         if key == "footer" { << "Enter 下一步 · ↑↓ 选盘 · Esc / Cmd+Q 返回桌面 · 默认推荐自动 GPT 布局，高级模式可手动分区" }
-        if key == "w_hdr" { << "欢迎使用 XUOS v0.81.2 系统安装向导" }
+        if key == "w_hdr" { << "欢迎使用 XUOS v0.83.3 系统安装向导" }
         if key == "w_sub" { << "写入磁盘前请先确认目标架构、引导方式与安装包数据就绪状态。" }
         if key == "rescan" { << "重新扫描磁盘" }
         if key == "s1_hdr" { << "选择目标安装磁盘" }
@@ -198,7 +308,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "シリアルコンソール" }
         if key == "live_lock" { << "[稼働中ルート · 保護]" }
         if key == "footer" { << "Enter で次へ · ↑↓ で選択 · Esc / Cmd+Q でデスクトップへ戻る · 高度なモードで手動分割" }
-        if key == "w_hdr" { << "XUOS v0.81.2 インストールへようこそ" }
+        if key == "w_hdr" { << "XUOS v0.83.3 インストールへようこそ" }
         if key == "w_sub" { << "ディスク操作の前にファームウェア・ストレージ・ペイロード状態を確認します。" }
         if key == "rescan" { << "ディスク再スキャン" }
         if key == "s1_hdr" { << "インストール先ディスクを選択" }
@@ -280,7 +390,7 @@ fn inst_tr(loc &string, key string) string {
         if key == "boot_cons" { << "Serial Console (Shell)" }
         if key == "live_lock" { << "[LIVE ROOT · LOCKED]" }
         if key == "footer" { << "Enter: Continue · ↑↓: Disk · Esc / Cmd+Q: Exit · Switch to Custom / Advanced for manual GPT" }
-        if key == "w_hdr" { << "Welcome to XUOS v0.83.2 Installation" }
+        if key == "w_hdr" { << "Welcome to XUOS v0.83.3 Installation" }
         if key == "w_sub" { << "Inspect firmware, storage controllers, and installation payload readiness before touching disks." }
         if key == "rescan" { << "Rescan Disks" }
         if key == "s1_hdr" { << "Select Target Installation Disk" }
@@ -494,69 +604,82 @@ fn draw_button(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
 }
 
 fn inst_pill_w(w int) int {
-    << (w - 88) / 5
+    << (w - 54) / 5
 }
 
 fn inst_card_h(h int) int {
-    << clamp_i(h - 216, 360, 1400)
+    << clamp_i(h - 196, 360, 1400)
 }
 
 fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mfstack &font.FontStack, matl $&font.GlyphAtlas, _show_cursor bool) {
     w := inst_w()
     h := inst_h()
-    fill_rect(base, 0, 0, w, h, xdf.XU_DARK_CANVAS, 255)
+    th := xdf.xu_theme_resolve(st.dark, &st.accent, st.corner_radius)
+    fill_rect(base, 0, 0, w, h, th.canvas, 255)
 
-    // Header (y = 0..70)
-    fill_rect(base, 0, 0, w, 70, xdf.XU_DARK_SURFACE, 255)
-    fill_rect(base, 0, 0, w, 3, xdf.XU_BRAND_500, 255)
-    fill_rect(base, 0, 69, w, 1, xdf.XU_DARK_BORDER, 255)
-    fill_rect(base, 24, 15, 40, 40, xdf.XU_BRAND_500, 255)
-    draw_text(base, fstack, atl, 33.0, 24.0, 17.5, xdf.XU_DARK_TEXT, 255, true, "XU", 24, 15, 64, 55)
-    lang_x0 := w - 246
-    draw_text(base, fstack, atl, 78.0, 15.0, 17.5, xdf.XU_DARK_TEXT, 255, true, inst_tr(&st.loc, "title"), 76, 10, lang_x0 - 12, 42)
-    draw_text(base, fstack, atl, 78.0, 40.0, 11.8, xdf.XU_DARK_MUTED, 235, false, inst_tr(&st.loc, "sub"), 76, 36, lang_x0 - 12, 66)
+    // Unified 46px Header (y = 0..46)
+    lang_x0 := w - 234
+    xdf.draw_app_header(base, w, h, &th, fstack, atl, inst_tr(&st.loc, "title"), lang_x0 - 12)
+    hov_ctrl := !st.wc_touch.is_touch_mode() && !st.wc_touch.is_popover_open() && st.mx >= xdf.XU_WC_MARGIN && st.mx < xdf.XU_WC_MARGIN + 32 && st.my >= xdf.XU_WC_MARGIN && st.my < xdf.XU_WC_MARGIN + 32
+    if !hov_ctrl {
+        xdf.fill_rrect_clipped(base, w, w, h, xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN, 32, 32, th.radius_md, th.accent, 255)
+        draw_text(base, fstack, atl, f64(xdf.XU_WC_MARGIN + 5), f64(xdf.XU_WC_MARGIN + 7), 14.0, th.on_accent, 255, true, "XU", xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN + 32, xdf.XU_WC_MARGIN + 32)
+        if st.pinned {
+            xdf.fill_circle_clipped(base, w, w, h, xdf.XU_WC_MARGIN + 26, xdf.XU_WC_MARGIN + 26, 3, th.accent, 255)
+            xdf.fill_circle_clipped(base, w, w, h, xdf.XU_WC_MARGIN + 26, xdf.XU_WC_MARGIN + 26, 2, 0x2563EB, 255)
+        }
+    } else {
+        wp := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+        widgets.paint_window_controls_grid_argb_ptr(base, w, h, w, 1, xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN, th.dark, st.mx, st.my, &wp, st.pinned, st.maximized)
+    }
 
-    // Language pills (top right)
+    // Language pills (top right, y = 9..37)
     langs := ["en-US", "zh-CN", "ja-JP"]
     llabels := ["EN", "中文", "日本語"]
     for li in 0:3 {
         lx := lang_x0 + li * 74
         act := st.loc == langs[li]
-        fill_rect(base, lx, 21, 68, 28, sel_i(act, xdf.XU_BRAND_500, xdf.XU_DARK_ELEVATED), 255)
-        stroke_rect(base, lx, 21, 68, 28, sel_i(act, xdf.XU_BRAND_GLOW, xdf.XU_DARK_BORDER), 255)
-        draw_text(base, fstack, atl, f64(lx + 13), 26.0, 12.0, xdf.XU_DARK_TEXT, 255, act, llabels[li], lx, 21, lx + 68, 49)
+        hov_l := !act && pt_hit(st.mx, st.my, lx, 9, 68, 28)
+        bg_l := sel_i(act, th.accent, sel_i(hov_l, th.subtle, th.elevated))
+        bdr_l := sel_i(act, th.accent, sel_i(hov_l, th.ctrl_border, th.border))
+        fg_l := sel_i(act, th.on_accent, th.text)
+        xdf.fill_rrect_clipped(base, w, w, h, lx, 9, 68, 28, th.radius_md, bg_l, 255)
+        if !act {
+            xdf.stroke_rrect_clipped(base, w, w, h, lx, 9, 68, 28, th.radius_md, bdr_l, 255)
+        }
+        ltw := xdf.text_width(fstack, atl, 12.0, &llabels[li])
+        ltx := f64(lx) + (68.0 - ltw) * 0.5
+        draw_text(base, fstack, atl, ltx, 15.0, 12.0, fg_l, 255, act, llabels[li], lx + 2, 9, lx + 66, 37)
     }
 
-    // Step rail (y = 80..114)
+    // Unified Segmented Step Rail (y = 58..92)
     step_keys := ["s0", "s1", "s2", "s3", "s4"]
     pill_w := inst_pill_w(w)
+    xdf.draw_segmented_frame(base, w, h, &th, 24, 58, w - 48, 34)
     for si in 0:5 {
-        sx := 24 + si * (pill_w + 10)
+        sx := 27 + si * pill_w
+        iw := pill_w - 4
         is_cur := st.step == si
         is_done := st.inst_done && si < 4
-        bg := sel_i(is_cur, xdf.XU_DARK_ELEVATED, xdf.XU_DARK_SURFACE)
-        bdr := sel_i(is_cur, xdf.XU_BRAND_500, sel_i(is_done, xdf.XU_SUCCESS, xdf.XU_DARK_BORDER))
-        fill_rect(base, sx, 80, pill_w, 34, bg, 255)
-        stroke_rect(base, sx, 80, pill_w, 34, bdr, 255)
-        if is_cur {
-            fill_rect(base, sx, 80, pill_w, 3, xdf.XU_BRAND_500, 255)
+        hov_s := !is_cur && (si < 4 || st.inst_done) && pt_hit(st.mx, st.my, sx, 61, iw, 28)
+        xdf.draw_segmented_item(base, w, h, &th, fstack, atl, sx, 61, iw, 28, inst_tr(&st.loc, step_keys[si]), is_cur, hov_s)
+        if is_done && !is_cur {
+            xdf.fill_circle_clipped(base, w, w, h, sx + 12, 75, 3, th.success, 255)
         }
-        draw_text(base, fstack, atl, f64(sx + 12), 88.0, 12.2, sel_i(is_cur, xdf.XU_DARK_TEXT, sel_i(is_done, xdf.XU_SUCCESS, xdf.XU_DARK_MUTED)), 255, is_cur, inst_tr(&st.loc, step_keys[si]), sx + 4, 82, sx + pill_w - 4, 112)
     }
 
     // Main card
     card_x := 24
-    card_y := 124
+    card_y := 104
     card_w := w - 48
     card_h := inst_card_h(h)
     in_x := card_x + 24
     in_w := card_w - 48
-    fill_rect(base, card_x, card_y, card_w, card_h, xdf.XU_DARK_SURFACE, 255)
-    stroke_rect(base, card_x, card_y, card_w, card_h, xdf.XU_DARK_BORDER, 255)
+    xdf.draw_card(base, w, h, &th, card_x, card_y, card_w, card_h)
 
     if st.step == 0 {
-        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.5, xdf.XU_DARK_TEXT, 255, true, inst_tr(&st.loc, "w_hdr"), in_x - 4, card_y + 12, in_x + in_w, card_y + 52)
-        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 50), 12.6, xdf.XU_DARK_MUTED, 245, false, inst_tr(&st.loc, "w_sub"), in_x - 4, card_y + 44, in_x + in_w, card_y + 78)
+        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.0, th.text, 255, true, inst_tr(&st.loc, "w_hdr"), in_x - 4, card_y + 12, in_x + in_w, card_y + 52)
+        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 49), 12.4, th.muted, 255, false, inst_tr(&st.loc, "w_sub"), in_x - 4, card_y + 44, in_x + in_w, card_y + 76)
 
         cards_t := [inst_tr(&st.loc, "c_arch"), inst_tr(&st.loc, "c_boot"), inst_tr(&st.loc, "c_pay"), inst_tr(&st.loc, "c_fw")]
         cards_v := [
@@ -565,35 +688,33 @@ fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font
             sel_s(st.env.has_payload != u32(0), inst_tr(&st.loc, "pay_ok"), inst_tr(&st.loc, "pay_miss")),
             sel_s(st.env.has_bios_payload != u32(0), inst_tr(&st.loc, "fw_both"), sel_s(st.env.arch_id == u32(2), "UEFI ARM64 (BOOTAA64.EFI)", "UEFI x86_64 (BOOTX64.EFI)"))
         ]
-        cards_c := [xdf.XU_SKY, xdf.XU_PURPLE, sel_i(st.env.has_payload != u32(0), xdf.XU_SUCCESS, xdf.XU_AMBER), xdf.XU_SUCCESS]
+        cards_c := [th.info, th.brand, sel_i(st.env.has_payload != u32(0), th.success, th.warning), th.success]
         col_w := (in_w - 16) / 2
         for ci in 0:4 {
             col := ci % 2
             row := ci / 2
             cx := in_x + col * (col_w + 16)
-            cy := card_y + 88 + row * 110
-            fill_rect(base, cx, cy, col_w, 96, xdf.XU_DARK_ELEVATED, 255)
-            stroke_rect(base, cx, cy, col_w, 96, xdf.XU_DARK_BORDER, 255)
-            fill_rect(base, cx, cy, 4, 96, cards_c[ci], 255)
-            draw_text(base, fstack, atl, f64(cx + 18), f64(cy + 14), 12.2, xdf.XU_DARK_MUTED, 235, false, cards_t[ci], cx + 12, cy + 10, cx + col_w - 12, cy + 38)
+            cy := card_y + 84 + row * 108
+            xdf.draw_inset_panel(base, w, h, &th, cx, cy, col_w, 94, false)
+            xdf.fill_circle_clipped(base, w, w, h, cx + 20, cy + 23, 4, cards_c[ci], 255)
+            draw_text(base, fstack, atl, f64(cx + 32), f64(cy + 14), 12.2, th.muted, 255, false, cards_t[ci], cx + 28, cy + 10, cx + col_w - 12, cy + 38)
             draw_text(base, mfstack, matl, f64(cx + 18), f64(cy + 44), 14.5, cards_c[ci], 255, true, cards_v[ci], cx + 12, cy + 38, cx + col_w - 12, cy + 86)
         }
 
-        bp_y := card_y + 314
+        bp_y := card_y + 306
         bp_h := clamp_i((card_y + card_h - 18) - bp_y, 110, 240)
-        fill_rect(base, in_x, bp_y, in_w, bp_h, xdf.XU_DARK_CANVAS, 255)
-        stroke_rect(base, in_x, bp_y, in_w, bp_h, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, mfstack, matl, f64(in_x + 18), f64(bp_y + 18), 13.5, xdf.XU_DARK_TEXT, 255, true, inst_tr(&st.loc, "s0_disks") + str(st.disk_count) + inst_tr(&st.loc, "s0_lba") + str(int(st.env.root_part_lba)), in_x + 12, bp_y + 12, in_x + in_w - 12, bp_y + 50)
-        draw_text(base, fstack, atl, f64(in_x + 18), f64(bp_y + 54), 12.4, xdf.XU_DARK_MUTED, 240, false, inst_tr(&st.loc, "s0_guard"), in_x + 12, bp_y + 48, in_x + in_w - 12, bp_y + 84)
-        draw_text(base, fstack, atl, f64(in_x + 18), f64(bp_y + 88), 12.4, xdf.XU_SKY, 240, false, inst_tr(&st.loc, "s0_hint"), in_x + 12, bp_y + 82, in_x + in_w - 12, bp_y + bp_h - 8)
+        xdf.draw_inset_panel(base, w, h, &th, in_x, bp_y, in_w, bp_h, true)
+        draw_text(base, mfstack, matl, f64(in_x + 18), f64(bp_y + 18), 13.4, th.text, 255, true, inst_tr(&st.loc, "s0_disks") + str(st.disk_count) + inst_tr(&st.loc, "s0_lba") + str(int(st.env.root_part_lba)), in_x + 12, bp_y + 12, in_x + in_w - 12, bp_y + 50)
+        draw_text(base, fstack, atl, f64(in_x + 18), f64(bp_y + 54), 12.4, th.muted, 255, false, inst_tr(&st.loc, "s0_guard"), in_x + 12, bp_y + 48, in_x + in_w - 12, bp_y + 84)
+        draw_text(base, fstack, atl, f64(in_x + 18), f64(bp_y + 88), 12.4, th.info, 255, false, inst_tr(&st.loc, "s0_hint"), in_x + 12, bp_y + 82, in_x + in_w - 12, bp_y + bp_h - 8)
     } else if st.step == 1 {
-        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.5, xdf.XU_DARK_TEXT, 255, true, inst_tr(&st.loc, "s1_hdr"), in_x - 4, card_y + 12, in_x + in_w - 160, card_y + 56)
+        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.0, th.text, 255, true, inst_tr(&st.loc, "s1_hdr"), in_x - 4, card_y + 12, in_x + in_w - 160, card_y + 56)
         res_x := in_x + in_w - 148
         res_y := card_y + 16
-        draw_button(base, fstack, atl, res_x, res_y, 148, 36, inst_tr(&st.loc, "rescan"), false, false, pt_hit(st.mx, st.my, res_x, res_y, 148, 36))
+        xdf.draw_button(base, w, h, &th, fstack, atl, res_x, res_y, 148, 36, inst_tr(&st.loc, "rescan"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, res_x, res_y, 148, 36), false)
 
         if st.disk_count <= 0 {
-            draw_text(base, fstack, atl, f64(in_x), f64(card_y + 84), 13.6, xdf.XU_AMBER, 255, true, inst_tr(&st.loc, "no_disks"), in_x - 4, card_y + 76, in_x + in_w, card_y + 120)
+            draw_text(base, fstack, atl, f64(in_x), f64(card_y + 84), 13.6, th.warning, 255, true, inst_tr(&st.loc, "no_disks"), in_x - 4, card_y + 76, in_x + in_w, card_y + 120)
         } else {
             for di in 0:st.disk_count {
                 if di >= 5 { <- }
@@ -601,73 +722,75 @@ fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font
                 d := st.disks[di]
                 is_sel := st.sel_disk == di
                 locked := d.is_live_root != u8(0)
-                fill_rect(base, in_x, dy, in_w, 68, sel_i(is_sel, xdf.XU_DARK_ELEVATED, xdf.XU_DARK_CANVAS), 255)
-                stroke_rect(base, in_x, dy, in_w, 68, sel_i(is_sel, xdf.XU_BRAND_500, xdf.XU_DARK_BORDER), 255)
-                if is_sel {
-                    fill_rect(base, in_x, dy, 6, 68, sel_i(locked, xdf.XU_AMBER, xdf.XU_BRAND_500), 255)
-                }
+                hov_d := !is_sel && pt_hit(st.mx, st.my, in_x, dy, in_w, 68)
+                xdf.fill_rrect_clipped(base, w, w, h, in_x, dy, in_w, 68, th.radius_md, sel_i(is_sel, th.elevated, sel_i(hov_d, th.subtle, th.canvas)), 255)
+                xdf.stroke_rrect_clipped(base, w, w, h, in_x, dy, in_w, 68, th.radius_md, sel_i(is_sel, sel_i(locked, th.warning, th.accent), th.border), 255)
+                xdf.fill_circle_clipped(base, w, w, h, in_x + 20, dy + 34, 5, sel_i(locked, th.warning, sel_i(is_sel, th.accent, th.ctrl_border)), 255)
                 dname := decode_name32(d.name, d.name_len)
                 row_title := "Disk " + str(int(d.index)) + "  ·  " + dname + "  [" + bus_name(d.bus_type) + "]"
-                draw_text(base, mfstack, matl, f64(in_x + 20), f64(dy + 12), 14.0, xdf.XU_DARK_TEXT, 255, true, row_title, in_x + 14, dy + 6, in_x + in_w - 220, dy + 36)
+                draw_text(base, mfstack, matl, f64(in_x + 36), f64(dy + 12), 14.0, th.text, 255, true, row_title, in_x + 32, dy + 6, in_x + in_w - 220, dy + 36)
                 $meta := str(int(d.size_mib)) + " MiB (" + str(int(d.total_sectors)) + " secs) · "
                 if d.has_gpt != u8(0) {
                     meta = meta + "GPT (" + str(int(d.part_count)) + " parts, esp=" + str(int(d.esp_lba)) + ", root=" + str(int(d.root_lba)) + ")"
                 } else {
                     meta = meta + inst_tr(&st.loc, "no_gpt")
                 }
-                draw_text(base, mfstack, matl, f64(in_x + 20), f64(dy + 38), 12.0, xdf.XU_DARK_MUTED, 240, false, meta, in_x + 14, dy + 32, in_x + in_w - 220, dy + 62)
+                draw_text(base, mfstack, matl, f64(in_x + 36), f64(dy + 38), 12.0, th.muted, 255, false, meta, in_x + 32, dy + 32, in_x + in_w - 220, dy + 62)
 
-                bx_lbl := in_x + in_w - 216
                 if locked {
-                    draw_text(base, mfstack, matl, f64(bx_lbl), f64(dy + 24), 12.0, xdf.XU_AMBER, 255, true, inst_tr(&st.loc, "live_lock"), bx_lbl - 8, dy + 14, in_x + in_w - 10, dy + 54)
+                    lbl_lk := inst_tr(&st.loc, "live_lock")
+                    bw_lk := int(xdf.text_width(fstack, atl, 11.2, &lbl_lk) + 0.5) + 18
+                    _ := xdf.draw_badge(base, w, h, &th, fstack, atl, in_x + in_w - bw_lk - 14, dy + 22, 24, lbl_lk, th.warning, th.warning_soft)
                 } else {
                     badge := sel_s(is_sel, inst_tr(&st.loc, "sel_tgt"), inst_tr(&st.loc, "clk_sel"))
-                    draw_text(base, mfstack, matl, f64(bx_lbl + 12), f64(dy + 24), 12.2, sel_i(is_sel, xdf.XU_BRAND_GLOW, xdf.XU_SKY), 255, true, badge, bx_lbl - 4, dy + 14, in_x + in_w - 10, dy + 54)
+                    bw_bd := int(xdf.text_width(fstack, atl, 11.2, &badge) + 0.5) + 18
+                    bfg := sel_i(is_sel, th.brand, th.info)
+                    bbg := sel_i(is_sel, th.accent_soft, th.info_soft)
+                    _ := xdf.draw_badge(base, w, h, &th, fstack, atl, in_x + in_w - bw_bd - 14, dy + 22, 24, badge, bfg, bbg)
                 }
             }
             if !inst_has_writable_disk(st) {
-                draw_text(base, fstack, atl, f64(in_x), f64(card_y + card_h - 32), 12.4, xdf.XU_AMBER, 255, true, inst_tr(&st.loc, "lock_warn"), in_x - 4, card_y + card_h - 38, in_x + in_w, card_y + card_h - 6)
+                draw_text(base, fstack, atl, f64(in_x), f64(card_y + card_h - 32), 12.4, th.warning, 255, true, inst_tr(&st.loc, "lock_warn"), in_x - 4, card_y + card_h - 38, in_x + in_w, card_y + card_h - 6)
             }
         }
     } else if st.step == 2 {
-        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.5, xdf.XU_DARK_TEXT, 255, true, inst_tr(&st.loc, "s2_hdr") + str(st.sel_disk) + ")", in_x - 4, card_y + 12, in_x + in_w, card_y + 52)
+        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.0, th.text, 255, true, inst_tr(&st.loc, "s2_hdr") + str(st.sel_disk) + ")", in_x - 4, card_y + 12, in_x + in_w, card_y + 52)
 
         r1_y := card_y + 62
         r2_y := card_y + 104
         // Scheme toggle & Boot target buttons
-        draw_button(base, fstack, atl, in_x, r1_y, 184, 34, inst_tr(&st.loc, "auto_gpt"), !st.custom_mode, false, pt_hit(st.mx, st.my, in_x, r1_y, 184, 34))
-        draw_button(base, fstack, atl, in_x + 194, r1_y, 188, 34, inst_tr(&st.loc, "cust_gpt"), st.custom_mode, false, pt_hit(st.mx, st.my, in_x + 194, r1_y, 188, 34))
+        xdf.draw_button(base, w, h, &th, fstack, atl, in_x, r1_y, 184, 34, inst_tr(&st.loc, "auto_gpt"), sel_i(!st.custom_mode, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), pt_hit(st.mx, st.my, in_x, r1_y, 184, 34), false)
+        xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 194, r1_y, 188, 34, inst_tr(&st.loc, "cust_gpt"), sel_i(st.custom_mode, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), pt_hit(st.mx, st.my, in_x + 194, r1_y, 188, 34), false)
         if st.custom_mode {
-            draw_button(base, fstack, atl, in_x + 392, r1_y, 132, 34, "ESP: " + str(st.esp_mib) + " MiB", false, false, pt_hit(st.mx, st.my, in_x + 392, r1_y, 132, 34))
-            draw_button(base, fstack, atl, in_x + 534, r1_y, 248, 34, sel_s(st.boot_mode == sys.INSTALL_BOOT_CONSOLE, inst_tr(&st.loc, "boot_btn_cons"), inst_tr(&st.loc, "boot_btn_desk")), false, false, pt_hit(st.mx, st.my, in_x + 534, r1_y, 248, 34))
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 392, r1_y, 132, 34, "ESP: " + str(st.esp_mib) + " MiB", xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + 392, r1_y, 132, 34), false)
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 534, r1_y, 248, 34, sel_s(st.boot_mode == sys.INSTALL_BOOT_CONSOLE, inst_tr(&st.loc, "boot_btn_cons"), inst_tr(&st.loc, "boot_btn_desk")), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + 534, r1_y, 248, 34), false)
             // Expert manual GPT / MKFS controls (disclosed only in Custom / Advanced mode)
             $locked := !inst_has_writable_disk(st)
-            draw_button(base, fstack, atl, in_x, r2_y, 192, 34, inst_tr(&st.loc, "w_gpt"), false, locked, pt_hit(st.mx, st.my, in_x, r2_y, 192, 34))
-            draw_button(base, fstack, atl, in_x + 204, r2_y, 192, 34, inst_tr(&st.loc, "mk_f32"), false, locked, pt_hit(st.mx, st.my, in_x + 204, r2_y, 192, 34))
-            draw_button(base, fstack, atl, in_x + 408, r2_y, 204, 34, inst_tr(&st.loc, "mk_xufs"), false, locked, pt_hit(st.mx, st.my, in_x + 408, r2_y, 204, 34))
-            draw_button(base, fstack, atl, in_x + 624, r2_y, 158, 34, inst_tr(&st.loc, "ref_gpt"), false, false, pt_hit(st.mx, st.my, in_x + 624, r2_y, 158, 34))
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x, r2_y, 192, 34, inst_tr(&st.loc, "w_gpt"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x, r2_y, 192, 34), locked)
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 204, r2_y, 192, 34, inst_tr(&st.loc, "mk_f32"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + 204, r2_y, 192, 34), locked)
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 408, r2_y, 204, 34, inst_tr(&st.loc, "mk_xufs"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + 408, r2_y, 204, 34), locked)
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 624, r2_y, 158, 34, inst_tr(&st.loc, "ref_gpt"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + 624, r2_y, 158, 34), false)
         } else {
-            draw_button(base, fstack, atl, in_x + 392, r1_y, 248, 34, sel_s(st.boot_mode == sys.INSTALL_BOOT_CONSOLE, inst_tr(&st.loc, "boot_btn_cons"), inst_tr(&st.loc, "boot_btn_desk")), false, false, pt_hit(st.mx, st.my, in_x + 392, r1_y, 248, 34))
-            // Recommended automatic layout reassurance banner
-            fill_rect(base, in_x, r2_y, in_w, 34, xdf.XU_DARK_ELEVATED, 255)
-            stroke_rect(base, in_x, r2_y, in_w, 34, xdf.XU_SUCCESS, 255)
-            fill_rect(base, in_x, r2_y, 4, 34, xdf.XU_SUCCESS, 255)
-            draw_text(base, fstack, atl, f64(in_x + 14), f64(r2_y + 8), 12.2, xdf.XU_SUCCESS, 255, true, inst_tr(&st.loc, "auto_note"), in_x + 10, r2_y + 2, in_x + in_w - 10, r2_y + 32)
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 392, r1_y, 248, 34, sel_s(st.boot_mode == sys.INSTALL_BOOT_CONSOLE, inst_tr(&st.loc, "boot_btn_cons"), inst_tr(&st.loc, "boot_btn_desk")), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + 392, r1_y, 248, 34), false)
+            // Recommended automatic layout reassurance banner (rounded, no left stripe)
+            xdf.fill_rrect_clipped(base, w, w, h, in_x, r2_y, in_w, 34, th.radius_md, th.success_soft, 255)
+            xdf.stroke_rrect_clipped(base, w, w, h, in_x, r2_y, in_w, 34, th.radius_md, th.success, 140)
+            xdf.fill_circle_clipped(base, w, w, h, in_x + 16, r2_y + 17, 4, th.success, 255)
+            draw_text(base, fstack, atl, f64(in_x + 28), f64(r2_y + 9), 12.2, th.success, 255, true, inst_tr(&st.loc, "auto_note"), in_x + 24, r2_y + 2, in_x + in_w - 10, r2_y + 32)
         }
 
         // Live GPT Partition Table
         pt_y := card_y + 150
         pt_h := clamp_i((card_y + card_h - 46) - pt_y, 160, 420)
-        fill_rect(base, in_x, pt_y, in_w, pt_h, xdf.XU_DARK_CANVAS, 255)
-        stroke_rect(base, in_x, pt_y, in_w, pt_h, xdf.XU_DARK_BORDER, 255)
-        draw_text(base, mfstack, matl, f64(in_x + 16), f64(pt_y + 10), 12.0, xdf.XU_SKY, 255, true, inst_tr(&st.loc, "pt_hdr"), in_x + 12, pt_y + 4, in_x + in_w - 166, pt_y + 34)
+        xdf.draw_inset_panel(base, w, h, &th, in_x, pt_y, in_w, pt_h, true)
+        draw_text(base, mfstack, matl, f64(in_x + 16), f64(pt_y + 11), 12.0, th.info, 255, true, inst_tr(&st.loc, "pt_hdr"), in_x + 12, pt_y + 4, in_x + in_w - 166, pt_y + 34)
         if !st.custom_mode {
-            draw_button(base, fstack, atl, in_x + in_w - 150, pt_y + 5, 140, 28, inst_tr(&st.loc, "ref_gpt"), false, false, pt_hit(st.mx, st.my, in_x + in_w - 150, pt_y + 5, 140, 28))
+            xdf.draw_button(base, w, h, &th, fstack, atl, in_x + in_w - 150, pt_y + 5, 140, 28, inst_tr(&st.loc, "ref_gpt"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + in_w - 150, pt_y + 5, 140, 28), false)
         }
-        fill_rect(base, in_x, pt_y + 38, in_w, 1, xdf.XU_DARK_BORDER, 255)
+        fill_rect(base, in_x + 1, pt_y + 38, in_w - 2, 1, th.border, 255)
 
         if st.part_count <= 0 {
-            draw_text(base, fstack, atl, f64(in_x + 16), f64(pt_y + 62), 13.0, xdf.XU_AMBER, 245, false, inst_tr(&st.loc, "pt_empty"), in_x + 12, pt_y + 54, in_x + in_w - 12, pt_y + 98)
+            draw_text(base, fstack, atl, f64(in_x + 16), f64(pt_y + 62), 13.0, th.warning, 255, false, inst_tr(&st.loc, "pt_empty"), in_x + 12, pt_y + 54, in_x + in_w - 12, pt_y + 98)
         } else {
             for pi in 0:st.part_count {
                 if pi >= 6 { <- }
@@ -676,17 +799,16 @@ fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font
                 p := st.parts[pi]
                 pname := decode_name32(p.name, p.name_len)
                 line := "p" + str(int(p.index)) + "     " + part_type_name(&st.loc, p.part_type) + "   " + fs_kind_name(&st.loc, p.fs_kind) + "     " + str(int(p.first_lba)) + " .. " + str(int(p.last_lba)) + "   " + str(int(p.size_mib)) + " MiB   " + pname
-                col := sel_i(p.fs_kind == sys.INSTALL_FS_XUFS, xdf.XU_SUCCESS, sel_i(p.fs_kind == sys.INSTALL_FS_FAT32, xdf.XU_SKY, xdf.XU_DARK_TEXT))
+                col := sel_i(p.fs_kind == sys.INSTALL_FS_XUFS, th.success, sel_i(p.fs_kind == sys.INSTALL_FS_FAT32, th.info, th.text))
                 draw_text(base, mfstack, matl, f64(in_x + 16), f64(py + 6), 12.0, col, 255, false, line, in_x + 12, py, in_x + in_w - 12, py + 32)
             }
         }
-        draw_text(base, mfstack, matl, f64(in_x), f64(card_y + card_h - 32), 12.2, sel_i(st.action_ok, xdf.XU_SUCCESS, xdf.XU_AMBER), 255, false, st.status_line, in_x - 4, card_y + card_h - 38, in_x + in_w, card_y + card_h - 6)
+        draw_text(base, mfstack, matl, f64(in_x), f64(card_y + card_h - 32), 12.2, sel_i(st.action_ok, th.success, th.warning), 255, false, st.status_line, in_x - 4, card_y + card_h - 38, in_x + in_w, card_y + card_h - 6)
     } else if st.step == 3 {
-        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.5, xdf.XU_DARK_TEXT, 255, true, inst_tr(&st.loc, "s3_hdr"), in_x - 4, card_y + 12, in_x + in_w, card_y + 52)
+        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 17.0, th.text, 255, true, inst_tr(&st.loc, "s3_hdr"), in_x - 4, card_y + 12, in_x + in_w, card_y + 52)
         box_y := card_y + 64
         box_h := clamp_i(card_h - 156, 220, 360)
-        fill_rect(base, in_x, box_y, in_w, box_h, xdf.XU_DARK_CANVAS, 255)
-        stroke_rect(base, in_x, box_y, in_w, box_h, xdf.XU_DARK_BORDER, 255)
+        xdf.draw_inset_panel(base, w, h, &th, in_x, box_y, in_w, box_h, true)
         $target_desc := "None"
         $locked := true
         if st.disk_count > 0 && st.sel_disk < st.disk_count {
@@ -704,18 +826,18 @@ fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font
         line_step := (box_h - 32) / 5
         for li in 0:5 {
             ly := box_y + 18 + li * line_step
-            draw_text(base, mfstack, matl, f64(in_x + 20), f64(ly), 13.0, xdf.XU_DARK_TEXT, 255, li == 0, plan_lines[li], in_x + 14, ly - 4, in_x + in_w - 14, ly + line_step)
+            draw_text(base, mfstack, matl, f64(in_x + 20), f64(ly), 13.0, th.text, 255, li == 0, plan_lines[li], in_x + 14, ly - 4, in_x + in_w - 14, ly + line_step)
         }
         inst_by := card_y + card_h - 72
-        draw_button(base, fstack, atl, in_x, inst_by, 300, 44, inst_tr(&st.loc, "install_now"), true, locked || st.env.has_payload == u32(0), pt_hit(st.mx, st.my, in_x, inst_by, 300, 44))
+        xdf.draw_button(base, w, h, &th, fstack, atl, in_x, inst_by, 300, 44, inst_tr(&st.loc, "install_now"), xdf.BTN_PRIMARY, pt_hit(st.mx, st.my, in_x, inst_by, 300, 44), locked || st.env.has_payload == u32(0))
         s3_note := sel_s(locked, inst_tr(&st.loc, "lock_warn"), st.status_line)
-        draw_text(base, mfstack, matl, f64(in_x + 318), f64(inst_by + 14), 12.4, sel_i(locked, xdf.XU_AMBER, xdf.XU_DARK_MUTED), 255, false, s3_note, in_x + 312, inst_by, in_x + in_w, inst_by + 44)
+        draw_text(base, mfstack, matl, f64(in_x + 318), f64(inst_by + 14), 12.4, sel_i(locked, th.warning, th.muted), 255, false, s3_note, in_x + 312, inst_by, in_x + in_w, inst_by + 44)
     } else {
-        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 19.0, xdf.XU_SUCCESS, 255, true, inst_tr(&st.loc, "s4_hdr"), in_x - 4, card_y + 12, in_x + in_w, card_y + 56)
+        draw_text(base, fstack, atl, f64(in_x), f64(card_y + 20), 18.0, th.success, 255, true, inst_tr(&st.loc, "s4_hdr"), in_x - 4, card_y + 12, in_x + in_w, card_y + 56)
         box_y := card_y + 68
         box_h := clamp_i(card_h - 160, 200, 300)
-        fill_rect(base, in_x, box_y, in_w, box_h, xdf.XU_DARK_CANVAS, 255)
-        stroke_rect(base, in_x, box_y, in_w, box_h, xdf.XU_SUCCESS, 255)
+        xdf.fill_rrect_clipped(base, w, w, h, in_x, box_y, in_w, box_h, th.radius_md, th.canvas, 255)
+        xdf.stroke_rrect_clipped(base, w, w, h, in_x, box_y, in_w, box_h, th.radius_md, th.success, 255)
         res_lines := [
             inst_tr(&st.loc, "r_cap") + str(int(st.st.disk_mib)) + " MiB" + inst_tr(&st.loc, "r_root_p") + str(int(st.st.root_mib)) + " MiB)",
             inst_tr(&st.loc, "r_lba") + str(int(st.st.esp_lba)) + "   |   XUOS_ROOT p2 LBA=" + str(int(st.st.root_lba)),
@@ -725,30 +847,36 @@ fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font
         line_step := (box_h - 32) / 4
         for ri in 0:4 {
             ry := box_y + 20 + ri * line_step
-            draw_text(base, mfstack, matl, f64(in_x + 20), f64(ry), 13.4, xdf.XU_DARK_TEXT, 255, ri == 2, res_lines[ri], in_x + 14, ry - 4, in_x + in_w - 14, ry + line_step)
+            draw_text(base, mfstack, matl, f64(in_x + 20), f64(ry), 13.4, th.text, 255, ri == 2, res_lines[ri], in_x + 14, ry - 4, in_x + in_w - 14, ry + line_step)
         }
         fin_by := card_y + card_h - 72
-        draw_button(base, fstack, atl, in_x, fin_by, 210, 44, inst_tr(&st.loc, "reboot_now"), true, false, pt_hit(st.mx, st.my, in_x, fin_by, 210, 44))
-        draw_button(base, fstack, atl, in_x + 228, fin_by, 210, 44, inst_tr(&st.loc, "exit_btn"), false, false, pt_hit(st.mx, st.my, in_x + 228, fin_by, 210, 44))
+        xdf.draw_button(base, w, h, &th, fstack, atl, in_x, fin_by, 210, 44, inst_tr(&st.loc, "reboot_now"), xdf.BTN_PRIMARY, pt_hit(st.mx, st.my, in_x, fin_by, 210, 44), false)
+        xdf.draw_button(base, w, h, &th, fstack, atl, in_x + 228, fin_by, 210, 44, inst_tr(&st.loc, "exit_btn"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, in_x + 228, fin_by, 210, 44), false)
     }
 
-    // Bottom navigation & footer bar
+    // Bottom navigation & unified 32px footer bar
     nav_y := h - 80
     next_x := w - 24 - 170
-    ft_y := h - 32
     if st.step > 0 && st.step < 4 {
-        draw_button(base, fstack, atl, 24, nav_y, 148, 38, inst_tr(&st.loc, "back"), false, false, pt_hit(st.mx, st.my, 24, nav_y, 148, 38))
-        draw_button(base, fstack, atl, 184, nav_y, 176, 38, inst_tr(&st.loc, "exit_btn"), false, false, pt_hit(st.mx, st.my, 184, nav_y, 176, 38))
+        xdf.draw_button(base, w, h, &th, fstack, atl, 24, nav_y, 148, 38, inst_tr(&st.loc, "back"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, 24, nav_y, 148, 38), false)
+        xdf.draw_button(base, w, h, &th, fstack, atl, 184, nav_y, 176, 38, inst_tr(&st.loc, "exit_btn"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, 184, nav_y, 176, 38), false)
     } else if st.step == 0 {
-        draw_button(base, fstack, atl, 24, nav_y, 176, 38, inst_tr(&st.loc, "exit_btn"), false, false, pt_hit(st.mx, st.my, 24, nav_y, 176, 38))
+        xdf.draw_button(base, w, h, &th, fstack, atl, 24, nav_y, 176, 38, inst_tr(&st.loc, "exit_btn"), xdf.BTN_SECONDARY, pt_hit(st.mx, st.my, 24, nav_y, 176, 38), false)
     }
     if st.step < 3 {
         next_dis := st.step == 1 && !inst_has_writable_disk(st)
-        draw_button(base, fstack, atl, next_x, nav_y, 170, 38, inst_tr(&st.loc, "next"), true, next_dis, pt_hit(st.mx, st.my, next_x, nav_y, 170, 38))
+        xdf.draw_button(base, w, h, &th, fstack, atl, next_x, nav_y, 170, 38, inst_tr(&st.loc, "next"), xdf.BTN_PRIMARY, pt_hit(st.mx, st.my, next_x, nav_y, 170, 38), next_dis)
     }
-    fill_rect(base, 0, ft_y, w, 32, xdf.XU_DARK_SURFACE, 255)
-    fill_rect(base, 0, ft_y, w, 1, xdf.XU_DARK_BORDER, 255)
-    draw_text(base, fstack, atl, 24.0, f64(ft_y + 8), 11.2, xdf.XU_DARK_MUTED, 235, false, inst_tr(&st.loc, "footer"), 20, ft_y + 2, w - 20, h - 2)
+    xdf.draw_status_bar(base, w, h, &th, fstack, atl, mfstack, matl, sel_i(st.action_ok, th.success, th.warning), inst_tr(&st.loc, "footer"), xdf.XU_OS_VERSION + " · " + arch_label(st.env.arch_id))
+    if st.wc_touch.is_popover_open() {
+        $ppx := 0
+        $ppy := 0
+        $ppw := 0
+        $pph := 0
+        st.wc_touch.popover_bounds($&ppx, $&ppy, $&ppw, $&pph)
+        wp_pop := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+        widgets.paint_window_controls_popover_argb_ptr(base, w, h, w, 1, ppx, ppy, th.dark, st.mx, st.my, &wp_pop, st.pinned, st.maximized, st.wc_touch.active_btn)
+    }
 }
 
 fn try_read_ro_denied(path string) bool {
@@ -824,7 +952,24 @@ fn main() int {
         << 0
     }
 
-    fb_va := compositor.comp_app_fb_map(u32(710), compositor.ROLE_DESKTOP_WINDOW, inst_w(), inst_h())
+    $fb_va := u64(0)
+    $wx := 0
+    $wy := 0
+    $ww := inst_w()
+    $wh := inst_h()
+    if !is_smoke && compositor.comp_query_work_area($&wx, $&wy, $&ww, $&wh) {
+        fw := clamp_i(1060, 640, ww)
+        fh := clamp_i(680, 480, wh)
+        fx := wx + (ww - fw) / 2
+        fy := wy + (wh - fh) / 2
+        unsafe {
+            g_inst_w = fw
+            g_inst_h = fh
+        }
+        fb_va = compositor.comp_app_fb_map_at(u32(710), compositor.ROLE_DESKTOP_WINDOW, fx, fy, fw, fh)
+    } else {
+        fb_va = compositor.comp_app_fb_map(u32(710), compositor.ROLE_DESKTOP_WINDOW, inst_w(), inst_h())
+    }
     if fb_va == u64(0) {
         println("[XUINSTALLER] failed to map zero-copy framebuffer")
         << 1
@@ -849,6 +994,10 @@ fn main() int {
     mfstack.ensure_builtin_fallback(2) >>> (err) { << 2 }
     $matlas := font.new_glyph_atlas(1024, 1024, 2048, 2048) >>> (err) { << 2 }
 
+    prefs := xdf.xu_load_system_prefs()
+    $init_dark := prefs.dark
+    if strings.contains(&boot_msg, "theme=light") { init_dark = false }
+    else if strings.contains(&boot_msg, "theme=dark") { init_dark = true }
     raw_loc := sys.locale_native_get()
     inst_loc := inst_norm_locale(&raw_loc)
     ready_line := inst_tr(&inst_loc, "st_ready")
@@ -869,6 +1018,15 @@ fn main() int {
         action_ok: true,
         inst_done: false,
         st: empty_inst_status(),
+        show_min: prefs.show_min,
+        show_max: prefs.show_max,
+        show_pin: prefs.show_pin,
+        pinned: false,
+        maximized: false,
+        dark: init_dark,
+        accent: prefs.accent,
+        corner_radius: prefs.corner_radius,
+        wc_touch: widgets.window_control_touch_state_new(prefs.input_mode),
         mx: 640,
         my: 400
     }
@@ -925,23 +1083,6 @@ fn main() int {
     $rsz_tick := 0
     while true {
         rsz_tick += 1
-        if rsz_tick % 15 == 0 {
-            $nw := inst_w()
-            $nh := inst_h()
-            if sys.disp_query_screen_size($&nw, $&nh) && (nw != inst_w() || nh != inst_h()) {
-                unsafe {
-                    g_inst_w = nw
-                    g_inst_h = nh
-                }
-                nfb := compositor.comp_app_fb_map(u32(710), compositor.ROLE_DESKTOP_WINDOW, inst_w(), inst_h())
-                if nfb != u64(0) {
-                    unsafe { base = nfb as *raw u32 }
-                }
-                st.mx = clamp_i(st.mx, 0, inst_w() - 1)
-                st.my = clamp_i(st.my, 0, inst_h() - 1)
-                dirty = true
-            }
-        }
         ev_batch := drain_input_native()
         $eoff := 0
         while eoff + 16 <= ev_batch.len {
@@ -962,34 +1103,59 @@ fn main() int {
                 }
                 st.mx = clamp_i(ex, 0, inst_w() - 1)
                 st.my = clamp_i(ey, 0, inst_h() - 1)
+                wp_mv := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                _ := st.wc_touch.on_move(&wp_mv, xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN, st.mx, st.my, inst_now_ms(rsz_tick), (eval & 1) != 0)
                 dirty = true
             } else if ekind == 2 && (eval & 1) != 0 {
                 st.mx = clamp_i(ex, 0, inst_w() - 1)
                 st.my = clamp_i(ey, 0, inst_h() - 1)
+                wp_dn := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                $wbtn := widgets.WIN_BTN_NONE
+                if st.wc_touch.on_down(&wp_dn, xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN, st.mx, st.my, inst_now_ms(rsz_tick), (eval & 0x01000000) != 0, $&wbtn) {
+                    if wbtn == widgets.WIN_BTN_CLOSE {
+                        send_exit_reply(&st)
+                        compositor.comp_app_fb_close()
+                        << 0
+                    }
+                    if wbtn == widgets.WIN_BTN_MIN {
+                        _ := compositor.comp_app_minimize()
+                    }
+                    if wbtn == widgets.WIN_BTN_MAX { st.maximized = !st.maximized }
+                    if wbtn == widgets.WIN_BTN_PIN {
+                        st.pinned = !st.pinned
+                        _ := compositor.comp_app_set_pin(st.pinned)
+                    }
+                    if st.wc_touch.is_popover_open() { inst_clamp_popover($&st.wc_touch, inst_w(), inst_h()) }
+                    dirty = true
+                    ->
+                }
                 w := inst_w()
                 h := inst_h()
-                lang_x0 := w - 246
+                lang_x0 := w - 234
+                if ey >= 0 && ey < xdf.XU_HEADER_H && ex >= 48 && ex < lang_x0 - 8 {
+                    _ := compositor.comp_app_begin_drag()
+                }
                 // Language pills
-                if pt_hit(ex, ey, lang_x0, 21, 68, 28) {
+                if pt_hit(ex, ey, lang_x0, 9, 68, 28) {
                     st.loc = "en-US"
                     dirty = true
-                } else if pt_hit(ex, ey, lang_x0 + 74, 21, 68, 28) {
+                } else if pt_hit(ex, ey, lang_x0 + 74, 9, 68, 28) {
                     st.loc = "zh-CN"
                     dirty = true
-                } else if pt_hit(ex, ey, lang_x0 + 148, 21, 68, 28) {
+                } else if pt_hit(ex, ey, lang_x0 + 148, 9, 68, 28) {
                     st.loc = "ja-JP"
                     dirty = true
                 }
                 // Step tabs
                 pill_w := inst_pill_w(w)
                 for si in 0:5 {
-                    if pt_hit(ex, ey, 24 + si * (pill_w + 10), 80, pill_w, 34) && (si < 4 || st.inst_done) {
+                    if pt_hit(ex, ey, 27 + si * pill_w, 61, pill_w - 4, 28) && (si < 4 || st.inst_done) {
                         st.step = si
                         dirty = true
                     }
                 }
                 card_x := 24
-                card_y := 124
+                card_y := 104
                 card_w := w - 48
                 card_h := inst_card_h(h)
                 in_x := card_x + 24
@@ -1102,11 +1268,35 @@ fn main() int {
                     st.step += 1
                     dirty = true
                 }
+            } else if ekind == 3 {
+                st.mx = clamp_i(ex, 0, inst_w() - 1)
+                st.my = clamp_i(ey, 0, inst_h() - 1)
+                wp_up := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                $wbtn := widgets.WIN_BTN_NONE
+                if st.wc_touch.on_up(&wp_up, st.mx, st.my, inst_now_ms(rsz_tick), $&wbtn) {
+                    if wbtn == widgets.WIN_BTN_CLOSE {
+                        send_exit_reply(&st)
+                        compositor.comp_app_fb_close()
+                        << 0
+                    }
+                    if wbtn == widgets.WIN_BTN_MIN {
+                        _ := compositor.comp_app_minimize()
+                    }
+                    if wbtn == widgets.WIN_BTN_MAX { st.maximized = !st.maximized }
+                    if wbtn == widgets.WIN_BTN_PIN {
+                        st.pinned = !st.pinned
+                        _ := compositor.comp_app_set_pin(st.pinned)
+                    }
+                    dirty = true
+                }
             } else if ekind == 6 {
                 key := eval & 0xFFFF
                 mods := (eval >> 16) & 0x0F
                 has_cmd := (mods & (xdf.MOD_CMD | xdf.MOD_CTRL)) != 0
-                if key == 27 || (has_cmd && (key == 113 || key == 81 || key == 119 || key == 87)) {
+                if key == 27 && st.wc_touch.is_popover_open() {
+                    _ := st.wc_touch.dismiss()
+                    dirty = true
+                } else if key == 27 || (has_cmd && (key == 113 || key == 81 || key == 119 || key == 87)) {
                     send_exit_reply(&st)
                     << 0
                 } else if (key == 13 || key == 10) && st.step < 3 && (st.step != 1 || inst_has_writable_disk(&st)) {

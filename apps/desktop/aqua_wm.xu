@@ -47,35 +47,35 @@ const AQ_CAP_VFS_TMP_RW = u32(128)
 const AQ_CAP_SPAWN = u32(262144)
 const AQ_CAPS_PRIVILEGED = u32(0x001BFB40) // power|irq|svc|pkg|crash|net_admin|audio_admin|disk_admin|exec_approve|perm_admin|auth_admin|audit_read
 
-// Official XU Brand Master Manual v2.6.0 Tokens (`brand/VI_MANUAL.md`)
-const XU_BRAND_500 = 0xE11D48
+// Official XUUI 0.2.1 Neutral Obsidian / Pure Paper + Cinnabar Tokens
+const XU_BRAND_500 = 0xDC1A45
 const XU_BRAND_600 = 0xBE123C
 const XU_BRAND_700 = 0x881337
-const XU_BRAND_GLOW = 0xFF385C
-const XU_AMBER = 0xF59E0B
+const XU_BRAND_GLOW = 0xE11D48
+const XU_AMBER = 0xFBBF24
 const XU_GOLD = 0xFBBF24
-const XU_SUCCESS = 0x10B981
+const XU_SUCCESS = 0x34D399
 const XU_MINT = 0x34D399
-const XU_INFO = 0x06B6D4
+const XU_INFO = 0x0369A1
 const XU_SKY = 0x38BDF8
 const XU_BLUE = 0x60A5FA
-const XU_PURPLE = 0xA855F7
-const XU_PINK = 0xEC4899
+const XU_PURPLE = 0xC084FC
+const XU_PINK = 0xF472B6
 
-const XU_DARK_VOID = 0x050508
-const XU_DARK_CANVAS = 0x0A090D
-const XU_DARK_SURFACE = 0x121018
-const XU_DARK_ELEVATED = 0x1A1824
-const XU_DARK_BORDER = 0x2A2738
-const XU_DARK_TEXT = 0xF8FAFC
-const XU_DARK_MUTED = 0x94A3B8
+const XU_DARK_VOID = 0x050507
+const XU_DARK_CANVAS = 0x09090B
+const XU_DARK_SURFACE = 0x111114
+const XU_DARK_ELEVATED = 0x18181B
+const XU_DARK_BORDER = 0x27272A
+const XU_DARK_TEXT = 0xF4F4F5
+const XU_DARK_MUTED = 0xA1A1AA
 
-const XU_LIGHT_CANVAS = 0xF1F3F5
+const XU_LIGHT_CANVAS = 0xFAFAFA
 const XU_LIGHT_SURFACE = 0xFFFFFF
-const XU_LIGHT_ELEVATED = 0xFAF9F6
-const XU_LIGHT_BORDER = 0xE2E5EA
-const XU_LIGHT_TEXT = 0x111827
-const XU_LIGHT_MUTED = 0x78716C
+const XU_LIGHT_ELEVATED = 0xF4F4F5
+const XU_LIGHT_BORDER = 0xE4E4E7
+const XU_LIGHT_TEXT = 0x09090B
+const XU_LIGHT_MUTED = 0x52525B
 
 const AQ_BAYER4 [16]f64 = [16]f64{
     0.0 / 16.0 - 0.46875, 8.0 / 16.0 - 0.46875, 2.0 / 16.0 - 0.46875, 10.0 / 16.0 - 0.46875,
@@ -226,10 +226,15 @@ pub struct AqDesktop {
     pub term_click_my int
     pub wp_theme int       // 0 = XU Dot-Grid, 1 = XU Geometric Slabs, 2 = XU Quiet Glow
     pub accent_idx int     // 0 = Cinnabar, 1 = Sky, 2 = Amber
+    pub custom_accent_rgb int // -1 = use accent_idx, >= 0 = system.xun hex accent
     pub win_ctrl_style int // 0 = XU Color (dots), 1 = XU Mono (dots)
     pub win_ctrl_show_min bool
     pub win_ctrl_show_max bool
     pub win_ctrl_show_pin bool
+    pub win_input_mode string
+    pub wc_touch widgets.WindowControlTouchState
+    pub wc_pop_win int
+    pub wc_last_hov_win int
     pub dock_mode int      // 0 = Auto-Hide (default), 1 = Smart Dodge, 2 = Fixed
     pub dock_revealed bool
     pub dock_size int      // 0 = 40px, 1 = 44px, 2 = 48px
@@ -452,12 +457,14 @@ pub struct AqDesktop {
 }
 
 pub fn (d &AqDesktop) accent_rgb() int {
-    if d.accent_idx == 1 { << 0x0284C7 }
+    if d.custom_accent_rgb >= 0 { << d.custom_accent_rgb }
+    if d.accent_idx == 1 { << 0x0369A1 }
     if d.accent_idx == 2 { << 0xD97706 }
     << XU_BRAND_500
 }
 
 pub fn (d &AqDesktop) accent_bright() int {
+    if d.custom_accent_rgb >= 0 { << xdf.xu_blend_rgb(0xFFFFFF, d.custom_accent_rgb, 48) }
     if d.accent_idx == 1 { << XU_SKY }
     if d.accent_idx == 2 { << XU_AMBER }
     << XU_BRAND_GLOW
@@ -946,9 +953,9 @@ fn aq_eval_xu_app_logo_sample(sx f64, sy f64, px_scale f64) XuRgbaSample {
     u := aq_clamp_f(((sx - 16.0) + (sy - 16.0)) / 960.0, 0.0, 1.0)
     $bg_rgb := 0
     if u < 0.4 {
-        bg_rgb = aq_lerp_rgb(0x1C1917, 0x0F0E13, u / 0.4)
+        bg_rgb = aq_lerp_rgb(0x18181B, 0x111114, u / 0.4)
     } else {
-        bg_rgb = aq_lerp_rgb(0x0F0E13, 0x050508, (u - 0.4) / 0.6)
+        bg_rgb = aq_lerp_rgb(0x111114, 0x050507, (u - 0.4) / 0.6)
     }
     $r := f64((bg_rgb >> 16) & 255)
     $g := f64((bg_rgb >> 8) & 255)
@@ -3020,18 +3027,18 @@ fn aq_is_xu_type(tok &string) bool {
 fn aq_draw_xu_syntax_line(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas,
                           x f64, y f64, size f64, dark bool, line &string,
                           cx0 int, cy0 int, cx1 int, cy1 int) f64 {
-    c_kw   := aq_sel_i(dark, 0xFF385C, 0xBE123C)
+    c_kw   := aq_sel_i(dark, 0xFB7185, 0xBE123C)
     c_mod  := aq_sel_i(dark, 0x38BDF8, 0x0284C7)
-    c_flow := aq_sel_i(dark, 0xF59E0B, 0xB45309)
+    c_flow := aq_sel_i(dark, 0xFBBF24, 0xB45309)
     c_type := aq_sel_i(dark, 0x38BDF8, 0x0369A1)
-    c_fn   := aq_sel_i(dark, 0xA855F7, 0x7E22CE)
-    c_own  := aq_sel_i(dark, 0xEC4899, 0x9D174D)
+    c_fn   := aq_sel_i(dark, 0xC084FC, 0x7E22CE)
+    c_own  := aq_sel_i(dark, 0xF472B6, 0x9D174D)
     c_anno := aq_sel_i(dark, 0x60A5FA, 0x1D4ED8)
     c_str  := aq_sel_i(dark, 0x34D399, 0x047857)
     c_num  := aq_sel_i(dark, 0xFBBF24, 0x92400E)
-    c_cmt  := aq_sel_i(dark, 0x64748B, 0x78716C)
-    c_id   := aq_sel_i(dark, 0xF8FAFC, 0x111827)
-    c_punc := aq_sel_i(dark, 0x94A3B8, 0x64748B)
+    c_cmt  := aq_sel_i(dark, 0x71717A, 0x52525B)
+    c_id   := aq_sel_i(dark, 0xF4F4F5, 0x09090B)
+    c_punc := aq_sel_i(dark, 0xA1A1AA, 0x52525B)
 
     n := line.len
     $pen := x
@@ -3453,7 +3460,31 @@ fn aq_fill_quad_tile(base *raw u32, x f64, y f64, w f64, h f64, r f64, mask int,
     if (mask & 8) == 0 { aq_fill_rrect(base, x, y + h - er, er, er, 0.0, fill, 255) }
 }
 
-fn aq_draw_win_controls(base *raw u32, wx int, wy int, ww int, cy_off int, active bool, mx int, my int, dark bool, style int, acc_bright int, pinned bool, zoomed bool, show_min bool, show_max bool, show_pin bool, app_kind int, dock_sprites &[]u32) {
+fn (d &AqDesktop) win_ctrl_policy() widgets.WindowControlPolicy {
+    << widgets.WindowControlPolicy{show_min: d.win_ctrl_show_min, show_max: d.win_ctrl_show_max, show_pin: d.win_ctrl_show_pin}
+}
+
+fn aq_win_tly_for(wid int) int {
+    if wid == 0 { << 21 }
+    if wid == 2 { << 17 }
+    if wid == 3 { << 19 }
+    if wid == 4 { << 20 }
+    if wid == 5 { << 19 }
+    << 18
+}
+
+fn aq_clamp_wc_popover(st $&widgets.WindowControlTouchState, max_w int, max_h int) {
+    if st.popover_x + widgets.WIN_CTRL_POP_SIZE > max_w {
+        st.popover_x = max_w - widgets.WIN_CTRL_POP_SIZE
+    }
+    if st.popover_y + widgets.WIN_CTRL_POP_SIZE > max_h {
+        st.popover_y = max_h - widgets.WIN_CTRL_POP_SIZE
+    }
+    if st.popover_x < 0 { st.popover_x = 0 }
+    if st.popover_y < 0 { st.popover_y = 0 }
+}
+
+fn aq_draw_win_controls(base *raw u32, wx int, wy int, ww int, cy_off int, active bool, mx int, my int, dark bool, style int, acc_bright int, pinned bool, zoomed bool, show_min bool, show_max bool, show_pin bool, app_kind int, dock_sprites &[]u32, suppress_hover bool) {
     _ := style
     m := aq_win_ctrl_margin(cy_off)
     bx := wx + m
@@ -3461,7 +3492,7 @@ fn aq_draw_win_controls(base *raw u32, wx int, wy int, ww int, cy_off int, activ
     if active && ww > m + 48 {
         aq_fill_rrect(base, f64(wx + m + 36), f64(wy + 1), f64(ww - (m + 48)), 2.0, 1.0, acc_bright, 230)
     }
-    hov := mx >= bx && mx < bx + 32 && my >= by && my < by + 32
+    hov := !suppress_hover && mx >= bx && mx < bx + 32 && my >= by && my < by + 32
     if !hov {
         aq_blit_dock_logo_corner(base, dock_sprites, app_kind, bx, by, active, pinned, dark)
         <<

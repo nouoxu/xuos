@@ -628,7 +628,7 @@ fn aq_push_xu_version_banner(out $&[]string, show_all bool) {
     tgt := aq_sel_s(aq_is_arm64(), "xuos-arm64", "xuos-x64")
     chip := aq_sel_s(aq_is_arm64(), "cortex-a76", "x86-64-v3")
     out.push("    __  __  _   _   ")
-    out.push("    \\ \\/ / | | | |   Xu Compiler Toolchain v0.18.4")
+    out.push("    \\ \\/ / | | | |   Xu Compiler Toolchain v0.21.13")
     out.push("     \\  /  | | | |   Rock-Solid Ownership - Zero GC - Supersonic AOT")
     out.push("     /  \\  | |_| |   Docs: https://xulang.org")
     out.push("    /_/\\_\\  \\___/    Target: " + tgt + " - 64-bit Native")
@@ -1920,7 +1920,12 @@ fn (d $&AqDesktop) run_term_single_cmd(raw_stage string, out $&[]string) {
             fb_ifc := "lo0: UP 127.0.0.1 netmask 255.0.0.0\nen0: " + aq_sel_s(d.net_ready, "UP", "DOWN") + " drv=" + d.net_drv + " mac=" + d.net_mac + " ip=" + d.net_ip + " mask=" + d.net_mask + " gw=" + d.net_gw + " dns=" + d.net_dns
             d.run_cap_buf("exec:" + kline, fb_ifc, out)
         } else if c0 == "dhcp" {
-            d.run_cap_buf("exec:dhcp", "[DHCP] requires XuOS kernel mode", out)
+            if xu_target_os() == 6 && net_native_netd_dhcp_renew() {
+                d.refresh_telemetry()
+                out.push("[DHCP] leased ip=" + d.net_ip + " gw=" + d.net_gw + " dns=" + d.net_dns + " (XuNetD)")
+            } else {
+                d.run_cap_buf("exec:dhcp", "[DHCP] requires XuOS kernel mode", out)
+            }
         } else if c0 == "netcfg" {
             d.run_cap_buf("exec:" + kline, "netcfg requires XuOS kernel mode", out)
         } else {
@@ -2423,6 +2428,13 @@ pub fn (d $&AqDesktop) trigger_spot_cmd(act string) {
     } else if aq_starts_with(&act, "dock_hide:") {
         bs := act[10:act.len]
         bi := aq_parse_int(&bs)
+        if xu_target_os() == 6 && aq_async_wm_is_enabled() {
+            if aq_wm_minimize_dock_app(bi) {
+                d.invalidate_scene()
+                d.show_hud("Minimized window to Dock")
+            }
+            <<
+        }
         $wid := -1
         if bi == 0 { wid = 0 }
         else if bi == 1 { wid = 5 }
@@ -2513,9 +2525,17 @@ pub fn (d $&AqDesktop) trigger_spot_cmd(act string) {
         d.focus_win(1)
         d.invalidate_win_content(1)
     } else if act == "vmcomptest" {
+        if xu_target_os() == 6 {
+            d.launch_xuos_prompt(d.term_cwd, "vmcomptest")
+            <<
+        }
         d.focus_win(2)
         d.exec_term_cmd("vmcomptest")
     } else if act == "sec_suite" {
+        if xu_target_os() == 6 {
+            d.launch_xuos_prompt(d.term_cwd, "codesigntest")
+            <<
+        }
         d.focus_win(2)
         d.exec_term_cmd("codesigntest")
         d.exec_term_cmd("sandboxtest")
@@ -2536,12 +2556,27 @@ pub fn (d $&AqDesktop) trigger_spot_cmd(act string) {
     } else if act == "swap_abi" {
         d.request_swap = true
     } else if act == "selftest" {
+        if xu_target_os() == 6 {
+            d.launch_xuos_prompt(d.term_cwd, "selftest")
+            <<
+        }
         d.focus_win(2)
         d.exec_term_cmd("selftest")
     }
 }
 
 fn (d $&AqDesktop) exec_window_menu(idx int) {
+    if xu_target_os() == 6 {
+        if idx == 0 {
+            d.launch_xuos_forge(d.ed_path)
+        } else if idx == 1 || idx == 5 {
+            d.launch_xuos_folio(d.finder_sect, "")
+        } else if idx == 2 {
+            for wi in 0:AQ_NUM_WINS { d.wins[wi].vis = 0 }
+            d.invalidate_scene()
+        }
+        <<
+    }
     if idx == 0 {
         d.tile_windows_split(4, 2)
     } else if idx == 1 {
@@ -2552,6 +2587,13 @@ fn (d $&AqDesktop) exec_window_menu(idx int) {
         tw := d.top_win()
         if tw >= 0 { d.toggle_zoom(tw) }
     } else if idx == 4 {
+        if xu_target_os() == 6 && aq_async_wm_is_enabled() {
+            if aq_wm_minimize_dock_app(-1) {
+                d.invalidate_scene()
+                d.show_hud("Minimized window to Dock")
+            }
+            <<
+        }
         tw := d.top_win()
         if tw >= 0 {
             d.wins[tw].vis = 2
@@ -2568,6 +2610,20 @@ fn (d $&AqDesktop) exec_window_menu(idx int) {
 }
 
 fn (d $&AqDesktop) exec_help_menu(idx int) {
+    if xu_target_os() == 6 {
+        if idx == 0 {
+            d.open_shortcuts_guide()
+        } else if idx == 1 {
+            d.launch_xuos_prompt(d.term_cwd, "/bin/xu --version")
+        } else if idx == 2 {
+            d.launch_xuos_prompt(d.term_cwd, "codesigntest")
+        } else if idx == 3 {
+            d.launch_xuos_prompt(d.term_cwd, "vmcomptest")
+        } else if idx == 4 {
+            d.launch_xuos_hallmark()
+        }
+        <<
+    }
     if idx == 0 {
         d.open_shortcuts_guide()
     } else if idx == 1 {
@@ -2707,7 +2763,7 @@ fn (d $&AqDesktop) exec_menu_action(menu_id int, idx int) {
             if app == 5 {
                 d.show_hud("Horizon 2.0 · Pure-XU HTML5/CSS + XUCORE TCP")
             } else if app == 4 {
-                d.show_hud("Forge 1.0 · Coupled to Xu v0.18.4 (" + aq_arch_name() + ")")
+                d.show_hud("Forge 1.0 · Coupled to Xu v0.21.13 (" + aq_arch_name() + ")")
             } else if app == 2 {
                 d.show_hud("Prompt · Native XuCore " + aq_arch_name() + " Shell")
             } else if app == 3 {
@@ -2735,6 +2791,13 @@ fn (d $&AqDesktop) exec_menu_action(menu_id int, idx int) {
                 d.show_hud("Active Responder Telemetry Synced")
             }
         } else if idx == 2 {
+            if xu_target_os() == 6 && aq_async_wm_is_enabled() {
+                if aq_wm_minimize_dock_app(-1) {
+                    d.invalidate_scene()
+                    d.show_hud("Minimized window to Dock")
+                }
+                <<
+            }
             tw := d.top_win()
             if tw >= 0 {
                 d.wins[tw].vis = 2
@@ -2742,6 +2805,10 @@ fn (d $&AqDesktop) exec_menu_action(menu_id int, idx int) {
                 d.show_hud("Minimized window to Dock")
             }
         } else if idx == 3 {
+            if xu_target_os() == 6 {
+                d.launch_xuos_folio(d.finder_sect, "")
+                <<
+            }
             for wi in 0:AQ_NUM_WINS {
                 if wi != 5 { d.wins[wi].vis = 1 }
             }
@@ -3033,12 +3100,9 @@ fn (d &AqDesktop) win_hover_id(mx int, my int) int {
         if d.wins[wid].vis == 1 {
             w := d.wins[wid]
             if mx >= w.x && mx <= w.x + w.w && my >= w.y && my <= w.y + w.h {
-                $cy_off := 18
-                if wid == 0 || wid == 4 { cy_off = 20 }
-                else if wid == 2 { cy_off = 17 }
-                else if wid == 3 || wid == 5 { cy_off = 19 }
-
-                if mx >= w.x + 10 && mx <= w.x + 70 && my >= w.y + cy_off - 9 && my <= w.y + cy_off + 9 {
+                $cy_off := aq_win_tly_for(wid)
+                wc_m := aq_win_ctrl_margin(cy_off)
+                if mx >= w.x + wc_m && mx < w.x + wc_m + 32 && my >= w.y + wc_m && my < w.y + wc_m + 32 {
                     << 1 + wid
                 }
                 if wid == 0 {

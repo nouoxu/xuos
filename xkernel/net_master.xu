@@ -15,10 +15,24 @@ pub const NET_CTL_RELEASE = u32(2)
 pub const NET_CTL_QUERY = u32(3)
 pub const NET_CTL_TX_FRAME = u32(4)
 pub const NET_CTL_RX_FRAME = u32(5)
+pub const NET_CTL_SYNC_IPV4 = u32(6)
 
 pub const NET_BACKEND_NONE = u32(0)
 pub const NET_BACKEND_VIRTIO_PCI = u32(1)
 pub const NET_BACKEND_VIRTIO_MMIO = u32(2)
+pub const NET_BACKEND_E1000 = u32(3)
+pub const NET_BACKEND_VMXNET3 = u32(4)
+
+@repr("C")
+pub struct XuNetIpv4Sync {
+    pub guest_ip u32
+    pub mask u32
+    pub gw_ip u32
+    pub dns_ip u32
+    pub dhcp_ok u32
+}
+
+static_assert(sizeof(XuNetIpv4Sync) == 20, "XuNetIpv4Sync ABI layout mismatch")
 
 @repr("C")
 pub struct XuNetInfo {

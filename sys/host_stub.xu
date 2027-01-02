@@ -416,6 +416,11 @@ pub fn net_ctl_rx_frame(buf_ptr u64, cap int) int {
     << -11
 }
 
+pub fn net_ctl_sync_ipv4(cfg &XuNetIpv4Sync) int {
+    _ := cfg
+    << -11
+}
+
 pub fn aud_ctl_acquire() int {
     << -5
 }

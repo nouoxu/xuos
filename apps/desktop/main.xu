@@ -127,6 +127,18 @@ fn read_input_i32(buf &string, off int) int {
     << v
 }
 
+fn launch_cmd_xapp(bundle string, key string, msg string) {
+    if aq_async_wm_is_enabled() {
+        _ := aq_xapp_launch_or_activate(&bundle, &key, &msg, false)
+        <<
+    }
+    if msg.len > 0 {
+        _ := xapp_native_spawn_msg(&bundle, &msg)
+    } else {
+        _ := xapp_native_spawn(&bundle)
+    }
+}
+
 fn write_cmd(cmd string) {
     if xu_target_os() == 6 {
         if cmd == "poweroff" {
@@ -150,96 +162,71 @@ fn write_cmd(cmd string) {
             <<
         }
         if cmd == "run_browser" {
-            bp := "/apps/XuBrowser.xapp"
-            _ := xapp_native_spawn(&bp)
+            launch_cmd_xapp("/apps/XuBrowser.xapp", "browser", "")
             <<
         }
         if cmd == "run_scope" {
-            sp := "/apps/XuScope.xapp"
-            _ := xapp_native_spawn(&sp)
+            launch_cmd_xapp("/apps/XuScope.xapp", "scope", "")
             <<
         }
         if strings.has_prefix(&cmd, "scope:") && cmd.len > 6 {
-            sp := "/apps/XuScope.xapp"
-            msg := cmd[6:cmd.len]
-            _ := xapp_native_spawn_msg(&sp, &msg)
+            launch_cmd_xapp("/apps/XuScope.xapp", "scope", cmd[6:cmd.len])
             <<
         }
         if cmd == "run_forge" {
-            fp := "/apps/XuForge.xapp"
-            _ := xapp_native_spawn(&fp)
+            launch_cmd_xapp("/apps/XuForge.xapp", "forge", "")
             <<
         }
         if strings.has_prefix(&cmd, "forge:") && cmd.len > 6 {
-            fp := "/apps/XuForge.xapp"
-            msg := cmd[6:cmd.len]
-            _ := xapp_native_spawn_msg(&fp, &msg)
+            launch_cmd_xapp("/apps/XuForge.xapp", "forge", cmd[6:cmd.len])
             <<
         }
         if cmd == "run_prompt" {
-            pp := "/apps/XuPrompt.xapp"
-            _ := xapp_native_spawn(&pp)
+            launch_cmd_xapp("/apps/XuPrompt.xapp", "prompt", "")
             <<
         }
         if strings.has_prefix(&cmd, "prompt:") && cmd.len > 7 {
-            pp := "/apps/XuPrompt.xapp"
-            msg := cmd[7:cmd.len]
-            _ := xapp_native_spawn_msg(&pp, &msg)
+            launch_cmd_xapp("/apps/XuPrompt.xapp", "prompt", cmd[7:cmd.len])
             <<
         }
         if cmd == "run_folio" {
-            flp := "/apps/XuFolio.xapp"
-            _ := xapp_native_spawn(&flp)
+            launch_cmd_xapp("/apps/XuFolio.xapp", "folio", "")
             <<
         }
         if strings.has_prefix(&cmd, "folio:") && cmd.len > 6 {
-            flp := "/apps/XuFolio.xapp"
-            msg := cmd[6:cmd.len]
-            _ := xapp_native_spawn_msg(&flp, &msg)
+            launch_cmd_xapp("/apps/XuFolio.xapp", "folio", cmd[6:cmd.len])
             <<
         }
         if cmd == "run_atelier" {
-            atp := "/apps/XuAtelier.xapp"
-            _ := xapp_native_spawn(&atp)
+            launch_cmd_xapp("/apps/XuAtelier.xapp", "atelier", "")
             <<
         }
         if strings.has_prefix(&cmd, "atelier:") && cmd.len > 8 {
-            atp := "/apps/XuAtelier.xapp"
-            msg := cmd[8:cmd.len]
-            _ := xapp_native_spawn_msg(&atp, &msg)
+            launch_cmd_xapp("/apps/XuAtelier.xapp", "atelier", cmd[8:cmd.len])
             <<
         }
         if cmd == "run_hallmark" {
-            hmp := "/apps/XuHallmark.xapp"
-            _ := xapp_native_spawn(&hmp)
+            launch_cmd_xapp("/apps/XuHallmark.xapp", "hallmark", "")
             <<
         }
         if strings.has_prefix(&cmd, "hallmark:") && cmd.len > 9 {
-            hmp := "/apps/XuHallmark.xapp"
-            msg := cmd[9:cmd.len]
-            _ := xapp_native_spawn_msg(&hmp, &msg)
+            launch_cmd_xapp("/apps/XuHallmark.xapp", "hallmark", cmd[9:cmd.len])
             <<
         }
         if cmd == "run_installer" {
-            inp := "/apps/XuInstaller.xapp"
-            _ := xapp_native_spawn(&inp)
+            launch_cmd_xapp("/apps/XuInstaller.xapp", "installer", "")
             <<
         }
         if strings.has_prefix(&cmd, "installer:") && cmd.len > 10 {
-            inp := "/apps/XuInstaller.xapp"
-            msg := cmd[10:cmd.len]
-            _ := xapp_native_spawn_msg(&inp, &msg)
+            launch_cmd_xapp("/apps/XuInstaller.xapp", "installer", cmd[10:cmd.len])
             <<
         }
         if cmd == "run_assets" {
-            asp := "/apps/XuAssets.xapp"
-            _ := xapp_native_spawn(&asp)
+            launch_cmd_xapp("/apps/XuAssets.xapp", "assets", "")
             <<
         }
         if strings.has_prefix(&cmd, "assets:") && cmd.len > 7 {
-            asp := "/apps/XuAssets.xapp"
-            msg := cmd[7:cmd.len]
-            _ := xapp_native_spawn_msg(&asp, &msg)
+            launch_cmd_xapp("/apps/XuAssets.xapp", "assets", cmd[7:cmd.len])
             <<
         }
         if cmd == "run_linux" {
@@ -323,15 +310,30 @@ fn write_cmd(cmd string) {
         }
         if strings.has_prefix(&cmd, "xapp:") && cmd.len > 5 {
             bp := cmd[5:cmd.len]
-            _ := xapp_native_spawn_cap(&bp)
+            if aq_async_wm_is_enabled() {
+                k_all := "all"
+                empty_m := ""
+                _ := aq_xapp_launch_or_activate(&bp, &k_all, &empty_m, false)
+            } else {
+                _ := xapp_native_spawn_cap(&bp)
+            }
             <<
         }
         if strings.has_prefix(&cmd, "exec:") && cmd.len > 5 {
             cl := cmd[5:cmd.len]
+            if cl == "dhcp" && net_native_netd_dhcp_renew() {
+                <<
+            }
             _ := sys_native_exec_subapp(&cl)
             <<
         }
-        if cmd == "dhcp" || strings.has_prefix(&cmd, "netcfg ") {
+        if cmd == "dhcp" {
+            if !net_native_netd_dhcp_renew() {
+                _ := sys_native_exec_subapp(&cmd)
+            }
+            <<
+        }
+        if strings.has_prefix(&cmd, "netcfg ") {
             _ := sys_native_exec_subapp(&cmd)
             <<
         }
@@ -614,7 +616,7 @@ fn make_ptr_ev(kind int, x f64, y f64, btn int, btns int, clicks int) ui.InputEv
         scan: 0,
         repeat: 0,
         click_count: clicks,
-        time_ns: 0
+        time_ns: time.now()
     }
 }
 
@@ -1101,7 +1103,7 @@ fn desktop_build_overview_tab(
         << false
     }
 
-    st_init_lbl := aq_sel_s(aq_is_arm64(), "Ready — XuOS v0.65.0 Cyber-Oracle AArch64 EL0 .xex/.xapp active.", "Ready — XuOS v0.65.0 Cyber-Oracle Dual-ABI ELF64 & Mach-O active.")
+    st_init_lbl := aq_sel_s(aq_is_arm64(), "Ready — XuOS v0.83.3 AArch64 EL0 .xex/.xapp active.", "Ready — XuOS v0.83.3 Dual-ABI ELF64 & Mach-O active.")
     lbl_status := s.label(st_init_lbl, 13.0, false) >>> (err) {
         println("[UI-DESKTOP] widget err: " + err.msg())
         << false
@@ -2165,6 +2167,22 @@ fn main() int {
             theme_sw, is_xuos, is_macos, &abi_name, xuui_free_mb, t_init, &xuui_locale
         )
     }
+    if is_xuos {
+        aq_async_wm_set_enabled(true)
+        if try_read_raw("/tmp/user_locale.conf", "").len == 0 {
+            raw_lc := try_read_raw("/etc/locale.conf", "")
+            lconf := strings.trim_space(&raw_lc)
+            if lconf.len == 0 || lconf == "en-US" {
+                sys_def := try_read_raw("/etc/defaults/system.xun", "")
+                if strings.index_of(&sys_def, "locale: zh-CN") >= 0 {
+                    def_zh := "zh-CN"
+                    _ := locale_native_set(&def_zh)
+                    xuui_locale = "zh-CN"
+                    try_set_locale($&s, &xuui_locale)
+                }
+            }
+        }
+    }
 
     $in_files := []os.File{}
     if !is_xuos {
@@ -2217,6 +2235,30 @@ fn main() int {
     while true {
         ev_batch := drain_input_events_any(&in_files)
         resize_tick += 1
+        if is_xuos && (ev_batch.len > 0 || resize_tick % 6 == 0) {
+            if aq_xapp_poll_children() {
+                aqua.invalidate_scene()
+                aqua_dirty = true
+            }
+            $rkey := ""
+            $rrep := ""
+            while aq_xapp_pop_reply($&rkey, $&rrep) {
+                aqua.apply_child_ipc_reply_str(rkey, rrep)
+                aqua.invalidate_scene()
+                aqua_dirty = true
+            }
+            if aq_wm_take_focus_lost() {
+                if aqua.menu_open >= 0 || aqua.cc_open || aqua.ctx_open || aqua.spotlight_open || aqua.switcher_open {
+                    aqua.menu_open = -1
+                    aqua.cc_open = false
+                    aqua.ctx_open = false
+                    aqua.spotlight_open = false
+                    aqua.switcher_open = false
+                    aqua.invalidate_scene()
+                    aqua_dirty = true
+                }
+            }
+        }
         if resize_tick % 15 == 0 {
             $nw := aq_w()
             $nh := aq_h()
@@ -2281,8 +2323,9 @@ fn main() int {
                     mx = ex
                     my = ey
                     btns = eval & 7
-                    ev_mods := (eval >> 16) & 0x0F
-                    cur_ms := time.now() / 1000000
+                    ev_mods := ((eval >> 16) & 0x0F) | aq_sel_i((eval & 0x01000000) != 0, 0x100, 0)
+                    $cur_ms := time.now() / 1000000
+                    if cur_ms <= 0 { cur_ms = 1 }
                     if aqua.on_mouse_down(mx, my, cur_ms, ev_mods) {
                         aqua_dirty = true
                     }
@@ -2470,11 +2513,13 @@ fn main() int {
             xuui_bar_dirty = true
         }
         if aqua.request_exit {
+            if is_xuos { aq_xapp_cleanup_all() }
             close_files_any($&in_files)
             close_files_any($&fb_files)
             << 0
         }
         if aqua.request_swap {
+            if is_xuos { aq_xapp_cleanup_all() }
             close_files_any($&in_files)
             close_files_any($&fb_files)
             if is_macos { << 71 }
@@ -2504,6 +2549,7 @@ fn main() int {
                 aq_copy_rows_ptr(aq_slice_ptr(&aqua.drag_bg_cache), raster.pix_ptr(), 0, aq_h())
                 render_xuui_menubar_strip(raster.pix_ptr(), &aqua.xu_menu_brand, &fstack, $&fatlas, is_macos, xuui_dark, xuui_menu_open, xuui_free_mb, xuui_ticks, &xuui_locale, mx, my)
                 present_rows_any($&raster, &fb_files, 0, aq_h())
+                if is_xuos { aq_wm_sync_overlay(0, 0, aq_w(), aq_h()) }
                 need_present = false
                 xuui_ov_dirty = false
                 xuui_bar_dirty = false
@@ -2536,6 +2582,14 @@ fn main() int {
             if aqua_dirty {
                 aqua.render($&raster, &fstack, $&fatlas, &mono_fstack, $&mono_atlas, mx, my)
                 present_rows_any($&raster, &fb_files, aqua.present_y0, aqua.present_y1)
+                if is_xuos {
+                    $ovx0 := 0
+                    $ovy0 := 0
+                    $ovx1 := 0
+                    $ovy1 := 0
+                    aqua.active_shell_overlay_rect($&ovx0, $&ovy0, $&ovx1, $&ovy1)
+                    aq_wm_sync_overlay(ovx0, ovy0, ovx1, ovy1)
+                }
                 aqua_dirty = false
             } else if ev_batch.len == 0 {
                 time.sleep(4 * time.millisecond())

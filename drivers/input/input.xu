@@ -217,7 +217,7 @@ fn hid_usage_to_key(usage int, shifted bool, caps bool) int {
         << 40
     }
     if usage == 0x27 { if shifted { << 41 } << 48 }
-    if usage == 0x28 { << 10 }
+    if usage == 0x28 || usage == 0x58 { << 10 }
     if usage == 0x29 { << 27 }
     if usage == 0x2A { << 8 }
     if usage == 0x2B { << 9 }
@@ -233,7 +233,7 @@ fn hid_usage_to_key(usage int, shifted bool, caps bool) int {
     if usage == 0x36 { if shifted { << 60 } << 44 }
     if usage == 0x37 { if shifted { << 62 } << 46 }
     if usage == 0x38 { if shifted { << 63 } << 47 }
-    if usage >= 0x3A && usage <= 0x3E { << KEY_F1 + (usage - 0x3A) }
+    if usage >= 0x3A && usage <= 0x45 { << KEY_F1 + (usage - 0x3A) }
     if usage == 0x4A { << KEY_HOME }
     if usage == 0x4B { << KEY_PGUP }
     if usage == 0x4C { << KEY_DEL }

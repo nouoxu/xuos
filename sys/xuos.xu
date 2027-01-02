@@ -715,6 +715,13 @@ pub fn net_ctl_rx_frame(buf_ptr u64, cap int) int {
     }
 }
 
+pub fn net_ctl_sync_ipv4(cfg &XuNetIpv4Sync) int {
+    unsafe {
+        rc := arch.syscall2(XU_SYS_NET_CTL, u64(NET_CTL_SYNC_IPV4), (cfg as *raw XuNetIpv4Sync) as u64)
+        << int(i64(rc))
+    }
+}
+
 fn aud_ctl_rc(rc u64) int {
     if rc >= 0xFFFFFFFFFFFFF000u64 {
         << -int(u64(0) - rc)

@@ -99,6 +99,10 @@ pub fn rt_net_ctl_rx_frame(buf_ptr u64, cap int) int {
     << sys.net_ctl_rx_frame(buf_ptr, cap)
 }
 
+pub fn rt_net_ctl_sync_ipv4(cfg &sys.XuNetIpv4Sync) int {
+    << sys.net_ctl_sync_ipv4(cfg)
+}
+
 pub fn rt_svc_register(name &string, profile_mask u32, req_caps u32) int {
     << sys.svc_register(name, profile_mask, req_caps)
 }
@@ -638,33 +642,40 @@ pub fn netstack_dns_resolve(st $&NetStackState, host &string, tx_buf u64, rx_buf
     else if *host == "dns.xuos.local" { zone_ip = st.dns_ip }
 
     if st.backend != sys.NET_BACKEND_NONE {
-        if rt_net_ctl_tx_frame(tx_buf, qlen) <= 0 { << false }
         if zone_ip == u32(0) {
-            $ticks := 0
-            while ticks < 12 {
-                $sp := 0
-                while sp < 64 {
-                    n := rt_net_ctl_rx_frame(rx_buf, 1600)
-                    if n >= 14 + 20 + 8 + 12 {
-                        $pay_len := 0
-                        $dns_pay := [256]u8{}
-                        unsafe {
-                            dp := (($&dns_pay[0]) as *raw u8) as u64
-                            if wire_parse_udp_frame(rx_buf, n, st.guest_ip, src_port, dp, 256, $&pay_len) {
-                                if wire_parse_dns_response(dp, pay_len, xid, out_ip, out_ttl) {
-                                    netstack_dns_cache_put(st, host, *out_ip, *out_ttl)
-                                    << true
+            $dtry := 0
+            while dtry < 2 {
+                if rt_net_ctl_tx_frame(tx_buf, qlen) <= 0 { << false }
+                $ticks := 0
+                while ticks < 350 {
+                    $sp := 0
+                    while sp < 64 {
+                        n := rt_net_ctl_rx_frame(rx_buf, 1600)
+                        if n >= 14 + 20 + 8 + 12 {
+                            $pay_len := 0
+                            $dns_pay := [256]u8{}
+                            unsafe {
+                                dp := (($&dns_pay[0]) as *raw u8) as u64
+                                if wire_parse_udp_frame(rx_buf, n, st.guest_ip, src_port, dp, 256, $&pay_len) {
+                                    if wire_parse_dns_response(dp, pay_len, xid, out_ip, out_ttl) {
+                                        netstack_dns_cache_put(st, host, *out_ip, *out_ttl)
+                                        << true
+                                    }
                                 }
                             }
+                        } else if n <= 0 {
+                            <-
                         }
+                        sp += 1
                     }
-                    sp += 1
+                    rt_sleep_tick()
+                    ticks += 1
                 }
-                rt_sleep_tick()
-                ticks += 1
+                dtry += 1
             }
             << false
         }
+        if rt_net_ctl_tx_frame(tx_buf, qlen) <= 0 { << false }
         // Drain any upstream SLIRP DNS reply briefly so it doesn't linger in RX ring,
         // while keeping authoritative `.xuos.local` precedence over fake-IP proxies.
         $dticks := 0
@@ -1083,6 +1094,20 @@ pub fn netd_client_ping(out_pid $&u32) bool {
     << false
 }
 
+pub fn netd_client_dhcp_renew(out_ip $&u32) bool {
+    if sys.xu_target_os() != 6 {
+        *out_ip = u32(0)
+        << false
+    }
+    *out_ip = u32(0)
+    $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
+    if netd_rpc_call(NETD_OP_DHCP_RENEW, u32(6), u32(0), u16(0), u64(0), 0, $&rep) && rep.status == NETD_OK {
+        *out_ip = rep.arg0
+        << true
+    }
+    << false
+}
+
 pub fn netd_client_dns_resolve(host &string, out_ip $&u32) bool {
     if sys.xu_target_os() != 6 {
         *out_ip = u32(0)
@@ -1287,6 +1312,126 @@ pub fn netd_client_sock_tcp_close(stream_id u16) bool {
                 if crc == 0 {
                     if rcap > 0 { _ := rt_handle_close(rcap) }
                     if netd_msg_decode(rptr, rlen, $&rep) && rep.status == NETD_OK {
+                        ok = true
+                    }
+                    <-
+                }
+                if crc != sys.KERR_WOULD_BLOCK { <- }
+                rt_sleep_tick()
+                t += 1
+            }
+        }
+    }
+    _ := rt_handle_close(ch)
+    << ok
+}
+
+pub fn netd_client_sock_tcp_listen(port u16, out_listen_id $&u16, out_bound_port $&u16) bool {
+    if sys.xu_target_os() != 6 {
+        *out_listen_id = u16(0)
+        *out_bound_port = u16(0)
+        << false
+    }
+    *out_listen_id = u16(0)
+    *out_bound_port = u16(0)
+    $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
+    if netd_rpc_call(NETD_OP_SOCK_TCP_LISTEN, u32(20), u32(0), port, u64(0), 0, $&rep) &&
+       rep.status == NETD_OK && rep.aux != u16(0) {
+        *out_listen_id = rep.aux
+        *out_bound_port = u16(rep.arg0 & u32(0xFFFF))
+        << true
+    }
+    << false
+}
+
+pub fn netd_client_sock_tcp_accept(listen_id u16, out_stream_id $&u16, out_peer_ip $&u32, out_peer_port $&u16) bool {
+    if sys.xu_target_os() != 6 {
+        *out_stream_id = u16(0)
+        *out_peer_ip = u32(0)
+        *out_peer_port = u16(0)
+        << false
+    }
+    *out_stream_id = u16(0)
+    *out_peer_ip = u32(0)
+    *out_peer_port = u16(0)
+    if listen_id == u16(0) { << false }
+    svc := NETD_SVC_NAME
+    ch := rt_svc_connect(&svc, u32(21))
+    if ch <= 0 { << false }
+    $req := netd_msg_init(NETD_OP_SOCK_TCP_ACCEPT, NETD_OK, u32(21), u32(0), u16(0))
+    req.aux = listen_id
+    $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
+    $tx_raw := [128]u8{}
+    $rx_raw := [128]u8{}
+    $ok := false
+    unsafe {
+        tptr := (($&tx_raw[0]) as *raw u8) as u64
+        rptr := (($&rx_raw[0]) as *raw u8) as u64
+        _ := netd_msg_encode(&req, tptr)
+        if rt_chan_send_bytes(ch, 21, tptr, NETD_MSG_BYTES, 0) == 0 {
+            $t := 0
+            while t < 1500 {
+                $rtag := 0
+                $rcap := 0
+                $rlen := 0
+                crc := rt_chan_recv_bytes(ch, $&rtag, $&rcap, rptr, NETD_MSG_BYTES, $&rlen)
+                if crc == 0 {
+                    if rcap > 0 { _ := rt_handle_close(rcap) }
+                    if netd_msg_decode(rptr, rlen, $&rep) && rep.seq == u32(21) && rep.status == NETD_OK {
+                        *out_stream_id = rep.aux
+                        if rep.aux != u16(0) {
+                            *out_peer_ip = rep.arg0
+                            *out_peer_port = rep.dst_port
+                        }
+                        ok = true
+                    }
+                    <-
+                }
+                if crc != sys.KERR_WOULD_BLOCK { <- }
+                rt_sleep_tick()
+                t += 1
+            }
+        }
+    }
+    _ := rt_handle_close(ch)
+    << ok
+}
+
+pub fn netd_client_sock_tcp_poll(id u16, is_listener bool, out_events $&u32, out_avail $&u32) bool {
+    if sys.xu_target_os() != 6 {
+        *out_events = u32(0)
+        *out_avail = u32(0)
+        << false
+    }
+    *out_events = u32(0)
+    *out_avail = u32(0)
+    if id == u16(0) { << false }
+    svc := NETD_SVC_NAME
+    ch := rt_svc_connect(&svc, u32(22))
+    if ch <= 0 { << false }
+    $req := netd_msg_init(NETD_OP_SOCK_TCP_POLL, NETD_OK, u32(22), u32(0), u16(0))
+    req.aux = id
+    if is_listener { req.arg0 = u32(1) }
+    $rep := netd_msg_init(u8(0), NETD_ERR, u32(0), u32(0), u16(0))
+    $tx_raw := [128]u8{}
+    $rx_raw := [128]u8{}
+    $ok := false
+    unsafe {
+        tptr := (($&tx_raw[0]) as *raw u8) as u64
+        rptr := (($&rx_raw[0]) as *raw u8) as u64
+        _ := netd_msg_encode(&req, tptr)
+        if rt_chan_send_bytes(ch, 22, tptr, NETD_MSG_BYTES, 0) == 0 {
+            $t := 0
+            while t < 1500 {
+                $rtag := 0
+                $rcap := 0
+                $rlen := 0
+                crc := rt_chan_recv_bytes(ch, $&rtag, $&rcap, rptr, NETD_MSG_BYTES, $&rlen)
+                if crc == 0 {
+                    if rcap > 0 { _ := rt_handle_close(rcap) }
+                    if netd_msg_decode(rptr, rlen, $&rep) && rep.seq == u32(22) && rep.status == NETD_OK {
+                        *out_events = rep.arg0
+                        *out_avail = rep.arg1
                         ok = true
                     }
                     <-

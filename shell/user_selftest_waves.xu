@@ -1,0 +1,3269 @@
+@xuos/shell
+$freestanding
+$x64
+$!cfg(release)
+
+#core/arch
+#xuos/drivers
+drvsim #xuos/drivers/sim
+#xuos/surfaces
+#xuos/surfaces/desktop_ui
+#xuos/surfaces/embedded_ui
+#xuos/surfaces/mobile_ui
+#xuos/surfaces/server_ui
+#xuos/xkernel
+#xuos/hal/pmm
+#xuos/hal/x64
+kproc #xuos/proc
+vnet #xuos/drivers/net
+
+pub fn xuv29_self_test() bool {
+    if !xuv29_arch_layers_self_test() {
+        x64.serial_puts("[XUV29] FAIL driver/surface architecture layer selftest\n")
+        << false
+    }
+    if !x64.smp_ap_is_online() {
+        _ := x64.smp_ensure_online()
+    }
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV29-PING-94"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sig_ok := false
+    $dsa_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sg := "[XUV29-APP] signal_user_iov_0sys=OK"
+        tag_ds := "mldsa_fips204=BARRETT_OK"
+        tag_cn := "[XUV29-CON] signal_user_0sys=NOTIFY_CTX_PASSWD_OK vfs_iov_utimens=READV_WRITEV_CHTIMES_OK mldsa_fips204=MLDSA65_BARRETT_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sg) {
+            sig_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_ds) {
+            dsa_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV29-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sig_ok || !dsa_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(5) || con_delta < u64(40) || sqp_delta < u64(40) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV29] signal_user_iov_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" mldsa_fips204=OK drv_surfaces=4PLAT_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV29] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sg=")
+        if sig_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" ds=")
+        if dsa_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv30_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_EXEC_SM != u32(1024) ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV30] FAIL pillar4 driver/surface/xapp contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV30-PING-95"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $ex_ok := false
+    $sm_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_ex := "[XUV30-APP] exec_0sys=OK"
+        tag_sm := "sm3_sm4=ZERO_HEAP_OK"
+        tag_cn := "[XUV30-CON] exec_0sys=PIPE_SH_SCRIPT_OK sm3_sm4=GMT_0004_32907_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_ex) {
+            ex_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sm) {
+            sm_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV30-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !ex_ok || !sm_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(2) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV30] exec_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sm3_sm4=OK drv_hotplug=EVT16_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV30] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" ex=")
+        if ex_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" sm=")
+        if sm_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv31_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_SHELL_ZUC != u32(2048) ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV31] FAIL pillar4 dma_ring/surface_handoff contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV31-PING-96"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $zc_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV31-APP] posix_0sys=OK"
+        tag_zc := "zuc_eia3=ZERO_HEAP_OK"
+        tag_cn := "[XUV31-CON] posix_bin29=SUBSHELL_OK zuc_128=EEA3_EIA3_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_zc) {
+            zc_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV31-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !zc_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV31] posix_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" zuc_eia3=OK drv_dma_handoff=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV31] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" zc=")
+        if zc_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv32_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_SHELL_ZUC != u32(2048) ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV31] FAIL pillar4 dma_ring/surface_handoff contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV32-PING-97"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $zc_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV32-APP] proc_posix40_0sys=OK"
+        tag_zc := "sm2_solinas16=ZERO_HEAP_OK"
+        tag_cn := "[XUV32-CON] proc_dev_bin40=ZERO_SYS_OK sm2_p256=SOLINAS16_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_zc) {
+            zc_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV32-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !zc_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV32] proc_posix40_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sm2_solinas16=OK drv_irq_input_a11y=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV32] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" zc=")
+        if zc_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv33_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_SYSFS_SECP != u32(8192) ||
+       drivers.global_active_power_domains() < 3 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV33] FAIL pillar4 power_domain/bus_match/frame_ime contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV33-PING-98"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $secp_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV33-APP] sysfs_posix48_0sys=OK"
+        tag_sc := "secp256k1_solinas16=ZERO_HEAP_OK"
+        tag_cn := "[XUV33-CON] sysfs_bin48=ZERO_SYS_OK secp256k1=SOLINAS16_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sc) {
+            secp_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV33-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !secp_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV33] sysfs_posix48_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" secp256k1_solinas16=OK drv_pwr_frame_ime=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV33] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" sc=")
+        if secp_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv34_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_BUS_P256 != u32(16384) ||
+       drivers.global_match_rule_count() < 5 ||
+       drivers.global_aperture_count() < 3 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV34] FAIL pillar4 bus_auto_probe/aperture/share_dpi contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV34-PING-99"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $p256_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV34-APP] bus_posix56_0sys=OK"
+        tag_p2 := "p256_solinas16=ZERO_HEAP_OK"
+        tag_cn := "[XUV34-CON] bus_posix56=ZERO_SYS_OK p256_ecdsa_ecdh=SOLINAS16_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_p2) {
+            p256_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV34-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !p256_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV34] bus_posix56_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" p256_solinas16=OK drv_probe_share_dpi=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV34] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" p2=")
+        if p256_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv35_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_FENCE_P384 != u32(32768) ||
+       drvsim.global_dma_timeline_count() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV35] FAIL pillar4 dma_fence/persist_theme contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV35-PING-100"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $p384_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV35-APP] drv_posix64_0sys=OK"
+        tag_p3 := "p384_solinas24=ZERO_HEAP_OK"
+        tag_cn := "[XUV35-CON] drv_posix64=ZERO_SYS_OK p384_ecdsa_ecdh=SOLINAS24_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_p3) {
+            p384_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV35-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !p384_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV35] drv_posix64_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" p384_solinas24=OK drv_fence_theme_crc32c=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV35] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" p3=")
+        if p384_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv36_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_IOMMU_P521 != u32(65536) ||
+       drivers.global_iommu_domain_count() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV36] FAIL pillar4 iommu_msix/a11y_multitouch contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV36-PING-101"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $p521_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV36-APP] iommu_posix72_0sys=OK"
+        tag_p5 := "p521_mersenne33=ZERO_HEAP_OK"
+        tag_cn := "[XUV36-CON] iommu_posix72=ZERO_SYS_OK p521_ecdsa_ecdh=MERSENNE33_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_p5) {
+            p521_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV36-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !p521_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV36] iommu_posix72_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" p521_mersenne33=OK drv_iommu_msix_a11y_mt=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV36] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" p5=")
+        if p521_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv37_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_SUSPEND_X448 != u32(131072) ||
+       drvsim.global_suspend_snapshot_count() < 2 ||
+       drvsim.global_dirty_bitmap_count() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV37] FAIL pillar4 suspend_dirty/damage_vrr contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV37-PING-102"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $x448_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV37-APP] suspend_posix80_0sys=OK"
+        tag_x4 := "x448_goldilocks28=ZERO_HEAP_OK"
+        tag_cn := "[XUV37-CON] suspend_posix80=ZERO_SYS_OK x448_ecdh=GOLDILOCKS28_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_x4) {
+            x448_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV37-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !x448_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV37] suspend_posix80_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" x448_goldilocks28=OK drv_suspend_dirty_vrr=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV37] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" x4=")
+        if x448_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv38_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_QOS_ED448 != u32(262144) ||
+       drvsim.global_qos_policy_count() < 2 ||
+       drvsim.global_isolated_fault_count() != 0 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV38] FAIL pillar4 qos_telemetry/color_hdr_overlay contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV38-PING-103"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $ed448_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV38-APP] qos_posix88_0sys=OK"
+        tag_ed := "ed448_goldilocks=ZERO_HEAP_OK"
+        tag_cn := "[XUV38-CON] qos_posix88=ZERO_SYS_OK ed448_sig=GOLDILOCKS_RFC8032_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_ed) {
+            ed448_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV38-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !ed448_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(14) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV38] qos_posix88_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" ed448_goldilocks=OK drv_qos_color_hdr=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV38] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" ed=")
+        if ed448_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv39_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_RAS_RISTRETTO != u32(524288) ||
+       drvsim.global_clk_gate_count() < 2 ||
+       drvsim.global_fw_ab_pair_count() < 1 ||
+       drvsim.global_ras_ue_isolated_count() != 0 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV39] FAIL pillar4 clk_ras/haptics_capture contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV39-PING-104"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $rist_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV39-APP] ras_posix96_0sys=OK"
+        tag_ri := "ristretto255_rfc9496=ZERO_HEAP_OK"
+        tag_cn := "[XUV39-CON] ras_posix96=ZERO_SYS_OK ristretto255_grp=RFC9496_ELLIGATOR2_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_ri) {
+            rist_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV39-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !rist_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV39] ras_posix96_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" ristretto255_rfc9496=OK drv_clk_ras_haptics=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV39] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" ri=")
+        if rist_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv40_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_PMU_BLAKE2B != u32(1048576) ||
+       drvsim.global_opp_domain_count() < 2 ||
+       drvsim.global_pmu_overflow_count() != u32(0) ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV40] FAIL pillar4 pmu_opp/audio_occlusion contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV40-PING-105"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $b2_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV40-APP] pmu_posix104_0sys=OK"
+        tag_b2 := "blake2b_rfc7693=ZERO_HEAP_OK"
+        tag_cn := "[XUV40-CON] pmu_posix104=ZERO_SYS_OK blake2b_mac=RFC7693_KEYED_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_b2) {
+            b2_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV40-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !b2_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV40] pmu_posix104_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" blake2b_rfc7693=OK drv_pmu_opp_audio_occ=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV40] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" b2=")
+        if b2_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv41_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_PCIE_XCHACHA != u32(2097152) ||
+       drvsim.global_sriov_pf_count() < 2 ||
+       drvsim.global_sriov_active_vf_count() < 2 ||
+       drvsim.global_sriov_flr_count() != u32(0) ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV41] FAIL pillar4 pcie_sriov/clipboard_cursor contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV41-PING-106"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $xc_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV41-APP] sriov_posix112_0sys=OK"
+        tag_xc := "xchacha20_aead=ZERO_HEAP_OK"
+        tag_cn := "[XUV41-CON] sriov_posix112=ZERO_SYS_OK xchacha20_poly1305=CFRG_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_xc) {
+            xc_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV41-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !xc_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV41] sriov_posix112_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" xchacha20_aead=OK drv_sriov_clip_cursor=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV41] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" xc=")
+        if xc_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv42_self_test() bool {
+    if !x64.smp_ensure_online() {
+        << false
+    }
+    _ := vnet.net_init()
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_CXL_HKDF != u32(4194304) ||
+       drvsim.global_cxl_dev_count() < 2 ||
+       drvsim.global_cxl_active_decoder_count() < 2 ||
+       drvsim.global_cxl_poison_count() != 0 ||
+       drvsim.global_cxl_active_extent_count() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV42] FAIL pillar4 cxl_mem/gesture_ime_cand contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV42-PING-107"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $kd_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV42-APP] cxl_posix120_0sys=OK"
+        tag_kd := "hkdf_pbkdf2=ZERO_HEAP_OK"
+        tag_cn := "[XUV42-CON] cxl_posix120=ZERO_SYS_OK hkdf_pbkdf2_hmac=RFC5869_ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_kd) {
+            kd_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV42-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !kd_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV42] cxl_posix120_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" hkdf_pbkdf2=OK drv_cxl_gesture_ime=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV42] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" kd=")
+        if kd_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv43_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_UFSHCI_KMAC != u32(8388608) ||
+       drvsim.global_ufshci_active_ctrls() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV43] FAIL pillar4 ufshci_mcq/drag_drop_pip contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV43-PING-108"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $km_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV43-APP] ufs_posix128_0sys=OK"
+        tag_km := "cshake_kmac=ZERO_HEAP_OK"
+        tag_cn := "[XUV43-CON] ufs_posix128=ZERO_SYS_OK cshake_kmac_sp800_185=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_km) {
+            km_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV43-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !km_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV43] ufs_posix128_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" cshake_kmac=OK drv_ufshci_dnd_pip=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV43] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" km=")
+        if km_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv44_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_NVME_ZNS_CMAC_SIV != u32(16777216) ||
+       drvsim.global_zns_active_namespaces() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV44] FAIL pillar4 nvme_zns/split_notif_toast contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV44-PING-109"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $cs_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV44-APP] zns_posix136_0sys=OK"
+        tag_cs := "cmac_siv=ZERO_HEAP_OK"
+        tag_cn := "[XUV44-CON] zns_posix136=ZERO_SYS_OK cmac_siv_rfc5297=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cs) {
+            cs_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV44-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !cs_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV44] zns_posix136_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" cmac_siv=OK drv_zns_toast_split=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV44] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cs=")
+        if cs_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv45_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_VIRTIO_FS_GCMSIV_KW != u32(33554432) ||
+       drvsim.global_virtio_fs_active_mounts() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV45] FAIL pillar4 virtio_fs/shortcut_safe_inset contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV45-PING-110"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $gk_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV45-APP] vfsdax_posix144_0sys=OK"
+        tag_gk := "gcmsiv_kw=ZERO_HEAP_OK"
+        tag_cn := "[XUV45-CON] vfsdax_posix144=ZERO_SYS_OK gcmsiv_kw_rfc8452=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_gk) {
+            gk_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV45-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !gk_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV45] vfsdax_posix144_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" gcmsiv_kw=OK drv_vfsdax_shortcut_inset=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV45] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" gk=")
+        if gk_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv46_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_VIRTIO_VSOCK_BLAKE2S_OCB3 != u32(67108864) ||
+       drvsim.global_virtio_vsock_active_transports() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV46] FAIL pillar4 virtio_vsock/focus_ring_tooltip contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV46-PING-111"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $bo_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV46-APP] vsock_posix152_0sys=OK"
+        tag_bo := "blake2s_ocb3=ZERO_HEAP_OK"
+        tag_cn := "[XUV46-CON] vsock_posix152=ZERO_SYS_OK blake2s_ocb3_rfc7253=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_bo) {
+            bo_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV46-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !bo_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV46] vsock_posix152_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" blake2s_ocb3=OK drv_vsock_focus_tooltip=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV46] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" bo=")
+        if bo_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+
+pub fn xuv47_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_VIRTIO_IOMMU_SIPHASH_EAX != u32(134217728) ||
+       drvsim.global_virtio_iommu_active_instances() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV47] FAIL pillar4 virtio_iommu/context_menu_scroll contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV47-PING-112"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $se_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV47-APP] viommu_posix160_0sys=OK"
+        tag_se := "siphash_eax=ZERO_HEAP_OK"
+        tag_cn := "[XUV47-CON] viommu_posix160=ZERO_SYS_OK siphash_eax_brw=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_se) {
+            se_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV47-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !se_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV47] viommu_posix160_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" siphash_eax=OK drv_viommu_ctxmenu_scroll=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV47] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" se=")
+        if se_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+
+pub fn xuv48_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_VIRTIO_CRYPTO_ASCON != u32(268435456) ||
+       drvsim.global_virtio_crypto_active_instances() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV48] FAIL pillar4 virtio_crypto/command_palette_popover contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV48-PING-113"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $as_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV48-APP] vcrypto_posix168_0sys=OK"
+        tag_as := "ascon_sp800_232=ZERO_HEAP_OK"
+        tag_cn := "[XUV48-CON] vcrypto_posix168=ZERO_SYS_OK ascon_sp800_232=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_as) {
+            as_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV48-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !as_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV48] vcrypto_posix168_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" ascon_sp800_232=OK drv_vcrypto_cmdpal_popover=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV48] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" as=")
+        if as_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+
+pub fn xuv49_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_VIRTIO_MEM_XTS_RMD160 != u32(536870912) ||
+       drvsim.global_virtio_mem_active_instances() < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV49] FAIL pillar4 virtio_mem/virtual_list_modal contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV49-PING-114"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $xr_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV49-APP] vmem_posix176_0sys=OK"
+        tag_xr := "xts_rmd160=ZERO_HEAP_OK"
+        tag_cn := "[XUV49-CON] vmem_posix176=ZERO_SYS_OK xts_rmd160=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_xr) {
+            xr_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV49-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !xr_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV49] vmem_posix176_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" xts_rmd160=OK drv_vmem_vlist_modal=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV49] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" xr=")
+        if xr_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv50_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_VIRTIO_PMEM_XSALSA_SHA512T != u32(1073741824) ||
+       drvsim.global_virtio_pmem_active_instances() < 2 ||
+       drvsim.global_virtio_pmem_total_flushes() < u32(2) ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV50] FAIL pillar4 virtio_pmem/tab_strip_undo contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV50-PING-115"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $xs_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV50-APP] vpmem_posix184_0sys=OK"
+        tag_xs := "xsalsa_sha512t=ZERO_HEAP_OK"
+        tag_cn := "[XUV50-CON] vpmem_posix184=ZERO_SYS_OK xsalsa_sha512t=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_xs) {
+            xs_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV50-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !xs_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV50] vpmem_posix184_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" xsalsa_sha512t=OK drv_vpmem_tabs_undo=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV50] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" xs=")
+        if xs_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv51_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG_VIRTIO_SND_KT128_DRBG != u32(2147483648) ||
+       drvsim.global_virtio_snd_active_instances() < 2 ||
+       drvsim.global_virtio_snd_total_frames() < u64(1024) ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV51] FAIL pillar4 virtio_snd/tree_breadcrumb contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV51-PING-116"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $kt_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV51-APP] vsnd_posix192_0sys=OK"
+        tag_kt := "kt128_drbg=ZERO_HEAP_OK"
+        tag_cn := "[XUV51-CON] vsnd_posix192=ZERO_SYS_OK kt128_drbg=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_kt) {
+            kt_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV51-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !kt_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV51] vsnd_posix192_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" kt128_drbg=OK drv_vsnd_tree_bc=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV51] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" kt=")
+        if kt_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv52_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG2_VIRTIO_GPIO_TUPLE_FF1 != u32(1) ||
+       int(drvsim.global_virtio_gpio_active_instances()) < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV52] FAIL pillar4 virtio_gpio/inspector_statusbar contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV52-PING-117"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $tf_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV52-APP] vgpio_posix200_0sys=OK"
+        tag_tf := "tuple_ff1=ZERO_HEAP_OK"
+        tag_cn := "[XUV52-CON] vgpio_posix200=ZERO_SYS_OK tuple_ff1=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_tf) {
+            tf_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV52-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !tf_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV52] vgpio_posix200_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" tuple_ff1=OK drv_vgpio_insp_sb=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV52] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" tf=")
+        if tf_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+
+pub fn xuv53_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG2_VIRTIO_I2C_KMAC_FF3_1 != u32(2) ||
+       int(drvsim.global_virtio_i2c_active_instances()) < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV53] FAIL pillar4 virtio_i2c/datagrid_dock contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV53-PING-118"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $kf_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV53-APP] vi2c_posix208_0sys=OK"
+        tag_kf := "kt256_ff3=ZERO_HEAP_OK"
+        tag_cn := "[XUV53-CON] vi2c_posix208=ZERO_SYS_OK kt256_ff3=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_kf) {
+            kf_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV53-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !kf_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV53] vi2c_posix208_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" kt256_ff3=OK drv_vi2c_grid_dock=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV53] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" kf=")
+        if kf_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+
+pub fn xuv54_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG2_VIRTIO_CAN_AEGIS_CTRDRBG != u32(4) ||
+       int(drvsim.global_virtio_can_active_instances()) < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV54] FAIL pillar4 virtio_can/timeline_carousel contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV54-PING-119"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $ad_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV54-APP] vcan_posix216_0sys=OK"
+        tag_ad := "aegis_drbg=ZERO_HEAP_OK"
+        tag_cn := "[XUV54-CON] vcan_posix216=ZERO_SYS_OK aegis_drbg=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_ad) {
+            ad_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV54-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !ad_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV54] vcan_posix216_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" aegis_drbg=OK drv_vcan_tl_carousel=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV54] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" ad=")
+        if ad_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" cn=")
+        if con_ok { x64.serial_puts("1") } else { x64.serial_puts("0") }
+        x64.serial_puts(" vw=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqp=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+
+pub fn xuv55_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG2_VIRTIO_SPI_HASHDRBG_KBKDF != u32(8) ||
+       int(drvsim.global_virtio_spi_active_instances()) < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV55] FAIL pillar4 virtio_spi/kanban_gauge contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV55-PING-120"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $hk_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV55-APP] vspi_posix224_0sys=OK"
+        tag_hk := "hashdrbg_kbkdf=ZERO_HEAP_OK"
+        tag_cn := "[XUV55-CON] vspi_posix224=ZERO_SYS_OK hashdrbg_kbkdf=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_hk) {
+            hk_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV55-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !hk_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV55] vspi_posix224_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" hashdrbg_kbkdf=OK drv_vspi_kanban_gauge=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV55] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" hk=")
+        if hk_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" con=")
+        if con_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" pong=")
+        if ipc_pong_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+
+pub fn xuv56_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG2_VIRTIO_RTC_ASCONCXOF_KDM56C != u32(16) ||
+       int(drvsim.global_virtio_rtc_active_instances()) < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV56] FAIL pillar4 virtio_rtc/stepper_sparkline contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV56-PING-121"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $ak_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV56-APP] vrtc_posix232_0sys=OK"
+        tag_ak := "asconcxof_kdm56c=ZERO_HEAP_OK"
+        tag_cn := "[XUV56-CON] vrtc_posix232=ZERO_SYS_OK asconcxof_kdm56c=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_ak) {
+            ak_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV56-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !ak_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV56] vrtc_posix232_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" asconcxof_kdm56c=OK drv_vrtc_stepper_sparkline=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV56] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" ak=")
+        if ak_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" con=")
+        if con_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" pong=")
+        if ipc_pong_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+
+pub fn xuv57_self_test() bool {
+    free_before := pmm.pmm_free_frames()
+    sqp_before := xkernel.xuring_sqpoll_completed_total()
+    con_before := xkernel.xuring_console_bytes_total()
+    ipi_before := x64.smp_sqpoll_exit_ipis_total()
+    $vw_before := u64(0)
+    unsafe {
+        vw_before = kproc.g_xuring_vfs_writes
+    }
+
+    if xkernel.XEX_CO_FLAG2_VIRTIO_SCMI_H2C9380_HPKEKDF != u32(32) ||
+       int(drvsim.global_virtio_scmi_active_instances()) < 2 ||
+       !drvsim.self_test() ||
+       !surfaces.self_test() ||
+       !embedded_ui.self_test() ||
+       !mobile_ui.self_test() ||
+       !desktop_ui.self_test() ||
+       !server_ui.self_test() ||
+       !xkernel.xapp_surface_self_test() {
+        x64.serial_puts("[XUV57] FAIL pillar4 virtio_scmi/accordion_colorpicker contract\n")
+        << false
+    }
+
+    bundle := "/apps/XuHosted.xapp"
+    ping_msg := "XUV57-PING-122"
+    $bbuf := [32]u8{}
+    $mbuf := [32]u8{}
+    for i in 0:bundle.len {
+        bbuf[i] = u8(bundle[i] & 255)
+    }
+    for j in 0:ping_msg.len {
+        mbuf[j] = u8(ping_msg[j] & 255)
+    }
+
+    $rc := u64(1)
+    unsafe {
+        rc = kproc.user_exec_xapp_nested_msg(($&bbuf[0]) as *raw u8, bundle.len, ($&mbuf[0]) as *raw u8, ping_msg.len, false, true)
+    }
+    $ok := rc == u64(0)
+    syscalls := kproc.user_last_nested_syscalls()
+    sqp_delta := xkernel.xuring_sqpoll_completed_total() - sqp_before
+    con_delta := xkernel.xuring_console_bytes_total() - con_before
+    ipi_delta := x64.smp_sqpoll_exit_ipis_total() - ipi_before
+    $vw_delta := u64(0)
+    $sh_ok := false
+    $hk_ok := false
+    $con_ok := false
+    $ipc_pong_ok := false
+    unsafe {
+        vw_delta = kproc.g_xuring_vfs_writes - vw_before
+        if arch.read_cr3() != x64.vmm_kernel_pml4() {
+            ok = false
+        }
+        cap_p := kproc.app_cap_ptr()
+        cap_n := kproc.app_cap_len
+        tag_sh := "[XUV57-APP] vscmi_posix240_0sys=OK"
+        tag_hk := "h2c9380_hpkekdf=ZERO_HEAP_OK"
+        tag_cn := "[XUV57-CON] vscmi_posix240=ZERO_SYS_OK h2c9380_hpkekdf=ZERO_HEAP_OK"
+        if kbuf_contains_lit(cap_p, cap_n, &tag_sh) {
+            sh_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_hk) {
+            hk_ok = true
+        }
+        if kbuf_contains_lit(cap_p, cap_n, &tag_cn) {
+            con_ok = true
+        }
+        $rep := [32]u8{}
+        rep_n := xkernel.syscall_last_ipc_reply_raw(($&rep[0]) as *raw u8, 32)
+        exp_pong := "XUV57-PONG-OK"
+        if kproc.kbytes_eq(($&rep[0]) as *raw u8, rep_n, &exp_pong) {
+            ipc_pong_ok = true
+        }
+    }
+
+    if !sh_ok || !hk_ok || !con_ok || !ipc_pong_ok || syscalls != u64(0) || ipi_delta < u64(1) || vw_delta < u64(4) || con_delta < u64(40) || sqp_delta < u64(12) || pmm.pmm_free_frames() != free_before {
+        ok = false
+    }
+
+    if ok {
+        x64.serial_puts("[XUV57] vscmi_posix240_0sys=OK syscalls=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts(" exit_ipi=")
+        x64.serial_put_dec(int(ipi_delta))
+        x64.serial_puts(" h2c9380_hpkekdf=OK drv_vscmi_accordion_colorpicker=4SURF_OK vfs_writes=")
+        x64.serial_put_dec(int(vw_delta))
+        x64.serial_puts(" sqpoll_cqe=")
+        x64.serial_put_dec(int(sqp_delta))
+        x64.serial_puts(" reclaim=OK\n")
+    } else {
+        x64.serial_puts("[XUV57] FAIL rc=")
+        x64.serial_put_dec(int(rc))
+        x64.serial_puts(" sh=")
+        if sh_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" hk=")
+        if hk_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" con=")
+        if con_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" pong=")
+        if ipc_pong_ok { x64.serial_put_dec(1) } else { x64.serial_put_dec(0) }
+        x64.serial_puts(" sys=")
+        x64.serial_put_dec(int(syscalls))
+        x64.serial_puts("\n")
+    }
+    << ok
+}
+

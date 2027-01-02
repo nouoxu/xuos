@@ -768,3 +768,17 @@ P11.2 upgrades `displayd` from a single-process prototype smoke test into a live
    - `scripts/mkdisk.py` and `scripts/package_images.py` build/inject `XUFS0050`; `arch/common/xufs_ro.h` rewritten as an iterative zero-64-bit-div/mod B+Tree reader (`BIOS_ST2.BIN` `10,498 B <= 24,576 B`);
    - `shell/shell.xu`, `arch/arm64/shell/shell_arm64.xu`, and `arch/riscv64/shell/shell_rv64.xu` expose `fsck.xufs` and `snap.xufs`;
    - Full verification green: `make WITH_HORIZON=0 verify` (122/122), `verify-release`, `verify-initrd`, `verify-arm64`, `verify-arm64-release`, `verify-arm64-mobile`, `verify-riscv64`, `verify-riscv64-release`, `verify-scale` (8 TiB / `65,536` AGs across all 3 archs), `verify-installer` (Phases 1..6 on x86_64 & ARM64 incl. 6 GiB UEFI cold-boot), `verify-embedded`, and default `make check-all`.
+
+## 49. Wave 24 (`v0.83.3`): `@xuos/xkernel` Safe Raw Substrate, `XuNetD` v3 Dataplane, Tri-Arch `DriverHost` Spine & Monolith Modularization
+
+1. **`@xuos/xkernel` Safe Substrate Consolidation (`xkernel/safe_raw.xu`)**:
+   - Centralizes null- and bounds-checked freestanding zero/copy/compare and HHDM KVA read/write helpers in `xkernel/safe_raw.xu`, refactors 10 core modules (`xuring`, `vfs`, `auth`, `exec_guard`, `perm`, `futex`, `service`, `process`, `owned`, `channel`), drops redundant `#core/mem` imports, and lowers `xkernel/` `unsafe` blocks from `1,133` to `982` (`-151`) with zero ABI or lock-order changes.
+2. **Userspace `XuNetD` v3 Dataplane Scaling & Passive Listeners (`netstack/{protocol,runtime}.xu`, `services/netd/main.xu`)**:
+   - Scales TCP streams `8 -> 16`, UDP queue `4 -> 16` (fixing the hardcoded `& 3` ring mask in `netd_udp_q_push`), adds 4 passive TCP listeners and `NETD_OP_SOCK_TCP_{LISTEN,ACCEPT,POLL}` (opcodes `20..22`), inbound wire `TCP_SYN` handling, zero-wire `127.0.0.1` paired loopback streams, VMO bulk I/O, and live `netd_smoke_check()` coverage.
+3. **Tri-Arch `XU_SYS_DRV_*` `DriverHost` Spine & `XuDrvRng.xapp` Parity (`xucore/xucore_drvhost.xu`)**:
+   - Unifies `resolve_handle`, `pci_cfg`, `irq_ack`, `irq_bind`, `heartbeat` (fixing RV64 to require `RIGHT_WRITE` instead of `RIGHT_READ`), `info`, and `proxy_reg` into `@xuos/xucore` (`-334` net LOC across `x86_64`/`arm64`/`riscv64`), adds 5 anti-fork symbol checks in `scripts/check_layering.py`, and wires `XuDrvRng.xapp` into `arm64` and `riscv64` disk images.
+4. **Top-3 Monolith Modularization (10 focused modules, each `< 5,300` lines)**:
+   - `shell/user_selftest.xu` -> `user_selftest.xu` + `user_selftest_waves.xu` + `user_selftest_sec_sysd.xu`;
+   - `surfaces/mod.xu` -> `mod.xu` + `interaction.xu` + `widgets_contract.xu`;
+   - `apps/hosted/main.xu` -> `main.xu` + `suites_v09_v26.xu` + `suites_v27_v44.xu` + `suites_v45_v57.xu`.
+   - Syncs `README*.md` to live `358` `.xu` source files / `56` physical packages.

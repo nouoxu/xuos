@@ -1,0 +1,2774 @@
+@xuos/surfaces
+$freestanding
+
+// ===== v0.49.0 Pillar 4B: Zero-Heap 100K-Row Virtualized List & 4-Deep Focus-Trapped Modal/Sheet Stack =====
+
+pub struct SurfaceVirtualList {
+    pub profile u8
+    pub overscan_rows u8
+    pub pool_cap u8
+    pub visible_count u8
+    pub first_pool_slot u8
+    pub pad0 u8
+    pub row_h u16
+    pub offset_y_px u16
+    pub thumb_y u16
+    pub thumb_h u16
+    pub total_items u32
+    pub first_idx u32
+    pub end_idx u32
+}
+
+pub fn virtual_list_new(profile u8, total_items u32, row_h u16, overscan_rows u8, pool_cap u8) SurfaceVirtualList {
+    $pcap := pool_cap
+    if pcap == u8(0) || int(pcap) > VLIST_MAX_POOL_SLOTS {
+        pcap = u8(VLIST_MAX_POOL_SLOTS)
+    }
+    << SurfaceVirtualList{
+        profile: profile, overscan_rows: overscan_rows, pool_cap: pcap,
+        visible_count: u8(0), first_pool_slot: u8(0), pad0: u8(0),
+        row_h: row_h, offset_y_px: u16(0), thumb_y: u16(0), thumb_h: u16(0),
+        total_items: total_items, first_idx: u32(0), end_idx: u32(0)
+    }
+}
+
+pub fn virtual_list_compute(vl $&SurfaceVirtualList, scroll_px u32, viewport_h u16, min_thumb_h u16) bool {
+    vl.visible_count = u8(0)
+    vl.first_idx = u32(0)
+    vl.end_idx = u32(0)
+    vl.offset_y_px = u16(0)
+    vl.thumb_y = u16(0)
+    vl.thumb_h = u16(0)
+    if vl.profile == PROFILE_SERVER || vl.row_h == u16(0) || viewport_h == u16(0) ||
+       vl.pool_cap == u8(0) || int(vl.pool_cap) > VLIST_MAX_POOL_SLOTS {
+        << false
+    }
+    if vl.total_items == u32(0) {
+        vl.thumb_h = viewport_h
+        << true
+    }
+    rh := u64(vl.row_h)
+    if rh == u64(0) {
+        << false
+    }
+    content_h := u64(vl.total_items) * rh
+    vh := u64(viewport_h)
+    $clamped_scroll := u64(scroll_px)
+    $max_scroll := u64(0)
+    if content_h > vh {
+        max_scroll = content_h - vh
+    }
+    if clamped_scroll > max_scroll {
+        clamped_scroll = max_scroll
+    }
+    raw_first := clamped_scroll / rh
+    $first := raw_first
+    ov := u64(vl.overscan_rows)
+    if first > ov {
+        first = first - ov
+    } else {
+        first = u64(0)
+    }
+    vis_core := (vh + rh - u64(1)) / rh
+    $end := raw_first + vis_core + ov
+    if end > u64(vl.total_items) {
+        end = u64(vl.total_items)
+    }
+    $cnt := end - first
+    if cnt > u64(vl.pool_cap) {
+        cnt = u64(vl.pool_cap)
+        end = first + cnt
+    }
+    pcap64 := u64(vl.pool_cap)
+    if pcap64 > u64(0) {
+        vl.first_pool_slot = u8(first % pcap64)
+    }
+    vl.first_idx = u32(first)
+    vl.end_idx = u32(end)
+    vl.visible_count = u8(cnt)
+    vl.offset_y_px = u16(clamped_scroll - (first * rh))
+
+    $mth := min_thumb_h
+    if mth < u16(12) { mth = u16(12) }
+    if mth > viewport_h { mth = viewport_h }
+    if max_scroll == u64(0) || content_h == u64(0) {
+        vl.thumb_h = viewport_h
+        vl.thumb_y = u16(0)
+    } else {
+        if content_h == u64(0) {
+            vl.thumb_h = viewport_h
+            vl.thumb_y = u16(0)
+        } else if max_scroll == u64(0) {
+            vl.thumb_h = viewport_h
+            vl.thumb_y = u16(0)
+        } else {
+            ch_d := content_h
+            ms_d := max_scroll
+            if ch_d == u64(0) { << false }
+            if ms_d == u64(0) { << false }
+            $th := (vh * vh) / ch_d
+            if th < u64(mth) { th = u64(mth) }
+            if th > vh { th = vh }
+            track_rem := vh - th
+            vl.thumb_h = u16(th)
+            vl.thumb_y = u16((clamped_scroll * track_rem) / ms_d)
+        }
+    }
+    << true
+}
+
+pub struct SurfaceModalEntry {
+    pub active bool
+    pub kind u8
+    pub backdrop_dismiss bool
+    pub pad0 u8
+    pub first_focus_id u16
+    pub last_focus_id u16
+    pub cur_focus_id u16
+    pub pad1 u16
+}
+
+pub struct SurfaceModalSheetStack {
+    pub profile u8
+    pub depth u8
+    pub pad0 u16
+    pub layers [4]SurfaceModalEntry
+}
+
+pub fn modal_sheet_stack_new(profile u8) SurfaceModalSheetStack {
+    << SurfaceModalSheetStack{
+        profile: profile, depth: u8(0), pad0: u16(0),
+        layers: [4]SurfaceModalEntry{}
+    }
+}
+
+pub fn modal_sheet_push(st $&SurfaceModalSheetStack, kind u8, first_focus_id u16, last_focus_id u16, backdrop_dismiss bool) bool {
+    if st.profile == PROFILE_SERVER || kind < MODAL_KIND_ALERT || kind > MODAL_KIND_BOTTOM_SHEET ||
+       first_focus_id == u16(0) || last_focus_id < first_focus_id || int(st.depth) >= MODAL_STACK_MAX_DEPTH {
+        << false
+    }
+    $allow_bd := backdrop_dismiss
+    if kind == MODAL_KIND_ALERT {
+        allow_bd = false
+    }
+    idx := int(st.depth)
+    st.layers[idx] = SurfaceModalEntry{
+        active: true, kind: kind, backdrop_dismiss: allow_bd, pad0: u8(0),
+        first_focus_id: first_focus_id, last_focus_id: last_focus_id,
+        cur_focus_id: first_focus_id, pad1: u16(0)
+    }
+    st.depth = u8(idx + 1)
+    << true
+}
+
+pub fn modal_sheet_cycle_focus(st $&SurfaceModalSheetStack, forward bool) u16 {
+    if st.profile == PROFILE_SERVER || st.depth == u8(0) {
+        << u16(0)
+    }
+    top := int(st.depth) - 1
+    lo := st.layers[top].first_focus_id
+    hi := st.layers[top].last_focus_id
+    cur := st.layers[top].cur_focus_id
+    $nxt := lo
+    if forward {
+        if cur >= hi { nxt = lo } else { nxt = cur + u16(1) }
+    } else {
+        if cur <= lo { nxt = hi } else { nxt = cur - u16(1) }
+    }
+    st.layers[top].cur_focus_id = nxt
+    << nxt
+}
+
+pub fn modal_sheet_dismiss_backdrop_or_swipe(st $&SurfaceModalSheetStack, is_backdrop_tap bool, swipe_down_px u16, swipe_vel_px_s u16) bool {
+    if st.profile == PROFILE_SERVER || st.depth == u8(0) {
+        << false
+    }
+    top := int(st.depth) - 1
+    k := st.layers[top].kind
+    if k == MODAL_KIND_ALERT {
+        << false
+    }
+    $dismiss := false
+    if is_backdrop_tap && st.layers[top].backdrop_dismiss {
+        dismiss = true
+    } else if k == MODAL_KIND_BOTTOM_SHEET && (swipe_down_px >= u16(120) || (swipe_down_px >= u16(48) && swipe_vel_px_s >= u16(600))) {
+        dismiss = true
+    }
+    if !dismiss {
+        << false
+    }
+    st.layers[top].active = false
+    st.depth = u8(top)
+    << true
+}
+
+pub fn modal_sheet_pop_escape(st $&SurfaceModalSheetStack, allow_alert_close bool) bool {
+    if st.profile == PROFILE_SERVER || st.depth == u8(0) {
+        << false
+    }
+    top := int(st.depth) - 1
+    if st.layers[top].kind == MODAL_KIND_ALERT && !allow_alert_close {
+        << false
+    }
+    st.layers[top].active = false
+    st.depth = u8(top)
+    << true
+}
+
+// ===== v0.50.0 Pillar 4B: 8-Tab Pinned/Dirty-Guarded SurfaceTabStrip & 16-Slot Coalesced SurfaceUndoStack =====
+
+pub struct SurfaceTabEntry {
+    pub active bool
+    pub pinned bool
+    pub dirty bool
+    pub pad0 u8
+    pub doc_id u16
+    pub badge_cnt u16
+}
+
+pub struct SurfaceTabStrip {
+    pub profile u8
+    pub count u8
+    pub pinned_count u8
+    pub active_idx u8
+    pub visible_cap u8
+    pub scroll_first u8
+    pub close_rejects u16
+    pub tabs [8]SurfaceTabEntry
+}
+
+pub fn tab_strip_zero() SurfaceTabStrip {
+    << SurfaceTabStrip{
+        profile: u8(0), count: u8(0), pinned_count: u8(0), active_idx: u8(0),
+        visible_cap: u8(0), scroll_first: u8(0), close_rejects: u16(0),
+        tabs: [8]SurfaceTabEntry{}
+    }
+}
+
+pub fn tab_strip_init(st $&SurfaceTabStrip, profile u8, visible_cap u8) bool {
+    st.profile = profile
+    st.count = u8(0)
+    st.pinned_count = u8(0)
+    st.active_idx = u8(0)
+    st.visible_cap = u8(0)
+    st.scroll_first = u8(0)
+    st.close_rejects = u16(0)
+    for i in 0:8 {
+        st.tabs[i] = SurfaceTabEntry{
+            active: false, pinned: false, dirty: false, pad0: u8(0),
+            doc_id: u16(0), badge_cnt: u16(0)
+        }
+    }
+    if profile == PROFILE_SERVER || visible_cap == u8(0) || int(visible_cap) > TAB_STRIP_MAX_TABS {
+        << false
+    }
+    st.visible_cap = visible_cap
+    << true
+}
+
+fn tab_strip_clamp_scroll(st $&SurfaceTabStrip) {
+    if st.count <= st.visible_cap {
+        st.scroll_first = u8(0)
+        <<
+    }
+    if st.active_idx < st.scroll_first {
+        st.scroll_first = st.active_idx
+    } else if int(st.active_idx) >= int(st.scroll_first) + int(st.visible_cap) {
+        st.scroll_first = u8(int(st.active_idx) - int(st.visible_cap) + 1)
+    }
+    max_sf := u8(int(st.count) - int(st.visible_cap))
+    if st.scroll_first > max_sf {
+        st.scroll_first = max_sf
+    }
+}
+
+pub fn tab_strip_open(st $&SurfaceTabStrip, doc_id u16, pinned bool) int {
+    if st.profile == PROFILE_SERVER || st.visible_cap == u8(0) || doc_id == u16(0) || int(st.count) >= TAB_STRIP_MAX_TABS {
+        << -1
+    }
+    for i in 0:int(st.count) {
+        if st.tabs[i].doc_id == doc_id {
+            st.active_idx = u8(i)
+            tab_strip_clamp_scroll(st)
+            << i
+        }
+    }
+    $ins_at := int(st.count)
+    if pinned {
+        ins_at = int(st.pinned_count)
+        $j := int(st.count)
+        while j > ins_at {
+            st.tabs[j] = st.tabs[j - 1]
+            j = j - 1
+        }
+        st.pinned_count = st.pinned_count + u8(1)
+    }
+    st.tabs[ins_at] = SurfaceTabEntry{
+        active: true, pinned: pinned, dirty: false, pad0: u8(0),
+        doc_id: doc_id, badge_cnt: u16(0)
+    }
+    st.count = st.count + u8(1)
+    st.active_idx = u8(ins_at)
+    tab_strip_clamp_scroll(st)
+    << ins_at
+}
+
+pub fn tab_strip_set_dirty(st $&SurfaceTabStrip, idx u8, dirty bool) bool {
+    if st.profile == PROFILE_SERVER || idx >= st.count {
+        << false
+    }
+    st.tabs[int(idx)].dirty = dirty
+    << true
+}
+
+pub fn tab_strip_activate(st $&SurfaceTabStrip, idx u8) bool {
+    if st.profile == PROFILE_SERVER || idx >= st.count {
+        << false
+    }
+    st.active_idx = idx
+    tab_strip_clamp_scroll(st)
+    << true
+}
+
+pub fn tab_strip_close(st $&SurfaceTabStrip, idx u8, force bool) bool {
+    if st.profile == PROFILE_SERVER || idx >= st.count {
+        << false
+    }
+    ii := int(idx)
+    if !force && (st.tabs[ii].pinned || st.tabs[ii].dirty) {
+        st.close_rejects = st.close_rejects + u16(1)
+        << false
+    }
+    was_pinned := st.tabs[ii].pinned
+    last := int(st.count) - 1
+    for k in ii:last {
+        st.tabs[k] = st.tabs[k + 1]
+    }
+    st.tabs[last] = SurfaceTabEntry{
+        active: false, pinned: false, dirty: false, pad0: u8(0),
+        doc_id: u16(0), badge_cnt: u16(0)
+    }
+    st.count = u8(last)
+    if was_pinned && st.pinned_count > u8(0) {
+        st.pinned_count = st.pinned_count - u8(1)
+    }
+    if st.count == u8(0) {
+        st.active_idx = u8(0)
+        st.scroll_first = u8(0)
+    } else if st.active_idx >= st.count {
+        st.active_idx = st.count - u8(1)
+    } else if int(st.active_idx) > ii {
+        st.active_idx = st.active_idx - u8(1)
+    }
+    tab_strip_clamp_scroll(st)
+    << true
+}
+
+pub struct SurfaceUndoOp {
+    pub valid bool
+    pub pad0 u8
+    pub op_kind u16
+    pub merge_group u16
+    pub pad1 u16
+    pub before_val i32
+    pub after_val i32
+    pub timestamp_ms u32
+}
+
+pub struct SurfaceUndoStack {
+    pub profile u8
+    pub base u8
+    pub undo_len u8
+    pub redo_len u8
+    pub clean_cursor u8
+    pub pad0 u8
+    pub coalesced_ops u16
+    pub coalesce_ms u32
+    pub ring [16]SurfaceUndoOp
+}
+
+pub fn undo_stack_zero() SurfaceUndoStack {
+    << SurfaceUndoStack{
+        profile: u8(0), base: u8(0), undo_len: u8(0), redo_len: u8(0),
+        clean_cursor: u8(0), pad0: u8(0), coalesced_ops: u16(0),
+        coalesce_ms: u32(0), ring: [16]SurfaceUndoOp{}
+    }
+}
+
+pub fn undo_stack_init(st $&SurfaceUndoStack, profile u8, coalesce_ms u32) bool {
+    st.profile = profile
+    st.base = u8(0)
+    st.undo_len = u8(0)
+    st.redo_len = u8(0)
+    st.clean_cursor = u8(0)
+    st.pad0 = u8(0)
+    st.coalesced_ops = u16(0)
+    st.coalesce_ms = coalesce_ms
+    for i in 0:16 {
+        st.ring[i] = SurfaceUndoOp{
+            valid: false, pad0: u8(0), op_kind: u16(0), merge_group: u16(0), pad1: u16(0),
+            before_val: i32(0), after_val: i32(0), timestamp_ms: u32(0)
+        }
+    }
+    if profile == PROFILE_SERVER {
+        << false
+    }
+    << true
+}
+
+pub fn undo_stack_mark_saved(st $&SurfaceUndoStack) {
+    st.clean_cursor = st.undo_len
+}
+
+pub fn undo_stack_is_clean(st &SurfaceUndoStack) bool {
+    << st.profile != PROFILE_SERVER && st.clean_cursor != UNDO_NO_CURSOR && st.undo_len == st.clean_cursor
+}
+
+pub fn undo_stack_push(st $&SurfaceUndoStack, op_kind u16, merge_group u16, before_val i32, after_val i32, timestamp_ms u32) bool {
+    if st.profile == PROFILE_SERVER || op_kind == u16(0) {
+        << false
+    }
+    // Truncate redo branch; if saved point lived on truncated redo branch, mark unreachable
+    if st.redo_len > u8(0) {
+        if st.clean_cursor != UNDO_NO_CURSOR && st.clean_cursor > st.undo_len {
+            st.clean_cursor = UNDO_NO_CURSOR
+        }
+        st.redo_len = u8(0)
+    }
+    if st.undo_len > u8(0) && merge_group != u16(0) && st.clean_cursor != st.undo_len {
+        top_slot := (int(st.base) + int(st.undo_len) - 1) & 15
+        prev := &st.ring[top_slot]
+        if prev.valid && prev.op_kind == op_kind && prev.merge_group == merge_group &&
+           timestamp_ms >= prev.timestamp_ms && (timestamp_ms - prev.timestamp_ms) <= st.coalesce_ms {
+            st.ring[top_slot].after_val = after_val
+            st.ring[top_slot].timestamp_ms = timestamp_ms
+            st.coalesced_ops = st.coalesced_ops + u16(1)
+            << true
+        }
+    }
+    $write_slot := 0
+    if int(st.undo_len) < UNDO_STACK_CAP {
+        write_slot = (int(st.base) + int(st.undo_len)) & 15
+        st.undo_len = st.undo_len + u8(1)
+    } else {
+        write_slot = int(st.base)
+        st.base = u8((int(st.base) + 1) & 15)
+        if st.clean_cursor != UNDO_NO_CURSOR {
+            if st.clean_cursor == u8(0) {
+                st.clean_cursor = UNDO_NO_CURSOR
+            } else {
+                st.clean_cursor = st.clean_cursor - u8(1)
+            }
+        }
+    }
+    st.ring[write_slot] = SurfaceUndoOp{
+        valid: true, pad0: u8(0), op_kind: op_kind, merge_group: merge_group, pad1: u16(0),
+        before_val: before_val, after_val: after_val, timestamp_ms: timestamp_ms
+    }
+    << true
+}
+
+pub fn undo_stack_undo(st $&SurfaceUndoStack, out_before $&i32) bool {
+    *out_before = i32(0)
+    if st.profile == PROFILE_SERVER || st.undo_len == u8(0) {
+        << false
+    }
+    st.undo_len = st.undo_len - u8(1)
+    slot := (int(st.base) + int(st.undo_len)) & 15
+    *out_before = st.ring[slot].before_val
+    st.redo_len = st.redo_len + u8(1)
+    << true
+}
+
+pub fn undo_stack_redo(st $&SurfaceUndoStack, out_after $&i32) bool {
+    *out_after = i32(0)
+    if st.profile == PROFILE_SERVER || st.redo_len == u8(0) {
+        << false
+    }
+    slot := (int(st.base) + int(st.undo_len)) & 15
+    *out_after = st.ring[slot].after_val
+    st.undo_len = st.undo_len + u8(1)
+    st.redo_len = st.redo_len - u8(1)
+    << true
+}
+
+// ===== v0.51.0 Pillar 4B: 16-Node Expand/Collapse SurfaceTreeOutline & 8-Segment Overflow-Windowed SurfaceBreadcrumbBar =====
+
+pub struct SurfaceTreeNode {
+    pub active bool
+    pub has_children bool
+    pub expanded bool
+    pub depth u8
+    pub node_id u16
+    pub parent_id u16
+}
+
+pub struct SurfaceTreeOutline {
+    pub profile u8
+    pub count u8
+    pub visible_count u8
+    pub cursor_vis_idx u8
+    pub selected_node_id u16
+    pub pad0 u16
+    pub visible_slots [16]u8
+    pub nodes [16]SurfaceTreeNode
+}
+
+pub fn tree_outline_zero() SurfaceTreeOutline {
+    << SurfaceTreeOutline{
+        profile: u8(0), count: u8(0), visible_count: u8(0), cursor_vis_idx: u8(0),
+        selected_node_id: u16(0), pad0: u16(0),
+        visible_slots: [16]u8{},
+        nodes: [16]SurfaceTreeNode{}
+    }
+}
+
+pub fn tree_outline_init(tr $&SurfaceTreeOutline, profile u8) bool {
+    tr.profile = profile
+    tr.count = u8(0)
+    tr.visible_count = u8(0)
+    tr.cursor_vis_idx = u8(0)
+    tr.selected_node_id = u16(0)
+    tr.pad0 = u16(0)
+    for i in 0:16 {
+        tr.visible_slots[i] = u8(0)
+        tr.nodes[i] = SurfaceTreeNode{
+            active: false, has_children: false, expanded: false, depth: u8(0),
+            node_id: u16(0), parent_id: u16(0)
+        }
+    }
+    if profile == PROFILE_SERVER {
+        << false
+    }
+    << true
+}
+
+fn tree_outline_find_slot(tr &SurfaceTreeOutline, node_id u16) int {
+    for i in 0:int(tr.count) {
+        if tr.nodes[i].active && tr.nodes[i].node_id == node_id {
+            << i
+        }
+    }
+    << -1
+}
+
+pub fn tree_outline_recompute_visible(tr $&SurfaceTreeOutline) {
+    $vc := 0
+    for i in 0:int(tr.count) {
+        if tr.nodes[i].active {
+            $vis := true
+            $pid := tr.nodes[i].parent_id
+            $guard := 0
+            while pid != u16(0) && guard < 16 {
+                ps := tree_outline_find_slot(tr, pid)
+                if ps < 0 || !tr.nodes[ps].expanded {
+                    vis = false
+                    <-
+                }
+                pid = tr.nodes[ps].parent_id
+                guard = guard + 1
+            }
+            if vis && vc < TREE_OUTLINE_MAX_NODES {
+                tr.visible_slots[vc] = u8(i)
+                vc = vc + 1
+            }
+        }
+    }
+    tr.visible_count = u8(vc)
+    if vc == 0 {
+        tr.cursor_vis_idx = u8(0)
+        tr.selected_node_id = u16(0)
+    } else {
+        if int(tr.cursor_vis_idx) >= vc {
+            tr.cursor_vis_idx = u8(vc - 1)
+        }
+        slot := int(tr.visible_slots[int(tr.cursor_vis_idx)])
+        tr.selected_node_id = tr.nodes[slot].node_id
+    }
+}
+
+pub fn tree_outline_add_node(tr $&SurfaceTreeOutline, node_id u16, parent_id u16, has_children bool, expanded bool) bool {
+    if tr.profile == PROFILE_SERVER || node_id == u16(0) || int(tr.count) >= TREE_OUTLINE_MAX_NODES {
+        << false
+    }
+    if tree_outline_find_slot(tr, node_id) >= 0 {
+        << false
+    }
+    $depth := u8(0)
+    if parent_id != u16(0) {
+        ps := tree_outline_find_slot(tr, parent_id)
+        if ps < 0 || !tr.nodes[ps].has_children || tr.nodes[ps].depth >= u8(7) {
+            << false
+        }
+        depth = tr.nodes[ps].depth + u8(1)
+    }
+    idx := int(tr.count)
+    tr.nodes[idx] = SurfaceTreeNode{
+        active: true,
+        has_children: has_children,
+        expanded: has_children && expanded,
+        depth: depth,
+        node_id: node_id,
+        parent_id: parent_id
+    }
+    tr.count = u8(idx + 1)
+    tree_outline_recompute_visible(tr)
+    << true
+}
+
+pub fn tree_outline_set_expanded(tr $&SurfaceTreeOutline, node_id u16, expanded bool) bool {
+    if tr.profile == PROFILE_SERVER || node_id == u16(0) {
+        << false
+    }
+    slot := tree_outline_find_slot(tr, node_id)
+    if slot < 0 || !tr.nodes[slot].has_children {
+        << false
+    }
+    tr.nodes[slot].expanded = expanded
+    tree_outline_recompute_visible(tr)
+    << true
+}
+
+pub fn tree_outline_step_cursor(tr $&SurfaceTreeOutline, delta int, out_node_id $&u16) bool {
+    *out_node_id = u16(0)
+    if tr.profile == PROFILE_SERVER || tr.visible_count == u8(0) {
+        << false
+    }
+    vc := int(tr.visible_count)
+    if vc <= 0 { << false }
+    $nxt := (int(tr.cursor_vis_idx) + delta) % vc
+    if nxt < 0 {
+        nxt = nxt + vc
+    }
+    tr.cursor_vis_idx = u8(nxt)
+    slot := int(tr.visible_slots[nxt])
+    tr.selected_node_id = tr.nodes[slot].node_id
+    *out_node_id = tr.selected_node_id
+    << true
+}
+
+pub struct SurfaceBreadcrumbSeg {
+    pub active bool
+    pub pad0 u8
+    pub seg_id u16
+    pub tag4 u32
+}
+
+pub struct SurfaceBreadcrumbBar {
+    pub profile u8
+    pub depth u8
+    pub visible_cap u8
+    pub visible_count u8
+    pub ellipsis_active bool
+    pub hidden_count u8
+    pub active_seg_id u16
+    pub visible_indices [8]u8
+    pub segs [8]SurfaceBreadcrumbSeg
+}
+
+pub fn breadcrumb_bar_zero() SurfaceBreadcrumbBar {
+    << SurfaceBreadcrumbBar{
+        profile: u8(0), depth: u8(0), visible_cap: u8(0), visible_count: u8(0),
+        ellipsis_active: false, hidden_count: u8(0), active_seg_id: u16(0),
+        visible_indices: [8]u8{},
+        segs: [8]SurfaceBreadcrumbSeg{}
+    }
+}
+
+pub fn breadcrumb_bar_init(bc $&SurfaceBreadcrumbBar, profile u8, visible_cap u8) bool {
+    bc.profile = profile
+    bc.depth = u8(0)
+    bc.visible_cap = u8(0)
+    bc.visible_count = u8(0)
+    bc.ellipsis_active = false
+    bc.hidden_count = u8(0)
+    bc.active_seg_id = u16(0)
+    for i in 0:8 {
+        bc.visible_indices[i] = u8(0)
+        bc.segs[i] = SurfaceBreadcrumbSeg{active: false, pad0: u8(0), seg_id: u16(0), tag4: u32(0)}
+    }
+    if profile == PROFILE_SERVER || visible_cap < u8(2) || int(visible_cap) > BREADCRUMB_MAX_SEGS {
+        << false
+    }
+    bc.visible_cap = visible_cap
+    << true
+}
+
+fn breadcrumb_recompute_window(bc $&SurfaceBreadcrumbBar) {
+    d := int(bc.depth)
+    cap := int(bc.visible_cap)
+    for i in 0:8 {
+        bc.visible_indices[i] = u8(0)
+    }
+    if d == 0 || cap < 2 {
+        bc.visible_count = u8(0)
+        bc.ellipsis_active = false
+        bc.hidden_count = u8(0)
+        bc.active_seg_id = u16(0)
+        <<
+    }
+    bc.active_seg_id = bc.segs[d - 1].seg_id
+    if d <= cap {
+        bc.ellipsis_active = false
+        bc.hidden_count = u8(0)
+        bc.visible_count = u8(d)
+        for i in 0:d {
+            bc.visible_indices[i] = u8(i)
+        }
+    } else {
+        bc.ellipsis_active = true
+        bc.hidden_count = u8(d - cap)
+        bc.visible_count = u8(cap)
+        bc.visible_indices[0] = u8(0)
+        tail_n := cap - 1
+        start_idx := d - tail_n
+        for k in 0:tail_n {
+            bc.visible_indices[k + 1] = u8(start_idx + k)
+        }
+    }
+}
+
+pub fn breadcrumb_bar_push(bc $&SurfaceBreadcrumbBar, seg_id u16, tag4 u32) bool {
+    if bc.profile == PROFILE_SERVER || bc.visible_cap < u8(2) || seg_id == u16(0) || int(bc.depth) >= BREADCRUMB_MAX_SEGS {
+        << false
+    }
+    for i in 0:int(bc.depth) {
+        if bc.segs[i].active && bc.segs[i].seg_id == seg_id {
+            << false
+        }
+    }
+    idx := int(bc.depth)
+    bc.segs[idx] = SurfaceBreadcrumbSeg{active: true, pad0: u8(0), seg_id: seg_id, tag4: tag4}
+    bc.depth = u8(idx + 1)
+    breadcrumb_recompute_window(bc)
+    << true
+}
+
+pub fn breadcrumb_bar_navigate_to(bc $&SurfaceBreadcrumbBar, seg_id u16) bool {
+    if bc.profile == PROFILE_SERVER || bc.depth == u8(0) || seg_id == u16(0) {
+        << false
+    }
+    $found := -1
+    for i in 0:int(bc.depth) {
+        if bc.segs[i].active && bc.segs[i].seg_id == seg_id {
+            found = i
+            <-
+        }
+    }
+    if found < 0 {
+        << false
+    }
+    for j in (found + 1):int(bc.depth) {
+        bc.segs[j] = SurfaceBreadcrumbSeg{active: false, pad0: u8(0), seg_id: u16(0), tag4: u32(0)}
+    }
+    bc.depth = u8(found + 1)
+    breadcrumb_recompute_window(bc)
+    << true
+}
+
+// ===== v0.52.0 Pillar 4B: 16-Row Key/Value SurfacePropertyInspector & 8-Slot Anchored SurfaceStatusBar =====
+
+pub struct SurfacePropRow {
+    pub active bool
+    pub read_only bool
+    pub dirty bool
+    pub kind u8
+    pub prop_id u16
+    pub pad0 u16
+    pub min_val i32
+    pub max_val i32
+    pub default_val i32
+    pub cur_val i32
+}
+
+pub struct SurfacePropertyInspector {
+    pub profile u8
+    pub count u8
+    pub dirty_count u8
+    pub cursor_idx u8
+    pub dirty_mask u16
+    pub focused_prop_id u16
+    pub rows [16]SurfacePropRow
+}
+
+pub fn prop_inspector_zero() SurfacePropertyInspector {
+    << SurfacePropertyInspector{
+        profile: u8(0), count: u8(0), dirty_count: u8(0), cursor_idx: u8(0),
+        dirty_mask: u16(0), focused_prop_id: u16(0),
+        rows: [16]SurfacePropRow{}
+    }
+}
+
+pub fn prop_inspector_init(pi $&SurfacePropertyInspector, profile u8) bool {
+    pi.profile = profile
+    pi.count = u8(0)
+    pi.dirty_count = u8(0)
+    pi.cursor_idx = u8(0)
+    pi.dirty_mask = u16(0)
+    pi.focused_prop_id = u16(0)
+    for i in 0:16 {
+        pi.rows[i] = SurfacePropRow{
+            active: false, read_only: false, dirty: false, kind: u8(0),
+            prop_id: u16(0), pad0: u16(0),
+            min_val: i32(0), max_val: i32(0), default_val: i32(0), cur_val: i32(0)
+        }
+    }
+    if profile == PROFILE_SERVER {
+        << false
+    }
+    << true
+}
+
+fn prop_inspector_find(pi &SurfacePropertyInspector, prop_id u16) int {
+    for i in 0:int(pi.count) {
+        if pi.rows[i].active && pi.rows[i].prop_id == prop_id {
+            << i
+        }
+    }
+    << -1
+}
+
+fn prop_inspector_recompute_dirty(pi $&SurfacePropertyInspector) {
+    $dc := 0
+    $dm := u16(0)
+    for i in 0:int(pi.count) {
+        if pi.rows[i].active && pi.rows[i].dirty {
+            dc = dc + 1
+            dm = dm | (u16(1) << u16(i))
+        }
+    }
+    pi.dirty_count = u8(dc)
+    pi.dirty_mask = dm
+}
+
+pub fn prop_inspector_add_row(pi $&SurfacePropertyInspector, prop_id u16, kind u8, read_only bool, min_val i32, max_val i32, default_val i32) bool {
+    if pi.profile == PROFILE_SERVER || prop_id == u16(0) || int(pi.count) >= PROP_INSPECTOR_MAX_ROWS {
+        << false
+    }
+    if (kind != PROP_KIND_BOOL && kind != PROP_KIND_INT && kind != PROP_KIND_ENUM) ||
+       min_val > max_val || default_val < min_val || default_val > max_val {
+        << false
+    }
+    if kind == PROP_KIND_BOOL && (min_val != i32(0) || max_val != i32(1)) {
+        << false
+    }
+    if prop_inspector_find(pi, prop_id) >= 0 {
+        << false
+    }
+    idx := int(pi.count)
+    pi.rows[idx] = SurfacePropRow{
+        active: true,
+        read_only: read_only,
+        dirty: false,
+        kind: kind,
+        prop_id: prop_id,
+        pad0: u16(0),
+        min_val: min_val,
+        max_val: max_val,
+        default_val: default_val,
+        cur_val: default_val
+    }
+    pi.count = u8(idx + 1)
+    if pi.focused_prop_id == u16(0) {
+        pi.focused_prop_id = prop_id
+    }
+    << true
+}
+
+pub fn prop_inspector_set_value(pi $&SurfacePropertyInspector, prop_id u16, val i32) bool {
+    if pi.profile == PROFILE_SERVER || prop_id == u16(0) {
+        << false
+    }
+    idx := prop_inspector_find(pi, prop_id)
+    if idx < 0 || pi.rows[idx].read_only || val < pi.rows[idx].min_val || val > pi.rows[idx].max_val {
+        << false
+    }
+    pi.rows[idx].cur_val = val
+    pi.rows[idx].dirty = val != pi.rows[idx].default_val
+    pi.cursor_idx = u8(idx)
+    pi.focused_prop_id = prop_id
+    prop_inspector_recompute_dirty(pi)
+    << true
+}
+
+pub fn prop_inspector_reset_row(pi $&SurfacePropertyInspector, prop_id u16) bool {
+    if pi.profile == PROFILE_SERVER || prop_id == u16(0) {
+        << false
+    }
+    idx := prop_inspector_find(pi, prop_id)
+    if idx < 0 {
+        << false
+    }
+    pi.rows[idx].cur_val = pi.rows[idx].default_val
+    pi.rows[idx].dirty = false
+    prop_inspector_recompute_dirty(pi)
+    << true
+}
+
+pub struct SurfaceStatusSlot {
+    pub active bool
+    pub visible bool
+    pub anchor u8
+    pub priority u8
+    pub slot_id u16
+    pub width_px u16
+    pub tag4 u32
+}
+
+pub struct SurfaceStatusBar {
+    pub profile u8
+    pub count u8
+    pub visible_count u8
+    pub shed_count u8
+    pub bar_width u16
+    pub used_width u16
+    pub slots [8]SurfaceStatusSlot
+}
+
+pub fn status_bar_zero() SurfaceStatusBar {
+    << SurfaceStatusBar{
+        profile: u8(0), count: u8(0), visible_count: u8(0), shed_count: u8(0),
+        bar_width: u16(0), used_width: u16(0),
+        slots: [8]SurfaceStatusSlot{}
+    }
+}
+
+pub fn status_bar_init(sb $&SurfaceStatusBar, profile u8, bar_width u16) bool {
+    sb.profile = profile
+    sb.count = u8(0)
+    sb.visible_count = u8(0)
+    sb.shed_count = u8(0)
+    sb.bar_width = u16(0)
+    sb.used_width = u16(0)
+    for i in 0:8 {
+        sb.slots[i] = SurfaceStatusSlot{
+            active: false, visible: false, anchor: u8(0), priority: u8(0),
+            slot_id: u16(0), width_px: u16(0), tag4: u32(0)
+        }
+    }
+    if profile == PROFILE_SERVER || bar_width < u16(64) {
+        << false
+    }
+    sb.bar_width = bar_width
+    << true
+}
+
+fn status_bar_recompute_layout(sb $&SurfaceStatusBar) {
+    $total_w := 0
+    $vis := 0
+    for i in 0:int(sb.count) {
+        if sb.slots[i].active {
+            sb.slots[i].visible = true
+            total_w = total_w + int(sb.slots[i].width_px)
+            vis = vis + 1
+        }
+    }
+    $shed := 0
+    while total_w > int(sb.bar_width) && vis > 0 {
+        $min_p := 256
+        $victim := -1
+        for i in 0:int(sb.count) {
+            if sb.slots[i].active && sb.slots[i].visible && int(sb.slots[i].priority) < min_p {
+                min_p = int(sb.slots[i].priority)
+                victim = i
+            }
+        }
+        if victim < 0 {
+            <-
+        }
+        sb.slots[victim].visible = false
+        total_w = total_w - int(sb.slots[victim].width_px)
+        vis = vis - 1
+        shed = shed + 1
+    }
+    sb.visible_count = u8(vis)
+    sb.shed_count = u8(shed)
+    sb.used_width = u16(total_w)
+}
+
+pub fn status_bar_set_slot(sb $&SurfaceStatusBar, slot_id u16, anchor u8, priority u8, width_px u16, tag4 u32) bool {
+    if sb.profile == PROFILE_SERVER || slot_id == u16(0) || width_px == u16(0) || width_px > sb.bar_width {
+        << false
+    }
+    if anchor != STATUS_ANCHOR_LEFT && anchor != STATUS_ANCHOR_CENTER && anchor != STATUS_ANCHOR_RIGHT {
+        << false
+    }
+    for i in 0:int(sb.count) {
+        if sb.slots[i].active && sb.slots[i].slot_id == slot_id {
+            sb.slots[i].anchor = anchor
+            sb.slots[i].priority = priority
+            sb.slots[i].width_px = width_px
+            sb.slots[i].tag4 = tag4
+            status_bar_recompute_layout(sb)
+            << true
+        }
+    }
+    if int(sb.count) >= STATUS_BAR_MAX_SLOTS {
+        << false
+    }
+    idx := int(sb.count)
+    sb.slots[idx] = SurfaceStatusSlot{
+        active: true,
+        visible: true,
+        anchor: anchor,
+        priority: priority,
+        slot_id: slot_id,
+        width_px: width_px,
+        tag4: tag4
+    }
+    sb.count = u8(idx + 1)
+    status_bar_recompute_layout(sb)
+    << true
+}
+
+
+// ===== v0.53.0 Pillar 4B: 16x6 Sortable Pinned-Column SurfaceDataGrid & 8-Pane SurfaceDockLayout =====
+
+pub struct SurfaceDataGridCol {
+    pub active bool
+    pub pinned bool
+    pub sortable bool
+    pub pad0 u8
+    pub col_id u16
+    pub width_px u16
+    pub tag4 u32
+}
+
+pub struct SurfaceDataGridRow {
+    pub active bool
+    pub selected bool
+    pub row_id u16
+    pub cells [6]i32
+}
+
+pub struct SurfaceDataGrid {
+    pub profile u8
+    pub col_count u8
+    pub row_count u8
+    pub pinned_cols u8
+    pub sort_col u8
+    pub sort_dir u8
+    pub selected_view_idx u8
+    pub pad0 u8
+    pub pinned_width u16
+    pub scroll_width u16
+    pub cols [6]SurfaceDataGridCol
+    pub rows [16]SurfaceDataGridRow
+    pub view_order [16]u8
+}
+
+pub fn data_grid_zero() SurfaceDataGrid {
+    << SurfaceDataGrid{
+        profile: u8(0), col_count: u8(0), row_count: u8(0), pinned_cols: u8(0),
+        sort_col: u8(0), sort_dir: GRID_SORT_NONE, selected_view_idx: u8(0), pad0: u8(0),
+        pinned_width: u16(0), scroll_width: u16(0),
+        cols: [6]SurfaceDataGridCol{},
+        rows: [16]SurfaceDataGridRow{},
+        view_order: [16]u8{}
+    }
+}
+
+pub fn data_grid_init(dg $&SurfaceDataGrid, profile u8) bool {
+    dg.profile = profile
+    dg.col_count = u8(0)
+    dg.row_count = u8(0)
+    dg.pinned_cols = u8(0)
+    dg.sort_col = u8(0)
+    dg.sort_dir = GRID_SORT_NONE
+    dg.selected_view_idx = u8(0)
+    dg.pinned_width = u16(0)
+    dg.scroll_width = u16(0)
+    for c in 0:DATA_GRID_MAX_COLS {
+        dg.cols[c] = SurfaceDataGridCol{
+            active: false, pinned: false, sortable: false, pad0: u8(0),
+            col_id: u16(0), width_px: u16(0), tag4: u32(0)
+        }
+    }
+    for r in 0:DATA_GRID_MAX_ROWS {
+        dg.rows[r] = SurfaceDataGridRow{
+            active: false, selected: false, row_id: u16(0), cells: [6]i32{}
+        }
+        dg.view_order[r] = u8(r)
+    }
+    if profile == PROFILE_SERVER {
+        << false
+    }
+    << true
+}
+
+pub fn data_grid_add_col(dg $&SurfaceDataGrid, col_id u16, width_px u16, pinned bool, sortable bool, tag4 u32) bool {
+    if dg.profile == PROFILE_SERVER || col_id == u16(0) || width_px < u16(16) || int(dg.col_count) >= DATA_GRID_MAX_COLS {
+        << false
+    }
+    // Pinned columns must form a contiguous leading prefix
+    if pinned && dg.col_count != dg.pinned_cols {
+        << false
+    }
+    for i in 0:int(dg.col_count) {
+        if dg.cols[i].active && dg.cols[i].col_id == col_id {
+            << false
+        }
+    }
+    idx := int(dg.col_count)
+    dg.cols[idx] = SurfaceDataGridCol{
+        active: true, pinned: pinned, sortable: sortable, pad0: u8(0),
+        col_id: col_id, width_px: width_px, tag4: tag4
+    }
+    dg.col_count = u8(idx + 1)
+    if pinned {
+        dg.pinned_cols = dg.pinned_cols + u8(1)
+        dg.pinned_width = dg.pinned_width + width_px
+    } else {
+        dg.scroll_width = dg.scroll_width + width_px
+    }
+    << true
+}
+
+pub fn data_grid_add_row(dg $&SurfaceDataGrid, row_id u16, c0 i32, c1 i32, c2 i32, c3 i32, c4 i32, c5 i32) bool {
+    if dg.profile == PROFILE_SERVER || row_id == u16(0) || dg.col_count == u8(0) || int(dg.row_count) >= DATA_GRID_MAX_ROWS {
+        << false
+    }
+    for i in 0:int(dg.row_count) {
+        if dg.rows[i].active && dg.rows[i].row_id == row_id {
+            << false
+        }
+    }
+    idx := int(dg.row_count)
+    $nr := SurfaceDataGridRow{
+        active: true,
+        selected: idx == 0,
+        row_id: row_id,
+        cells: [6]i32{c0, c1, c2, c3, c4, c5}
+    }
+    dg.rows[idx] = nr
+    dg.view_order[idx] = u8(idx)
+    dg.row_count = u8(idx + 1)
+    << true
+}
+
+pub fn data_grid_sort_by_col(dg $&SurfaceDataGrid, col_idx u8, dir u8) bool {
+    ci := int(col_idx)
+    if dg.profile == PROFILE_SERVER || ci < 0 || ci >= int(dg.col_count) || !dg.cols[ci].active {
+        << false
+    }
+    if dir != GRID_SORT_NONE && dir != GRID_SORT_ASC && dir != GRID_SORT_DESC {
+        << false
+    }
+    if dir != GRID_SORT_NONE && !dg.cols[ci].sortable {
+        << false
+    }
+    n := int(dg.row_count)
+    for i in 0:n {
+        dg.view_order[i] = u8(i)
+    }
+    if dir != GRID_SORT_NONE && n > 1 {
+        $i := 1
+        while i < n {
+            key_idx := dg.view_order[i]
+            key_val := dg.rows[int(key_idx)].cells[ci]
+            $j := i - 1
+            while j >= 0 {
+                cur_idx := dg.view_order[j]
+                cur_val := dg.rows[int(cur_idx)].cells[ci]
+                $move := false
+                if dir == GRID_SORT_ASC && cur_val > key_val {
+                    move = true
+                }
+                if dir == GRID_SORT_DESC && cur_val < key_val {
+                    move = true
+                }
+                if !move {
+                    <-
+                }
+                dg.view_order[j + 1] = cur_idx
+                j = j - 1
+            }
+            dg.view_order[j + 1] = key_idx
+            i = i + 1
+        }
+    }
+    dg.sort_col = col_idx
+    dg.sort_dir = dir
+    << true
+}
+
+pub fn data_grid_visible_row_id(dg &SurfaceDataGrid, view_pos u8, out_row_id $&u16) bool {
+    *out_row_id = u16(0)
+    vp := int(view_pos)
+    if dg.profile == PROFILE_SERVER || vp < 0 || vp >= int(dg.row_count) {
+        << false
+    }
+    ri := int(dg.view_order[vp])
+    *out_row_id = dg.rows[ri].row_id
+    << true
+}
+
+pub struct SurfaceDockPane {
+    pub active bool
+    pub collapsed bool
+    pub edge u8
+    pub pad0 u8
+    pub pane_id u16
+    pub extent_px u16
+    pub float_x u16
+    pub float_y u16
+    pub float_w u16
+    pub float_h u16
+}
+
+pub struct SurfaceDockLayout {
+    pub profile u8
+    pub pane_count u8
+    pub docked_count u8
+    pub floating_count u8
+    pub total_w u16
+    pub total_h u16
+    pub min_center_w u16
+    pub min_center_h u16
+    pub center_x u16
+    pub center_y u16
+    pub center_w u16
+    pub center_h u16
+    pub panes [8]SurfaceDockPane
+}
+
+pub fn dock_layout_zero() SurfaceDockLayout {
+    << SurfaceDockLayout{
+        profile: u8(0), pane_count: u8(0), docked_count: u8(0), floating_count: u8(0),
+        total_w: u16(0), total_h: u16(0), min_center_w: u16(0), min_center_h: u16(0),
+        center_x: u16(0), center_y: u16(0), center_w: u16(0), center_h: u16(0),
+        panes: [8]SurfaceDockPane{}
+    }
+}
+
+pub fn dock_layout_init(dl $&SurfaceDockLayout, profile u8, total_w u16, total_h u16, min_center_w u16, min_center_h u16) bool {
+    dl.profile = profile
+    dl.pane_count = u8(0)
+    dl.docked_count = u8(0)
+    dl.floating_count = u8(0)
+    for i in 0:DOCK_LAYOUT_MAX_PANES {
+        dl.panes[i] = SurfaceDockPane{
+            active: false, collapsed: false, edge: u8(0), pad0: u8(0),
+            pane_id: u16(0), extent_px: u16(0),
+            float_x: u16(0), float_y: u16(0), float_w: u16(0), float_h: u16(0)
+        }
+    }
+    if profile == PROFILE_SERVER || min_center_w < u16(32) || min_center_h < u16(32) ||
+       total_w < min_center_w || total_h < min_center_h {
+        << false
+    }
+    dl.total_w = total_w
+    dl.total_h = total_h
+    dl.min_center_w = min_center_w
+    dl.min_center_h = min_center_h
+    dl.center_x = u16(0)
+    dl.center_y = u16(0)
+    dl.center_w = total_w
+    dl.center_h = total_h
+    << true
+}
+
+fn dock_layout_recompute(dl $&SurfaceDockLayout) bool {
+    $lw := 0
+    $rw := 0
+    $th := 0
+    $bh := 0
+    $dc := 0
+    $fc := 0
+    for i in 0:int(dl.pane_count) {
+        if dl.panes[i].active {
+            e := dl.panes[i].edge
+            if e == DOCK_EDGE_FLOAT {
+                fc = fc + 1
+            } else {
+                dc = dc + 1
+                if !dl.panes[i].collapsed {
+                    ext := int(dl.panes[i].extent_px)
+                    if e == DOCK_EDGE_LEFT { lw = lw + ext }
+                    if e == DOCK_EDGE_RIGHT { rw = rw + ext }
+                    if e == DOCK_EDGE_TOP { th = th + ext }
+                    if e == DOCK_EDGE_BOTTOM { bh = bh + ext }
+                }
+            }
+        }
+    }
+    rem_w := int(dl.total_w) - lw - rw
+    rem_h := int(dl.total_h) - th - bh
+    if rem_w < int(dl.min_center_w) || rem_h < int(dl.min_center_h) {
+        << false
+    }
+    dl.docked_count = u8(dc)
+    dl.floating_count = u8(fc)
+    dl.center_x = u16(lw)
+    dl.center_y = u16(th)
+    dl.center_w = u16(rem_w)
+    dl.center_h = u16(rem_h)
+    << true
+}
+
+pub fn dock_layout_attach_pane(dl $&SurfaceDockLayout, pane_id u16, edge u8, extent_px u16) bool {
+    if dl.profile == PROFILE_SERVER || pane_id == u16(0) || extent_px < u16(16) || int(dl.pane_count) >= DOCK_LAYOUT_MAX_PANES {
+        << false
+    }
+    if edge != DOCK_EDGE_LEFT && edge != DOCK_EDGE_RIGHT && edge != DOCK_EDGE_TOP && edge != DOCK_EDGE_BOTTOM {
+        << false
+    }
+    for i in 0:int(dl.pane_count) {
+        if dl.panes[i].active && dl.panes[i].pane_id == pane_id {
+            << false
+        }
+    }
+    idx := int(dl.pane_count)
+    dl.panes[idx] = SurfaceDockPane{
+        active: true, collapsed: false, edge: edge, pad0: u8(0),
+        pane_id: pane_id, extent_px: extent_px,
+        float_x: u16(0), float_y: u16(0), float_w: u16(0), float_h: u16(0)
+    }
+    dl.pane_count = u8(idx + 1)
+    if !dock_layout_recompute(dl) {
+        dl.panes[idx].active = false
+        dl.pane_count = u8(idx)
+        _ := dock_layout_recompute(dl)
+        << false
+    }
+    << true
+}
+
+pub fn dock_layout_float_pane(dl $&SurfaceDockLayout, pane_id u16, fx u16, fy u16, fw u16, fh u16) bool {
+    if dl.profile == PROFILE_SERVER || fw < u16(32) || fh < u16(32) || fw > dl.total_w || fh > dl.total_h {
+        << false
+    }
+    for i in 0:int(dl.pane_count) {
+        if dl.panes[i].active && dl.panes[i].pane_id == pane_id {
+            $cx := int(fx)
+            $cy := int(fy)
+            if cx + int(fw) > int(dl.total_w) { cx = int(dl.total_w) - int(fw) }
+            if cy + int(fh) > int(dl.total_h) { cy = int(dl.total_h) - int(fh) }
+            dl.panes[i].edge = DOCK_EDGE_FLOAT
+            dl.panes[i].collapsed = false
+            dl.panes[i].float_x = u16(cx)
+            dl.panes[i].float_y = u16(cy)
+            dl.panes[i].float_w = fw
+            dl.panes[i].float_h = fh
+            << dock_layout_recompute(dl)
+        }
+    }
+    << false
+}
+
+pub fn dock_layout_set_collapsed(dl $&SurfaceDockLayout, pane_id u16, collapsed bool) bool {
+    if dl.profile == PROFILE_SERVER {
+        << false
+    }
+    for i in 0:int(dl.pane_count) {
+        if dl.panes[i].active && dl.panes[i].pane_id == pane_id && dl.panes[i].edge != DOCK_EDGE_FLOAT {
+            prev := dl.panes[i].collapsed
+            dl.panes[i].collapsed = collapsed
+            if !dock_layout_recompute(dl) {
+                dl.panes[i].collapsed = prev
+                _ := dock_layout_recompute(dl)
+                << false
+            }
+            << true
+        }
+    }
+    << false
+}
+
+
+// ===== v0.54.0 Pillar 4B: 16-Keyframe Scrubbable SurfaceTimelineTrack & 12-Page Velocity-Snapping SurfaceCarouselPager =====
+
+pub struct SurfaceTimelineKeyframe {
+    pub active bool
+    pub snap_marker bool
+    pub ease u8
+    pub pad0 u8
+    pub kf_id u16
+    pub pad1 u16
+    pub time_ms u32
+    pub value i32
+}
+
+pub struct SurfaceTimelineTrack {
+    pub profile u8
+    pub kf_count u8
+    pub loop_enabled bool
+    pub playing bool
+    pub duration_ms u32
+    pub snap_radius_ms u32
+    pub playhead_ms u32
+    pub current_value i32
+    pub snap_hits u32
+    pub loop_wraps u32
+    pub keyframes [16]SurfaceTimelineKeyframe
+}
+
+pub fn timeline_track_zero() SurfaceTimelineTrack {
+    << SurfaceTimelineTrack{
+        profile: PROFILE_SERVER,
+        kf_count: u8(0),
+        loop_enabled: false,
+        playing: false,
+        duration_ms: u32(0),
+        snap_radius_ms: u32(0),
+        playhead_ms: u32(0),
+        current_value: i32(0),
+        snap_hits: u32(0),
+        loop_wraps: u32(0),
+        keyframes: [16]SurfaceTimelineKeyframe{}
+    }
+}
+
+pub fn timeline_track_init(tr $&SurfaceTimelineTrack, profile u8, duration_ms u32, snap_radius_ms u32, loop_enabled bool) bool {
+    tr.profile = PROFILE_SERVER
+    tr.kf_count = u8(0)
+    tr.loop_enabled = false
+    tr.playing = false
+    tr.duration_ms = u32(0)
+    tr.snap_radius_ms = u32(0)
+    tr.playhead_ms = u32(0)
+    tr.current_value = i32(0)
+    tr.snap_hits = u32(0)
+    tr.loop_wraps = u32(0)
+    for i in 0:TIMELINE_MAX_KEYFRAMES {
+        tr.keyframes[i] = SurfaceTimelineKeyframe{
+            active: false, snap_marker: false, ease: TIMELINE_EASE_LINEAR, pad0: u8(0),
+            kf_id: u16(0), pad1: u16(0), time_ms: u32(0), value: i32(0)
+        }
+    }
+    if profile == PROFILE_SERVER || duration_ms == u32(0) || snap_radius_ms > duration_ms {
+        << false
+    }
+    tr.profile = profile
+    tr.duration_ms = duration_ms
+    tr.snap_radius_ms = snap_radius_ms
+    tr.loop_enabled = loop_enabled
+    for i in 0:TIMELINE_MAX_KEYFRAMES {
+        tr.keyframes[i] = SurfaceTimelineKeyframe{
+            active: false, snap_marker: false, ease: TIMELINE_EASE_LINEAR, pad0: u8(0),
+            kf_id: u16(0), pad1: u16(0), time_ms: u32(0), value: i32(0)
+        }
+    }
+    << true
+}
+
+fn timeline_eval_value(tr &SurfaceTimelineTrack, t_ms u32) i32 {
+    n := int(tr.kf_count)
+    if n <= 0 {
+        << i32(0)
+    }
+    if t_ms <= tr.keyframes[0].time_ms {
+        << tr.keyframes[0].value
+    }
+    if t_ms >= tr.keyframes[n - 1].time_ms {
+        << tr.keyframes[n - 1].value
+    }
+    for i in 0:(n - 1) {
+        t0 := tr.keyframes[i].time_ms
+        t1 := tr.keyframes[i + 1].time_ms
+        if t_ms >= t0 && t_ms <= t1 {
+            if tr.keyframes[i].ease == TIMELINE_EASE_STEP || t1 == t0 {
+                << tr.keyframes[i].value
+            }
+            dt := int(t_ms - t0)
+            span := int(t1 - t0)
+            if span == 0 { << tr.keyframes[i].value }
+            dv := int(tr.keyframes[i + 1].value) - int(tr.keyframes[i].value)
+            << i32(int(tr.keyframes[i].value) + (dv * dt) / span)
+        }
+    }
+    << tr.keyframes[n - 1].value
+}
+
+pub fn timeline_track_add_keyframe(tr $&SurfaceTimelineTrack, kf_id u16, time_ms u32, value i32, ease u8, snap_marker bool) bool {
+    if tr.profile == PROFILE_SERVER || kf_id == u16(0) || time_ms > tr.duration_ms ||
+       (ease != TIMELINE_EASE_LINEAR && ease != TIMELINE_EASE_STEP) ||
+       int(tr.kf_count) >= TIMELINE_MAX_KEYFRAMES {
+        << false
+    }
+    n := int(tr.kf_count)
+    for i in 0:n {
+        if tr.keyframes[i].active && (tr.keyframes[i].kf_id == kf_id || tr.keyframes[i].time_ms == time_ms) {
+            << false
+        }
+    }
+    $pos := n
+    while pos > 0 && tr.keyframes[pos - 1].time_ms > time_ms {
+        tr.keyframes[pos] = tr.keyframes[pos - 1]
+        pos = pos - 1
+    }
+    tr.keyframes[pos] = SurfaceTimelineKeyframe{
+        active: true,
+        snap_marker: snap_marker,
+        ease: ease,
+        pad0: u8(0),
+        kf_id: kf_id,
+        pad1: u16(0),
+        time_ms: time_ms,
+        value: value
+    }
+    tr.kf_count = u8(n + 1)
+    tr.current_value = timeline_eval_value(tr, tr.playhead_ms)
+    << true
+}
+
+pub fn timeline_track_scrub(tr $&SurfaceTimelineTrack, req_ms u32, out_snapped_kf $&u16) bool {
+    *out_snapped_kf = u16(0)
+    if tr.profile == PROFILE_SERVER || tr.duration_ms == u32(0) {
+        << false
+    }
+    $clamped := req_ms
+    if clamped > tr.duration_ms {
+        clamped = tr.duration_ms
+    }
+    $best_kf := u16(0)
+    $best_dist := int(tr.snap_radius_ms) + 1
+    $snapped_t := clamped
+    for i in 0:int(tr.kf_count) {
+        if tr.keyframes[i].active && tr.keyframes[i].snap_marker {
+            kt := int(tr.keyframes[i].time_ms)
+            ct := int(clamped)
+            $d := ct - kt
+            if d < 0 { d = 0 - d }
+            if d <= int(tr.snap_radius_ms) && d < best_dist {
+                best_dist = d
+                best_kf = tr.keyframes[i].kf_id
+                snapped_t = tr.keyframes[i].time_ms
+            }
+        }
+    }
+    if best_kf != u16(0) {
+        tr.snap_hits = tr.snap_hits + u32(1)
+        *out_snapped_kf = best_kf
+    }
+    tr.playhead_ms = snapped_t
+    tr.current_value = timeline_eval_value(tr, snapped_t)
+    << true
+}
+
+pub fn timeline_track_step(tr $&SurfaceTimelineTrack, delta_ms u32) bool {
+    if tr.profile == PROFILE_SERVER || tr.duration_ms == u32(0) {
+        << false
+    }
+    nxt := int(tr.playhead_ms) + int(delta_ms)
+    dur := int(tr.duration_ms)
+    if nxt > dur {
+        if tr.loop_enabled && dur > 0 {
+            wraps := nxt / dur
+            tr.loop_wraps = tr.loop_wraps + u32(wraps)
+            tr.playhead_ms = u32(nxt % dur)
+        } else {
+            tr.playhead_ms = tr.duration_ms
+        }
+    } else {
+        tr.playhead_ms = u32(nxt)
+    }
+    tr.current_value = timeline_eval_value(tr, tr.playhead_ms)
+    << true
+}
+
+pub struct SurfaceCarouselPage {
+    pub active bool
+    pub locked bool
+    pub page_id u16
+    pub badge_tag4 u32
+}
+
+pub struct SurfaceCarouselPager {
+    pub profile u8
+    pub page_count u8
+    pub active_idx u8
+    pub wrap_around bool
+    pub page_width_px u16
+    pub fling_vel_thresh u16
+    pub drag_offset_px i32
+    pub snap_transitions u32
+    pub pages [12]SurfaceCarouselPage
+}
+
+pub fn carousel_pager_zero() SurfaceCarouselPager {
+    << SurfaceCarouselPager{
+        profile: PROFILE_SERVER,
+        page_count: u8(0),
+        active_idx: u8(0),
+        wrap_around: false,
+        page_width_px: u16(0),
+        fling_vel_thresh: u16(0),
+        drag_offset_px: i32(0),
+        snap_transitions: u32(0),
+        pages: [12]SurfaceCarouselPage{}
+    }
+}
+
+pub fn carousel_pager_init(cp $&SurfaceCarouselPager, profile u8, page_width_px u16, fling_vel_thresh u16, wrap_around bool) bool {
+    cp.profile = PROFILE_SERVER
+    cp.page_count = u8(0)
+    cp.active_idx = u8(0)
+    cp.wrap_around = false
+    cp.page_width_px = u16(0)
+    cp.fling_vel_thresh = u16(0)
+    cp.drag_offset_px = i32(0)
+    cp.snap_transitions = u32(0)
+    for i in 0:CAROUSEL_MAX_PAGES {
+        cp.pages[i] = SurfaceCarouselPage{
+            active: false, locked: false, page_id: u16(0), badge_tag4: u32(0)
+        }
+    }
+    if profile == PROFILE_SERVER || page_width_px < u16(32) || fling_vel_thresh == u16(0) {
+        << false
+    }
+    cp.profile = profile
+    cp.page_width_px = page_width_px
+    cp.fling_vel_thresh = fling_vel_thresh
+    cp.wrap_around = wrap_around
+    for i in 0:CAROUSEL_MAX_PAGES {
+        cp.pages[i] = SurfaceCarouselPage{
+            active: false, locked: false, page_id: u16(0), badge_tag4: u32(0)
+        }
+    }
+    << true
+}
+
+pub fn carousel_pager_add_page(cp $&SurfaceCarouselPager, page_id u16, locked bool, badge_tag4 u32) bool {
+    if cp.profile == PROFILE_SERVER || page_id == u16(0) || int(cp.page_count) >= CAROUSEL_MAX_PAGES {
+        << false
+    }
+    n := int(cp.page_count)
+    if n == 0 && locked {
+        // First page must be selectable
+        << false
+    }
+    for i in 0:n {
+        if cp.pages[i].active && cp.pages[i].page_id == page_id {
+            << false
+        }
+    }
+    cp.pages[n] = SurfaceCarouselPage{
+        active: true,
+        locked: locked,
+        page_id: page_id,
+        badge_tag4: badge_tag4
+    }
+    cp.page_count = u8(n + 1)
+    << true
+}
+
+pub fn carousel_pager_end_gesture(cp $&SurfaceCarouselPager, drag_dx_px i32, velocity_px_s i32, out_active_id $&u16) bool {
+    *out_active_id = u16(0)
+    n := int(cp.page_count)
+    if cp.profile == PROFILE_SERVER || n <= 0 {
+        << false
+    }
+    $step := 0
+    vth := int(cp.fling_vel_thresh)
+    half_w := int(cp.page_width_px) / 2
+    if int(velocity_px_s) <= (0 - vth) || int(drag_dx_px) <= (0 - half_w) {
+        step = 1
+    } else if int(velocity_px_s) >= vth || int(drag_dx_px) >= half_w {
+        step = -1
+    }
+    cur := int(cp.active_idx)
+    $cand := cur
+    if step != 0 && n > 1 {
+        $probe := cur + step
+        if cp.wrap_around {
+            $tries := 0
+            while tries < n {
+                if probe < 0 { probe = probe + n }
+                if probe >= n { probe = probe - n }
+                if !cp.pages[probe].locked {
+                    cand = probe
+                    tries = n
+                } else {
+                    probe = probe + step
+                    tries = tries + 1
+                }
+            }
+        } else if probe >= 0 && probe < n && !cp.pages[probe].locked {
+            cand = probe
+        }
+    }
+    if cand != cur {
+        cp.active_idx = u8(cand)
+        cp.snap_transitions = cp.snap_transitions + u32(1)
+    }
+    cp.drag_offset_px = i32(0)
+    *out_active_id = cp.pages[int(cp.active_idx)].page_id
+    << true
+}
+
+
+// ===== v0.55.0 Pillar 4B: 4-Column x 16-Card SurfaceKanbanBoard & 4-Zone 16-Sample Rolling SurfaceGaugeMeter =====
+
+pub struct SurfaceKanbanCard {
+    pub active bool
+    pub col_idx u8
+    pub order_idx u8
+    pub priority u8
+    pub card_id u16
+    pub tag_mask u16
+    pub title_tag4 u32
+}
+
+pub struct SurfaceKanbanBoard {
+    pub profile u8
+    pub col_count u8
+    pub card_count u8
+    pub pad0 u8
+    pub wip_limits [4]u8
+    pub col_counts [4]u8
+    pub filter_tag_mask u16
+    pub filter_min_prio u8
+    pub pad1 u8
+    pub move_ops u32
+    pub wip_rejects u32
+    pub cards [16]SurfaceKanbanCard
+}
+
+pub fn kanban_card_zero() SurfaceKanbanCard {
+    << SurfaceKanbanCard{
+        active: false,
+        col_idx: u8(0),
+        order_idx: u8(0),
+        priority: u8(0),
+        card_id: u16(0),
+        tag_mask: u16(0),
+        title_tag4: u32(0)
+    }
+}
+
+pub fn kanban_board_zero() SurfaceKanbanBoard {
+    << SurfaceKanbanBoard{
+        profile: PROFILE_SERVER,
+        col_count: u8(0),
+        card_count: u8(0),
+        pad0: u8(0),
+        wip_limits: [4]u8{},
+        col_counts: [4]u8{},
+        filter_tag_mask: u16(0),
+        filter_min_prio: u8(0),
+        pad1: u8(0),
+        move_ops: u32(0),
+        wip_rejects: u32(0),
+        cards: [16]SurfaceKanbanCard{}
+    }
+}
+
+pub fn kanban_board_init(kb $&SurfaceKanbanBoard, profile u8, col_count u8, wip0 u8, wip1 u8, wip2 u8, wip3 u8) bool {
+    kb.profile = PROFILE_SERVER
+    kb.col_count = u8(0)
+    kb.card_count = u8(0)
+    kb.filter_tag_mask = u16(0)
+    kb.filter_min_prio = u8(0)
+    kb.move_ops = u32(0)
+    kb.wip_rejects = u32(0)
+    for ci in 0:KANBAN_MAX_COLS {
+        kb.wip_limits[ci] = u8(0)
+        kb.col_counts[ci] = u8(0)
+    }
+    for k in 0:KANBAN_MAX_CARDS {
+        kb.cards[k] = kanban_card_zero()
+    }
+    if (profile != PROFILE_EMBEDDED && profile != PROFILE_MOBILE && profile != PROFILE_DESKTOP) || col_count < u8(2) || int(col_count) > KANBAN_MAX_COLS {
+        << false
+    }
+    kb.profile = profile
+    kb.col_count = col_count
+    kb.wip_limits[0] = wip0
+    kb.wip_limits[1] = wip1
+    kb.wip_limits[2] = wip2
+    kb.wip_limits[3] = wip3
+    << true
+}
+
+pub fn kanban_board_add_card(kb $&SurfaceKanbanBoard, card_id u16, col_idx u8, priority u8, tag_mask u16, title_tag4 u32) bool {
+    if kb.profile == PROFILE_SERVER || card_id == u16(0) || col_idx >= kb.col_count ||
+       priority > KANBAN_PRIO_CRIT || int(kb.card_count) >= KANBAN_MAX_CARDS {
+        << false
+    }
+    for i in 0:KANBAN_MAX_CARDS {
+        if kb.cards[i].active && kb.cards[i].card_id == card_id {
+            << false
+        }
+    }
+    ci := int(col_idx)
+    lim := kb.wip_limits[ci]
+    cur_c := kb.col_counts[ci]
+    if lim > u8(0) && cur_c >= lim {
+        kb.wip_rejects = kb.wip_rejects + u32(1)
+        << false
+    }
+    for slot in 0:KANBAN_MAX_CARDS {
+        if !kb.cards[slot].active {
+            kb.cards[slot] = SurfaceKanbanCard{
+                active: true,
+                col_idx: col_idx,
+                order_idx: cur_c,
+                priority: priority,
+                card_id: card_id,
+                tag_mask: tag_mask,
+                title_tag4: title_tag4
+            }
+            kb.col_counts[ci] = cur_c + u8(1)
+            kb.card_count = kb.card_count + u8(1)
+            << true
+        }
+    }
+    << false
+}
+
+pub fn kanban_board_move_card(kb $&SurfaceKanbanBoard, card_id u16, dst_col u8, dst_order u8) bool {
+    if kb.profile == PROFILE_SERVER || card_id == u16(0) || dst_col >= kb.col_count {
+        << false
+    }
+    $found := -1
+    for i in 0:KANBAN_MAX_CARDS {
+        if kb.cards[i].active && kb.cards[i].card_id == card_id {
+            found = i
+        }
+    }
+    if found < 0 {
+        << false
+    }
+    src_col := kb.cards[found].col_idx
+    src_ord := kb.cards[found].order_idx
+    dci := int(dst_col)
+    sci := int(src_col)
+    if dst_col != src_col {
+        lim := kb.wip_limits[dci]
+        if lim > u8(0) && kb.col_counts[dci] >= lim {
+            kb.wip_rejects = kb.wip_rejects + u32(1)
+            << false
+        }
+        $target_ord := dst_order
+        if target_ord > kb.col_counts[dci] {
+            target_ord = kb.col_counts[dci]
+        }
+        for k in 0:KANBAN_MAX_CARDS {
+            if kb.cards[k].active && k != found {
+                if kb.cards[k].col_idx == src_col && kb.cards[k].order_idx > src_ord {
+                    kb.cards[k].order_idx = kb.cards[k].order_idx - u8(1)
+                } else if kb.cards[k].col_idx == dst_col && kb.cards[k].order_idx >= target_ord {
+                    kb.cards[k].order_idx = kb.cards[k].order_idx + u8(1)
+                }
+            }
+        }
+        kb.cards[found].col_idx = dst_col
+        kb.cards[found].order_idx = target_ord
+        kb.col_counts[sci] = kb.col_counts[sci] - u8(1)
+        kb.col_counts[dci] = kb.col_counts[dci] + u8(1)
+    } else {
+        $target_ord := dst_order
+        if kb.col_counts[dci] > u8(0) && target_ord >= kb.col_counts[dci] {
+            target_ord = kb.col_counts[dci] - u8(1)
+        }
+        if target_ord < src_ord {
+            for k in 0:KANBAN_MAX_CARDS {
+                if kb.cards[k].active && k != found && kb.cards[k].col_idx == src_col &&
+                   kb.cards[k].order_idx >= target_ord && kb.cards[k].order_idx < src_ord {
+                    kb.cards[k].order_idx = kb.cards[k].order_idx + u8(1)
+                }
+            }
+        } else if target_ord > src_ord {
+            for k in 0:KANBAN_MAX_CARDS {
+                if kb.cards[k].active && k != found && kb.cards[k].col_idx == src_col &&
+                   kb.cards[k].order_idx > src_ord && kb.cards[k].order_idx <= target_ord {
+                    kb.cards[k].order_idx = kb.cards[k].order_idx - u8(1)
+                }
+            }
+        }
+        kb.cards[found].order_idx = target_ord
+    }
+    kb.move_ops = kb.move_ops + u32(1)
+    << true
+}
+
+pub fn kanban_board_filter_count(kb $&SurfaceKanbanBoard, tag_mask u16, min_prio u8) int {
+    if kb.profile == PROFILE_SERVER || min_prio > KANBAN_PRIO_CRIT {
+        << -1
+    }
+    kb.filter_tag_mask = tag_mask
+    kb.filter_min_prio = min_prio
+    $vis := 0
+    for i in 0:KANBAN_MAX_CARDS {
+        if kb.cards[i].active && kb.cards[i].priority >= min_prio {
+            if tag_mask == u16(0) || (kb.cards[i].tag_mask & tag_mask) != u16(0) {
+                vis = vis + 1
+            }
+        }
+    }
+    << vis
+}
+
+pub struct SurfaceGaugeMeter {
+    pub profile u8
+    pub active_zone u8
+    pub hist_head u8
+    pub hist_len u8
+    pub permille u16
+    pub sweep_deg u16
+    pub min_val i32
+    pub max_val i32
+    pub current_val i32
+    pub peak_val i32
+    pub avg_val i32
+    pub zone_warn i32
+    pub zone_high i32
+    pub zone_crit i32
+    pub sample_total u32
+    pub history [16]i32
+}
+
+pub fn gauge_meter_zero() SurfaceGaugeMeter {
+    << SurfaceGaugeMeter{
+        profile: PROFILE_SERVER,
+        active_zone: u8(0),
+        hist_head: u8(0),
+        hist_len: u8(0),
+        permille: u16(0),
+        sweep_deg: u16(0),
+        min_val: i32(0),
+        max_val: i32(0),
+        current_val: i32(0),
+        peak_val: i32(0),
+        avg_val: i32(0),
+        zone_warn: i32(0),
+        zone_high: i32(0),
+        zone_crit: i32(0),
+        sample_total: u32(0),
+        history: [16]i32{}
+    }
+}
+
+pub fn gauge_meter_init(gm $&SurfaceGaugeMeter, profile u8, min_val i32, max_val i32, zone_warn i32, zone_high i32, zone_crit i32) bool {
+    gm.profile = PROFILE_SERVER
+    gm.active_zone = u8(0)
+    gm.hist_head = u8(0)
+    gm.hist_len = u8(0)
+    gm.permille = u16(0)
+    gm.sweep_deg = u16(0)
+    gm.min_val = i32(0)
+    gm.max_val = i32(0)
+    gm.current_val = i32(0)
+    gm.peak_val = i32(0)
+    gm.avg_val = i32(0)
+    gm.zone_warn = i32(0)
+    gm.zone_high = i32(0)
+    gm.zone_crit = i32(0)
+    gm.sample_total = u32(0)
+    for i in 0:GAUGE_HIST_CAP {
+        gm.history[i] = i32(0)
+    }
+    if (profile != PROFILE_EMBEDDED && profile != PROFILE_MOBILE && profile != PROFILE_DESKTOP) || max_val <= min_val ||
+       zone_warn <= min_val || zone_high <= zone_warn || zone_crit <= zone_high || zone_crit > max_val {
+        << false
+    }
+    gm.profile = profile
+    gm.min_val = min_val
+    gm.max_val = max_val
+    gm.current_val = min_val
+    gm.peak_val = min_val
+    gm.avg_val = min_val
+    gm.zone_warn = zone_warn
+    gm.zone_high = zone_high
+    gm.zone_crit = zone_crit
+    << true
+}
+
+pub fn gauge_meter_sample(gm $&SurfaceGaugeMeter, raw_val i32) bool {
+    if gm.profile == PROFILE_SERVER || gm.max_val <= gm.min_val {
+        << false
+    }
+    $clamped := raw_val
+    if clamped < gm.min_val { clamped = gm.min_val }
+    if clamped > gm.max_val { clamped = gm.max_val }
+    gm.current_val = clamped
+    span := int(gm.max_val) - int(gm.min_val)
+    if span <= 0 { << false }
+    rel := int(clamped) - int(gm.min_val)
+    pm := (rel * 1000) / span
+    sw := (pm * GAUGE_MAX_SWEEP_DEG) / 1000
+    gm.permille = u16(pm)
+    gm.sweep_deg = u16(sw)
+    if clamped >= gm.zone_crit {
+        gm.active_zone = u8(3)
+    } else if clamped >= gm.zone_high {
+        gm.active_zone = u8(2)
+    } else if clamped >= gm.zone_warn {
+        gm.active_zone = u8(1)
+    } else {
+        gm.active_zone = u8(0)
+    }
+    if gm.sample_total == u32(0) || clamped > gm.peak_val {
+        gm.peak_val = clamped
+    }
+    slot := int(gm.hist_head)
+    gm.history[slot] = clamped
+    gm.hist_head = u8((slot + 1) % GAUGE_HIST_CAP)
+    if int(gm.hist_len) < GAUGE_HIST_CAP {
+        gm.hist_len = gm.hist_len + u8(1)
+    }
+    $sum := 0
+    hlen := int(gm.hist_len)
+    for k in 0:hlen {
+        sum = sum + int(gm.history[k])
+    }
+    if hlen <= 0 { << false }
+    gm.avg_val = i32(sum / hlen)
+    gm.sample_total = gm.sample_total + u32(1)
+    << true
+}
+
+
+// ===== v0.56.0 Pillar 4B: 8-Step Validation-Guarded SurfaceStepperWizard & 64-Point SurfaceSparklineChart =====
+
+pub struct SurfaceStepperStep {
+    pub active bool
+    pub required bool
+    pub state u8
+    pub next_override i8
+    pub step_id u16
+    pub pad0 u16
+    pub title_tag4 u32
+}
+
+pub struct SurfaceStepperWizard {
+    pub profile u8
+    pub step_count u8
+    pub current_idx u8
+    pub nav_depth u8
+    pub completed bool
+    pub pad0 u8
+    pub progress_permille u16
+    pub guard_rejects u32
+    pub nav_ops u32
+    pub nav_stack [8]u8
+    pub steps [8]SurfaceStepperStep
+}
+
+pub fn stepper_step_zero() SurfaceStepperStep {
+    << SurfaceStepperStep{
+        active: false,
+        required: true,
+        state: STEPPER_STATE_PENDING,
+        next_override: i8(-1),
+        step_id: u16(0),
+        pad0: u16(0),
+        title_tag4: u32(0)
+    }
+}
+
+pub fn stepper_wizard_zero() SurfaceStepperWizard {
+    << SurfaceStepperWizard{
+        profile: PROFILE_SERVER,
+        step_count: u8(0),
+        current_idx: u8(0),
+        nav_depth: u8(0),
+        completed: false,
+        pad0: u8(0),
+        progress_permille: u16(0),
+        guard_rejects: u32(0),
+        nav_ops: u32(0),
+        nav_stack: [8]u8{},
+        steps: [8]SurfaceStepperStep{}
+    }
+}
+
+pub fn stepper_wizard_init(sw $&SurfaceStepperWizard, profile u8, step_count u8) bool {
+    sw.profile = PROFILE_SERVER
+    sw.step_count = u8(0)
+    sw.current_idx = u8(0)
+    sw.nav_depth = u8(0)
+    sw.completed = false
+    sw.progress_permille = u16(0)
+    sw.guard_rejects = u32(0)
+    sw.nav_ops = u32(0)
+    for i in 0:STEPPER_MAX_STEPS {
+        sw.nav_stack[i] = u8(0)
+        sw.steps[i] = stepper_step_zero()
+    }
+    if (profile != PROFILE_EMBEDDED && profile != PROFILE_MOBILE && profile != PROFILE_DESKTOP) ||
+       step_count < u8(2) || int(step_count) > STEPPER_MAX_STEPS {
+        << false
+    }
+    sw.profile = profile
+    sw.step_count = step_count
+    for k in 0:int(step_count) {
+        sw.steps[k].active = true
+        sw.steps[k].step_id = u16(k + 1)
+    }
+    sw.steps[0].state = STEPPER_STATE_ACTIVE
+    << true
+}
+
+pub fn stepper_wizard_configure_step(sw $&SurfaceStepperWizard, idx u8, step_id u16, required bool, next_override i8, title_tag4 u32) bool {
+    if sw.profile == PROFILE_SERVER || idx >= sw.step_count || step_id == u16(0) {
+        << false
+    }
+    if next_override != i8(-1) {
+        if int(next_override) <= int(idx) || int(next_override) >= int(sw.step_count) {
+            << false
+        }
+    }
+    i := int(idx)
+    sw.steps[i].step_id = step_id
+    sw.steps[i].required = required
+    sw.steps[i].next_override = next_override
+    sw.steps[i].title_tag4 = title_tag4
+    << true
+}
+
+pub fn stepper_wizard_set_valid(sw $&SurfaceStepperWizard, idx u8, valid bool) bool {
+    if sw.profile == PROFILE_SERVER || idx >= sw.step_count {
+        << false
+    }
+    i := int(idx)
+    if valid {
+        sw.steps[i].state = STEPPER_STATE_VALID
+    } else {
+        sw.steps[i].state = STEPPER_STATE_ERROR
+    }
+    << true
+}
+
+pub fn stepper_wizard_advance(sw $&SurfaceStepperWizard) bool {
+    if sw.profile == PROFILE_SERVER || sw.step_count < u8(2) || sw.completed {
+        << false
+    }
+    cur := int(sw.current_idx)
+    if sw.steps[cur].required && sw.steps[cur].state != STEPPER_STATE_VALID {
+        sw.guard_rejects = sw.guard_rejects + u32(1)
+        << false
+    }
+    if !sw.steps[cur].required && sw.steps[cur].state == STEPPER_STATE_ACTIVE {
+        sw.steps[cur].state = STEPPER_STATE_VALID
+    }
+    if cur + 1 >= int(sw.step_count) {
+        sw.completed = true
+        sw.progress_permille = u16(1000)
+        sw.nav_ops = sw.nav_ops + u32(1)
+        << true
+    }
+    $nxt := cur + 1
+    if sw.steps[cur].next_override >= i8(0) {
+        nxt = int(sw.steps[cur].next_override)
+    }
+    if nxt <= cur || nxt >= int(sw.step_count) {
+        << false
+    }
+    if int(sw.nav_depth) < STEPPER_MAX_STEPS {
+        sw.nav_stack[int(sw.nav_depth)] = sw.current_idx
+        sw.nav_depth = sw.nav_depth + u8(1)
+    }
+    for sk in (cur + 1):nxt {
+        sw.steps[sk].state = STEPPER_STATE_SKIPPED
+    }
+    sw.current_idx = u8(nxt)
+    if sw.steps[nxt].state != STEPPER_STATE_VALID {
+        sw.steps[nxt].state = STEPPER_STATE_ACTIVE
+    }
+    denom := int(sw.step_count) - 1
+    if denom <= 0 {
+        sw.progress_permille = u16(1000)
+    } else {
+        $den := denom
+        if den == 0 { den = 1 }
+        sw.progress_permille = u16((nxt * 1000) / den)
+    }
+    sw.nav_ops = sw.nav_ops + u32(1)
+    << true
+}
+
+pub fn stepper_wizard_back(sw $&SurfaceStepperWizard) bool {
+    if sw.profile == PROFILE_SERVER || sw.nav_depth == u8(0) {
+        << false
+    }
+    sw.nav_depth = sw.nav_depth - u8(1)
+    prev := int(sw.nav_stack[int(sw.nav_depth)])
+    cur := int(sw.current_idx)
+    for k in (prev + 1):(cur + 1) {
+        if k < int(sw.step_count) && sw.steps[k].state == STEPPER_STATE_SKIPPED {
+            sw.steps[k].state = STEPPER_STATE_PENDING
+        }
+    }
+    sw.completed = false
+    sw.current_idx = u8(prev)
+    sw.steps[prev].state = STEPPER_STATE_ACTIVE
+    denom := int(sw.step_count) - 1
+    if denom <= 0 {
+        sw.progress_permille = u16(0)
+    } else {
+        $den := denom
+        if den == 0 { den = 1 }
+        sw.progress_permille = u16((prev * 1000) / den)
+    }
+    sw.nav_ops = sw.nav_ops + u32(1)
+    << true
+}
+
+pub struct SurfaceSparklineChart {
+    pub profile u8
+    pub head u8
+    pub len u8
+    pub band_state u8
+    pub in_band_count u8
+    pub pad0 u8
+    pub last_norm_permille u16
+    pub band_low i32
+    pub band_high i32
+    pub min_val i32
+    pub max_val i32
+    pub first_val i32
+    pub last_val i32
+    pub delta_val i32
+    pub sample_total u32
+    pub points [64]i32
+}
+
+pub fn sparkline_chart_zero() SurfaceSparklineChart {
+    << SurfaceSparklineChart{
+        profile: PROFILE_SERVER,
+        head: u8(0),
+        len: u8(0),
+        band_state: SPARKLINE_BAND_IN,
+        in_band_count: u8(0),
+        pad0: u8(0),
+        last_norm_permille: u16(0),
+        band_low: i32(0),
+        band_high: i32(0),
+        min_val: i32(0),
+        max_val: i32(0),
+        first_val: i32(0),
+        last_val: i32(0),
+        delta_val: i32(0),
+        sample_total: u32(0),
+        points: [64]i32{}
+    }
+}
+
+pub fn sparkline_chart_init(sp $&SurfaceSparklineChart, profile u8, band_low i32, band_high i32) bool {
+    sp.profile = PROFILE_SERVER
+    sp.head = u8(0)
+    sp.len = u8(0)
+    sp.band_state = SPARKLINE_BAND_IN
+    sp.in_band_count = u8(0)
+    sp.last_norm_permille = u16(0)
+    sp.band_low = i32(0)
+    sp.band_high = i32(0)
+    sp.min_val = i32(0)
+    sp.max_val = i32(0)
+    sp.first_val = i32(0)
+    sp.last_val = i32(0)
+    sp.delta_val = i32(0)
+    sp.sample_total = u32(0)
+    for i in 0:SPARKLINE_CAP {
+        sp.points[i] = i32(0)
+    }
+    if (profile != PROFILE_EMBEDDED && profile != PROFILE_MOBILE && profile != PROFILE_DESKTOP) || band_high <= band_low {
+        << false
+    }
+    sp.profile = profile
+    sp.band_low = band_low
+    sp.band_high = band_high
+    << true
+}
+
+pub fn sparkline_chart_push(sp $&SurfaceSparklineChart, val i32) bool {
+    if sp.profile == PROFILE_SERVER || sp.band_high <= sp.band_low {
+        << false
+    }
+    slot := int(sp.head)
+    sp.points[slot] = val
+    sp.head = u8((slot + 1) % SPARKLINE_CAP)
+    if int(sp.len) < SPARKLINE_CAP {
+        sp.len = sp.len + u8(1)
+    }
+    n := int(sp.len)
+    oldest := (int(sp.head) + SPARKLINE_CAP - n) % SPARKLINE_CAP
+    sp.first_val = sp.points[oldest]
+    sp.last_val = val
+    sp.delta_val = val - sp.first_val
+    $mn := val
+    $mx := val
+    $inb := 0
+    for k in 0:n {
+        p := sp.points[(oldest + k) % SPARKLINE_CAP]
+        if p < mn { mn = p }
+        if p > mx { mx = p }
+        if p >= sp.band_low && p <= sp.band_high {
+            inb = inb + 1
+        }
+    }
+    sp.min_val = mn
+    sp.max_val = mx
+    sp.in_band_count = u8(inb)
+    if val < sp.band_low {
+        sp.band_state = SPARKLINE_BAND_LOW
+    } else if val > sp.band_high {
+        sp.band_state = SPARKLINE_BAND_HIGH
+    } else {
+        sp.band_state = SPARKLINE_BAND_IN
+    }
+    span := int(mx) - int(mn)
+    if span <= 0 {
+        sp.last_norm_permille = u16(500)
+    } else {
+        $sp_div := span
+        if sp_div == 0 { sp_div = 1 }
+        sp.last_norm_permille = u16(((int(val) - int(mn)) * 1000) / sp_div)
+    }
+    sp.sample_total = sp.sample_total + u32(1)
+    << true
+}
+
+pub fn sparkline_chart_normalize_at(sp &SurfaceSparklineChart, logical_idx u8, plot_h u16, out_y_px $&u16) bool {
+    *out_y_px = u16(0)
+    n := int(sp.len)
+    if sp.profile == PROFILE_SERVER || n <= 0 || int(logical_idx) >= n || plot_h == u16(0) {
+        << false
+    }
+    oldest := (int(sp.head) + SPARKLINE_CAP - n) % SPARKLINE_CAP
+    v := sp.points[(oldest + int(logical_idx)) % SPARKLINE_CAP]
+    span := int(sp.max_val) - int(sp.min_val)
+    $pm := 500
+    if span > 0 {
+        pm = ((int(v) - int(sp.min_val)) * 1000) / span
+    }
+    *out_y_px = u16(int(plot_h) - ((pm * int(plot_h)) / 1000))
+    << true
+}
+
+
+// ===== v0.57.0 Pillar 4B: SurfaceAccordionStack & SurfaceColorPicker =====
+// Zero-heap, zero-float, zero-coupled cross-platform primitives:
+//   - 8-section single/multi-expand disclosure accordion with locked/disabled guards,
+//   - Pure-integer HSV (0..359 deg, 0..1000 permille) <-> sRGB8888, #RRGGBB/#RRGGBBAA
+//     hex codec, WCAG 2.1 relative-luminance contrast-ratio permille, and 8-slot MRU swatch ring,
+//   - Headless PROFILE_SERVER strictly fail-closed (0 VRAM).
+
+pub struct SurfaceAccordionSection {
+    pub present bool
+    pub expanded bool
+    pub locked bool
+    pub disabled bool
+    pub header_h u16
+    pub content_h u16
+    pub section_id u32
+}
+
+pub struct SurfaceAccordionStack {
+    pub profile u8
+    pub mode u8
+    pub count u8
+    pub focus_idx u8
+    pub open_mask u8
+    pub pad0 u8
+    pub total_height_px u16
+    pub toggle_count u32
+    pub sections [8]SurfaceAccordionSection
+}
+
+fn accordion_recompute_metrics(ac $&SurfaceAccordionStack) {
+    $mask := 0
+    $th := 0
+    n := int(ac.count)
+    for i in 0:n {
+        if ac.sections[i].present {
+            th = th + int(ac.sections[i].header_h)
+            if ac.sections[i].expanded {
+                mask = mask | (1 << i)
+                th = th + int(ac.sections[i].content_h)
+            }
+        }
+    }
+    if th > 65535 { th = 65535 }
+    ac.open_mask = u8(mask)
+    ac.total_height_px = u16(th)
+}
+
+pub fn accordion_stack_zero() SurfaceAccordionStack {
+    << SurfaceAccordionStack{
+        profile: PROFILE_SERVER,
+        mode: ACCORDION_MODE_SINGLE,
+        count: u8(0),
+        focus_idx: u8(0),
+        open_mask: u8(0),
+        pad0: u8(0),
+        total_height_px: u16(0),
+        toggle_count: u32(0),
+        sections: [8]SurfaceAccordionSection{}
+    }
+}
+
+pub fn accordion_stack_init(ac $&SurfaceAccordionStack, profile u8, mode u8) bool {
+    ac.profile = profile
+    ac.mode = mode
+    ac.count = u8(0)
+    ac.focus_idx = u8(0)
+    ac.open_mask = u8(0)
+    ac.pad0 = u8(0)
+    ac.total_height_px = u16(0)
+    ac.toggle_count = u32(0)
+    for i in 0:ACCORDION_MAX_SECTIONS {
+        ac.sections[i].present = false
+        ac.sections[i].expanded = false
+        ac.sections[i].locked = false
+        ac.sections[i].disabled = false
+        ac.sections[i].header_h = u16(0)
+        ac.sections[i].content_h = u16(0)
+        ac.sections[i].section_id = u32(0)
+    }
+    if profile == PROFILE_SERVER || (mode != ACCORDION_MODE_SINGLE && mode != ACCORDION_MODE_MULTI) {
+        << false
+    }
+    << true
+}
+
+pub fn accordion_stack_add_section(ac $&SurfaceAccordionStack, section_id u32, header_h u16, content_h u16, expanded bool, locked bool, disabled bool) bool {
+    n := int(ac.count)
+    if ac.profile == PROFILE_SERVER || n >= ACCORDION_MAX_SECTIONS || section_id == u32(0) || header_h == u16(0) {
+        << false
+    }
+    if disabled && expanded {
+        << false
+    }
+    if ac.mode == ACCORDION_MODE_SINGLE && expanded {
+        for k in 0:n {
+            if !ac.sections[k].locked {
+                ac.sections[k].expanded = false
+            }
+        }
+    }
+    ac.sections[n].present = true
+    ac.sections[n].expanded = expanded
+    ac.sections[n].locked = locked
+    ac.sections[n].disabled = disabled
+    ac.sections[n].header_h = header_h
+    ac.sections[n].content_h = content_h
+    ac.sections[n].section_id = section_id
+    ac.count = u8(n + 1)
+    accordion_recompute_metrics(ac)
+    << true
+}
+
+pub fn accordion_stack_toggle(ac $&SurfaceAccordionStack, idx u8) bool {
+    i := int(idx)
+    n := int(ac.count)
+    if ac.profile == PROFILE_SERVER || i < 0 || i >= n || !ac.sections[i].present ||
+       ac.sections[i].disabled || ac.sections[i].locked {
+        << false
+    }
+    next_exp := !ac.sections[i].expanded
+    if ac.mode == ACCORDION_MODE_SINGLE && next_exp {
+        for k in 0:n {
+            if k != i && !ac.sections[k].locked {
+                ac.sections[k].expanded = false
+            }
+        }
+    }
+    ac.sections[i].expanded = next_exp
+    ac.focus_idx = idx
+    ac.toggle_count = ac.toggle_count + u32(1)
+    accordion_recompute_metrics(ac)
+    << true
+}
+
+pub fn accordion_stack_hit_header(ac &SurfaceAccordionStack, y_px u16, out_idx $&u8) bool {
+    *out_idx = u8(0)
+    n := int(ac.count)
+    if ac.profile == PROFILE_SERVER || n <= 0 {
+        << false
+    }
+    y := int(y_px)
+    $cur_y := 0
+    for i in 0:n {
+        if ac.sections[i].present {
+            hh := int(ac.sections[i].header_h)
+            if y >= cur_y && y < cur_y + hh {
+                if ac.sections[i].disabled {
+                    << false
+                }
+                *out_idx = u8(i)
+                << true
+            }
+            cur_y = cur_y + hh
+            if ac.sections[i].expanded {
+                cur_y = cur_y + int(ac.sections[i].content_h)
+            }
+        }
+    }
+    << false
+}
+
+pub struct SurfaceColorPicker {
+    pub profile u8
+    pub r u8
+    pub g u8
+    pub b u8
+    pub a u8
+    pub swatch_count u8
+    pub swatch_head u8
+    pub pad0 u8
+    pub hue_deg u16
+    pub sat_pm u16
+    pub val_pm u16
+    pub contrast_pm u16
+    pub rgba_packed u32
+    pub bg_rgba u32
+    pub swatches [8]u32
+}
+
+pub fn color_picker_zero() SurfaceColorPicker {
+    << SurfaceColorPicker{
+        profile: PROFILE_SERVER,
+        r: u8(0),
+        g: u8(0),
+        b: u8(0),
+        a: u8(0),
+        swatch_count: u8(0),
+        swatch_head: u8(0),
+        pad0: u8(0),
+        hue_deg: u16(0),
+        sat_pm: u16(0),
+        val_pm: u16(0),
+        contrast_pm: u16(0),
+        rgba_packed: u32(0),
+        bg_rgba: u32(0),
+        swatches: [8]u32{}
+    }
+}
+
+pub fn color_pack_rgba8(r u8, g u8, b u8, a u8) u32 {
+    << (u32(r) << u32(24)) | (u32(g) << u32(16)) | (u32(b) << u32(8)) | u32(a)
+}
+
+pub fn color_hsv_to_rgb8(hue_deg u16, sat_pm u16, val_pm u16, out_r $&u8, out_g $&u8, out_b $&u8) bool {
+    *out_r = u8(0)
+    *out_g = u8(0)
+    *out_b = u8(0)
+    if hue_deg > u16(359) || sat_pm > u16(1000) || val_pm > u16(1000) {
+        << false
+    }
+    v255 := (int(val_pm) * 255 + 500) / 1000
+    if sat_pm == u16(0) {
+        *out_r = u8(v255)
+        *out_g = u8(v255)
+        *out_b = u8(v255)
+        << true
+    }
+    sec := int(hue_deg) / 60
+    rem := int(hue_deg) % 60
+    s := int(sat_pm)
+    p := (v255 * (1000 - s) + 500) / 1000
+    q := (v255 * (60000 - s * rem) + 30000) / 60000
+    t := (v255 * (60000 - s * (60 - rem)) + 30000) / 60000
+    if sec == 0 {
+        *out_r = u8(v255)
+        *out_g = u8(t)
+        *out_b = u8(p)
+    } else if sec == 1 {
+        *out_r = u8(q)
+        *out_g = u8(v255)
+        *out_b = u8(p)
+    } else if sec == 2 {
+        *out_r = u8(p)
+        *out_g = u8(v255)
+        *out_b = u8(t)
+    } else if sec == 3 {
+        *out_r = u8(p)
+        *out_g = u8(q)
+        *out_b = u8(v255)
+    } else if sec == 4 {
+        *out_r = u8(t)
+        *out_g = u8(p)
+        *out_b = u8(v255)
+    } else {
+        *out_r = u8(v255)
+        *out_g = u8(p)
+        *out_b = u8(q)
+    }
+    << true
+}
+
+pub fn color_rgb8_to_hsv(r u8, g u8, b u8, out_hue $&u16, out_sat $&u16, out_val $&u16) {
+    ri := int(r)
+    gi := int(g)
+    bi := int(b)
+    $mx := ri
+    if gi > mx { mx = gi }
+    if bi > mx { mx = bi }
+    $mn := ri
+    if gi < mn { mn = gi }
+    if bi < mn { mn = bi }
+    delta := mx - mn
+    *out_val = u16((mx * 1000 + 127) / 255)
+    if mx == 0 || delta == 0 {
+        *out_sat = u16(0)
+        *out_hue = u16(0)
+        <<
+    }
+    *out_sat = u16((delta * 1000 + (mx / 2)) / mx)
+    $h := 0
+    if mx == ri {
+        h = (60 * (gi - bi)) / delta
+    } else if mx == gi {
+        h = 120 + (60 * (bi - ri)) / delta
+    } else {
+        h = 240 + (60 * (ri - gi)) / delta
+    }
+    if h < 0 { h = h + 360 }
+    if h >= 360 { h = h - 360 }
+    *out_hue = u16(h)
+}
+
+fn color_srgb8_linear_100k(c u8) int {
+    x := int(c)
+    if x <= 10 {
+        << (x * 100000) / 3294
+    }
+    // Quadratic-corrected integer approximation of ((x/255 + 0.055)/1.055)^2.4 * 100000 in [0..100000]
+    num := x * 1000 + 14025
+    u := num / 269
+    << (u * u) / 10
+}
+
+pub fn color_wcag_contrast_permille(fg_rgba u32, bg_rgba u32) u16 {
+    fr := u8((fg_rgba >> u32(24)) & u32(255))
+    fg := u8((fg_rgba >> u32(16)) & u32(255))
+    fb := u8((fg_rgba >> u32(8)) & u32(255))
+    br := u8((bg_rgba >> u32(24)) & u32(255))
+    bg := u8((bg_rgba >> u32(16)) & u32(255))
+    bb := u8((bg_rgba >> u32(8)) & u32(255))
+    lf := (2126 * color_srgb8_linear_100k(fr) + 7152 * color_srgb8_linear_100k(fg) + 722 * color_srgb8_linear_100k(fb)) / 10000
+    lb := (2126 * color_srgb8_linear_100k(br) + 7152 * color_srgb8_linear_100k(bg) + 722 * color_srgb8_linear_100k(bb)) / 10000
+    $hi := lf
+    $lo := lb
+    if lb > lf {
+        hi = lb
+        lo = lf
+    }
+    lo_d := lo + 5000
+    if lo_d <= 0 { << u16(21000) }
+    ratio := ((hi + 5000) * 1000) / lo_d
+    if ratio > 21000 { << u16(21000) }
+    if ratio < 1000 { << u16(1000) }
+    << u16(ratio)
+}
+
+pub fn color_picker_init(cp $&SurfaceColorPicker, profile u8, bg_rgba u32) bool {
+    cp.profile = profile
+    cp.r = u8(255)
+    cp.g = u8(255)
+    cp.b = u8(255)
+    cp.a = u8(255)
+    cp.swatch_count = u8(0)
+    cp.swatch_head = u8(0)
+    cp.pad0 = u8(0)
+    cp.hue_deg = u16(0)
+    cp.sat_pm = u16(0)
+    cp.val_pm = u16(1000)
+    cp.rgba_packed = u32(0xffffffff)
+    cp.bg_rgba = bg_rgba
+    cp.contrast_pm = u16(0)
+    for i in 0:COLOR_SWATCH_CAP {
+        cp.swatches[i] = u32(0)
+    }
+    if profile == PROFILE_SERVER {
+        cp.rgba_packed = u32(0)
+        << false
+    }
+    cp.contrast_pm = color_wcag_contrast_permille(cp.rgba_packed, bg_rgba)
+    << true
+}
+
+pub fn color_picker_set_hsva(cp $&SurfaceColorPicker, hue_deg u16, sat_pm u16, val_pm u16, alpha u8) bool {
+    if cp.profile == PROFILE_SERVER {
+        << false
+    }
+    $r := u8(0)
+    $g := u8(0)
+    $b := u8(0)
+    if !color_hsv_to_rgb8(hue_deg, sat_pm, val_pm, $&r, $&g, $&b) {
+        << false
+    }
+    cp.hue_deg = hue_deg
+    cp.sat_pm = sat_pm
+    cp.val_pm = val_pm
+    cp.r = r
+    cp.g = g
+    cp.b = b
+    cp.a = alpha
+    cp.rgba_packed = color_pack_rgba8(r, g, b, alpha)
+    cp.contrast_pm = color_wcag_contrast_permille(cp.rgba_packed, cp.bg_rgba)
+    << true
+}
+
+fn color_hex_nibble(ch int) int {
+    if ch >= 48 && ch <= 57 { << ch - 48 }
+    if ch >= 65 && ch <= 70 { << ch - 55 }
+    if ch >= 97 && ch <= 102 { << ch - 87 }
+    << -1
+}
+
+fn color_hex_byte(s &string, idx int, out_b $&u8) bool {
+    hi := color_hex_nibble(int(s[idx]) & 255)
+    lo := color_hex_nibble(int(s[idx + 1]) & 255)
+    if hi < 0 || lo < 0 {
+        *out_b = u8(0)
+        << false
+    }
+    *out_b = u8((hi << 4) | lo)
+    << true
+}
+
+pub fn color_picker_parse_hex(cp $&SurfaceColorPicker, hex_str &string) bool {
+    if cp.profile == PROFILE_SERVER {
+        << false
+    }
+    if (hex_str.len != 7 && hex_str.len != 9) || (int(hex_str[0]) & 255) != 35 {
+        << false
+    }
+    $r := u8(0)
+    $g := u8(0)
+    $b := u8(0)
+    $a := u8(255)
+    if !color_hex_byte(hex_str, 1, $&r) || !color_hex_byte(hex_str, 3, $&g) || !color_hex_byte(hex_str, 5, $&b) {
+        << false
+    }
+    if hex_str.len == 9 && !color_hex_byte(hex_str, 7, $&a) {
+        << false
+    }
+    $h := u16(0)
+    $s := u16(0)
+    $v := u16(0)
+    color_rgb8_to_hsv(r, g, b, $&h, $&s, $&v)
+    cp.r = r
+    cp.g = g
+    cp.b = b
+    cp.a = a
+    cp.hue_deg = h
+    cp.sat_pm = s
+    cp.val_pm = v
+    cp.rgba_packed = color_pack_rgba8(r, g, b, a)
+    cp.contrast_pm = color_wcag_contrast_permille(cp.rgba_packed, cp.bg_rgba)
+    << true
+}
+
+pub fn color_picker_commit_swatch(cp $&SurfaceColorPicker) bool {
+    if cp.profile == PROFILE_SERVER {
+        << false
+    }
+    n := int(cp.swatch_count)
+    for k in 0:n {
+        if cp.swatches[k] == cp.rgba_packed {
+            << true
+        }
+    }
+    slot := int(cp.swatch_head)
+    cp.swatches[slot] = cp.rgba_packed
+    cp.swatch_head = u8((slot + 1) % COLOR_SWATCH_CAP)
+    if n < COLOR_SWATCH_CAP {
+        cp.swatch_count = u8(n + 1)
+    }
+    << true
+}

@@ -5,8 +5,103 @@
 #xuos/sysd
 #xuos/compositor
 
-const MAX_COMP_CLIENTS = 8
-const MAX_COMP_SURFACES = 8
+const MAX_COMP_CLIENTS = 12
+const MAX_COMP_SURFACES = 12
+const DESKTOP_MENUBAR_H = 28
+const DESKTOP_DOCK_W = 88
+
+static $g_shell_ov_x int = 0
+static $g_shell_ov_y int = 0
+static $g_shell_ov_w int = 0
+static $g_shell_ov_h int = 0
+
+fn shell_overlay_get() compositor.Rect {
+    unsafe { << compositor.rect_new(g_shell_ov_x, g_shell_ov_y, g_shell_ov_w, g_shell_ov_h) }
+}
+
+fn shell_overlay_clear() compositor.Rect {
+    unsafe {
+        old := compositor.rect_new(g_shell_ov_x, g_shell_ov_y, g_shell_ov_w, g_shell_ov_h)
+        g_shell_ov_x = 0
+        g_shell_ov_y = 0
+        g_shell_ov_w = 0
+        g_shell_ov_h = 0
+        << old
+    }
+}
+
+fn shell_overlay_set(r compositor.Rect) {
+    unsafe {
+        g_shell_ov_x = r.x
+        g_shell_ov_y = r.y
+        g_shell_ov_w = r.w
+        g_shell_ov_h = r.h
+    }
+}
+
+fn has_desktop_shell_surface(surfs &[MAX_COMP_SURFACES]ClientSurface) bool {
+    for i in 0:MAX_COMP_SURFACES {
+        if surfs[i].active && surfs[i].visible && surfs[i].surface_id == u32(701) {
+            << true
+        }
+    }
+    << false
+}
+
+fn client_owns_desktop_shell(surfs &[MAX_COMP_SURFACES]ClientSurface, ci int) bool {
+    for i in 0:MAX_COMP_SURFACES {
+        if surfs[i].active && surfs[i].client_slot == ci && surfs[i].surface_id == u32(701) {
+            << true
+        }
+    }
+    << false
+}
+
+fn find_surface_by_id(surfs &[MAX_COMP_SURFACES]ClientSurface, sid u32) int {
+    for i in 0:MAX_COMP_SURFACES {
+        if surfs[i].active && surfs[i].surface_id == sid {
+            << i
+        }
+    }
+    << -1
+}
+
+fn max_app_z_band(surfs &[MAX_COMP_SURFACES]ClientSurface, exclude_idx int, visible_only bool, pinned_band bool) int {
+    $mz := 9
+    $hi := 999
+    if pinned_band {
+        mz = 999
+        hi = 1999
+    }
+    for i in 0:MAX_COMP_SURFACES {
+        if i != exclude_idx && surfs[i].active && surfs[i].surface_id != u32(701) && surfs[i].surface_id != u32(777) && surfs[i].pinned == pinned_band {
+            if !visible_only || (surfs[i].visible && !surfs[i].minimized) {
+                if surfs[i].z > mz && surfs[i].z < hi {
+                    mz = surfs[i].z
+                }
+            }
+        }
+    }
+    << mz
+}
+
+fn max_app_z(surfs &[MAX_COMP_SURFACES]ClientSurface, exclude_idx int, visible_only bool) int {
+    << max_app_z_band(surfs, exclude_idx, visible_only, false)
+}
+
+fn top_visible_app_idx(surfs &[MAX_COMP_SURFACES]ClientSurface) int {
+    $best_i := -1
+    $best_z := -2147483647
+    for i in 0:MAX_COMP_SURFACES {
+        if surfs[i].active && surfs[i].visible && !surfs[i].minimized && surfs[i].surface_id != u32(701) && surfs[i].surface_id != u32(777) {
+            if surfs[i].z >= best_z {
+                best_z = surfs[i].z
+                best_i = i
+            }
+        }
+    }
+    << best_i
+}
 
 static $g_comp_w int = 1280
 static $g_comp_h int = 800
@@ -38,6 +133,8 @@ struct ClientConn {
 struct ClientSurface {
     active bool
     visible bool
+    minimized bool
+    pinned bool
     ro_enforced bool
     client_slot int
     surface_id u32
@@ -68,6 +165,8 @@ fn empty_surface() ClientSurface {
     << ClientSurface{
         active: false,
         visible: false,
+        minimized: false,
+        pinned: false,
         ro_enforced: false,
         client_slot: -1,
         surface_id: u32(0),
@@ -103,6 +202,8 @@ fn release_surface_slot(s $&ClientSurface) {
     }
     s.active = false
     s.visible = false
+    s.minimized = false
+    s.pinned = false
     s.ro_enforced = false
     s.client_slot = -1
     s.surface_id = u32(0)
@@ -141,7 +242,7 @@ fn find_or_alloc_surface(surfs $&[MAX_COMP_SURFACES]ClientSurface, sid u32) int 
 fn composite_clipped_present(
     ds $&compositor.DisplaySession,
     dt $&compositor.DamageTracker,
-    surfs &[8]ClientSurface,
+    surfs &[MAX_COMP_SURFACES]ClientSurface,
     clip_in compositor.Rect,
     cursor_x int,
     cursor_y int,
@@ -159,13 +260,15 @@ fn composite_clipped_present(
     if clip.w <= 0 || clip.h <= 0 {
         << true
     }
+    protect_menubar := has_desktop_shell_surface(surfs)
+    safe_r := compositor.rect_new(DESKTOP_DOCK_W, DESKTOP_MENUBAR_H, cw - DESKTOP_DOCK_W, ch - DESKTOP_MENUBAR_H)
     compositor.fb_fill_rect(ds.fb_va, cw, cw, ch, clip, u32(0xFF0A090D))
-    $used := [8]u8{}
+    $used := [MAX_COMP_SURFACES]u8{}
     for step in 0:MAX_COMP_SURFACES {
         $best_i := -1
         $best_z := 2147483647
         for i in 0:MAX_COMP_SURFACES {
-            if used[i] == u8(0) && surfs[i].active && surfs[i].visible && surfs[i].vmo_va != u64(0) {
+            if used[i] == u8(0) && surfs[i].active && surfs[i].visible && !surfs[i].minimized && surfs[i].vmo_va != u64(0) {
                 if surfs[i].z < best_z {
                     best_z = surfs[i].z
                     best_i = i
@@ -175,10 +278,28 @@ fn composite_clipped_present(
         if best_i < 0 { <- }
         used[best_i] = u8(1)
         s := &surfs[best_i]
+        $s_clip := clip
+        if protect_menubar && s.surface_id != u32(701) && s.surface_id != u32(777) {
+            s_clip = compositor.rect_intersect(&s_clip, &safe_r)
+            if s_clip.w <= 0 || s_clip.h <= 0 { -> }
+        }
         if s.alpha == u8(255) && !s.alpha_blend {
-            compositor.fb_blit_vmo_clipped(ds.fb_va, cw, cw, ch, s.vmo_va, s.vmo_bytes, s.buf_w, s.buf_h, s.bounds.x, s.bounds.y, clip)
+            compositor.fb_blit_vmo_clipped(ds.fb_va, cw, cw, ch, s.vmo_va, s.vmo_bytes, s.buf_w, s.buf_h, s.bounds.x, s.bounds.y, s_clip)
         } else {
-            compositor.fb_blit_vmo_clipped_alpha(ds.fb_va, cw, cw, ch, s.vmo_va, s.vmo_bytes, s.buf_w, s.buf_h, s.bounds.x, s.bounds.y, clip, s.alpha)
+            compositor.fb_blit_vmo_clipped_alpha(ds.fb_va, cw, cw, ch, s.vmo_va, s.vmo_bytes, s.buf_w, s.buf_h, s.bounds.x, s.bounds.y, s_clip, s.alpha)
+        }
+    }
+    if protect_menubar {
+        ov := shell_overlay_get()
+        if ov.w > 0 && ov.h > 0 {
+            s701 := find_surface_by_id(surfs, u32(701))
+            if s701 >= 0 && surfs[s701].visible && surfs[s701].vmo_va != u64(0) {
+                ov_clip := compositor.rect_intersect(&clip, &ov)
+                if ov_clip.w > 0 && ov_clip.h > 0 {
+                    sd := &surfs[s701]
+                    compositor.fb_blit_vmo_clipped(ds.fb_va, cw, cw, ch, sd.vmo_va, sd.vmo_bytes, sd.buf_w, sd.buf_h, sd.bounds.x, sd.bounds.y, ov_clip)
+                }
+            }
         }
     }
     if cursor_shape > u32(0) {
@@ -192,7 +313,7 @@ fn composite_clipped_present(
     << compositor.display_commit_direct(ds, dt)
 }
 
-fn composite_and_present(ds $&compositor.DisplaySession, dt $&compositor.DamageTracker, surfs &[8]ClientSurface) bool {
+fn composite_and_present(ds $&compositor.DisplaySession, dt $&compositor.DamageTracker, surfs &[MAX_COMP_SURFACES]ClientSurface) bool {
     $dummy_sc := u32(0)
     $dummy_lr := u32(0)
     << composite_clipped_present(ds, dt, surfs, compositor.rect_new(0, 0, comp_w(), comp_h()), 0, 0, u32(0), $&dummy_sc, $&dummy_lr)
@@ -228,10 +349,17 @@ fn send_ack_with_fence(cli_h int, tag int, own_pid u32, role u32, scan_mode u32,
 }
 
 fn hit_test_surfaces(surfs &[MAX_COMP_SURFACES]ClientSurface, px int, py int) int {
+    if has_desktop_shell_surface(surfs) {
+        ov := shell_overlay_get()
+        if ov.w > 0 && ov.h > 0 && px >= ov.x && px < ov.x + ov.w && py >= ov.y && py < ov.y + ov.h {
+            s701 := find_surface_by_id(surfs, u32(701))
+            if s701 >= 0 { << s701 }
+        }
+    }
     $best_i := -1
     $best_z := -2147483647
     for i in 0:MAX_COMP_SURFACES {
-        if surfs[i].active && surfs[i].visible {
+        if surfs[i].active && surfs[i].visible && !surfs[i].minimized {
             b := surfs[i].bounds
             if px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h {
                 if surfs[i].z >= best_z {
@@ -257,6 +385,34 @@ fn send_surface_input(surfs $&[MAX_COMP_SURFACES]ClientSurface, sidx int, kind u
         << true
     }
     << false
+}
+
+fn switch_focus_to(surfs $&[MAX_COMP_SURFACES]ClientSurface, new_idx int, focus_sidx $&int, focus_sid $&u32, focus_switches $&u32, routed $&u32) {
+    if *focus_sidx == new_idx {
+        <<
+    }
+    if *focus_sidx >= 0 && surfs[*focus_sidx].active {
+        _ := send_surface_input(surfs, *focus_sidx, compositor.COMP_IN_FOCUS_LOST, i32(0), i32(0), i32(0), u32(0), routed)
+    }
+    *focus_sidx = new_idx
+    if new_idx >= 0 && surfs[new_idx].active {
+        *focus_sid = surfs[new_idx].surface_id
+        *focus_switches = *focus_switches + u32(1)
+        _ := send_surface_input(surfs, new_idx, compositor.COMP_IN_FOCUS_GAINED, i32(0), i32(0), i32(new_idx), u32(1), routed)
+    } else {
+        *focus_sid = u32(0)
+    }
+}
+
+fn fallback_focus_after_hide(surfs $&[MAX_COMP_SURFACES]ClientSurface, hidden_idx int, focus_sidx $&int, focus_sid $&u32, focus_switches $&u32, routed $&u32) {
+    if *focus_sidx != hidden_idx && *focus_sidx >= 0 {
+        <<
+    }
+    $nxt := top_visible_app_idx(surfs)
+    if nxt < 0 {
+        nxt = find_surface_by_id(surfs, u32(701))
+    }
+    switch_focus_to(surfs, nxt, focus_sidx, focus_sid, focus_switches, routed)
 }
 
 fn rd_raw_i32_le(buf &[256]u8, off int) i32 {
@@ -303,6 +459,9 @@ fn close_client_conn(ws_h int, conns $&[MAX_COMP_CLIENTS]ClientConn, surfs $&[MA
                     if by1 > ry1 { ry1 = by1 }
                 }
             }
+            if surfs[si].surface_id == u32(701) {
+                _ := shell_overlay_clear()
+            }
             if *focus_sidx == si {
                 *focus_sidx = -1
                 *focus_sid = u32(0)
@@ -317,7 +476,65 @@ fn close_client_conn(ws_h int, conns $&[MAX_COMP_CLIENTS]ClientConn, surfs $&[MA
     << compositor.rect_new(0, 0, 0, 0)
 }
 
+fn clamp_surface_pos(nx_in int, ny_in int, bw int, bh int, cw int, ch int, protect_shell bool, out_x $&int, out_y $&int) {
+    $min_x := 0
+    $min_y := 0
+    if protect_shell {
+        min_x = DESKTOP_DOCK_W
+        min_y = DESKTOP_MENUBAR_H
+    }
+    $keep_w := 160
+    if bw < keep_w { keep_w = bw }
+    $keep_h := 56
+    if bh < keep_h { keep_h = bh }
+    $max_x := cw - keep_w
+    if max_x < min_x { max_x = min_x }
+    $max_y := ch - keep_h
+    if max_y < min_y { max_y = min_y }
+    $nx := nx_in
+    $ny := ny_in
+    if nx < min_x { nx = min_x }
+    if nx > max_x { nx = max_x }
+    if ny < min_y { ny = min_y }
+    if ny > max_y { ny = max_y }
+    *out_x = nx
+    *out_y = ny
+}
+
+fn repaint_surface_move(
+    ds $&compositor.DisplaySession,
+    dt $&compositor.DamageTracker,
+    surfs &[MAX_COMP_SURFACES]ClientSurface,
+    old_b compositor.Rect,
+    new_b compositor.Rect,
+    cursor_x int,
+    cursor_y int,
+    cursor_shape u32,
+    scissored_commits $&u32,
+    last_clip_rows $&u32
+) {
+    disjoint := new_b.x >= old_b.x + old_b.w ||
+                old_b.x >= new_b.x + new_b.w ||
+                new_b.y >= old_b.y + old_b.h ||
+                old_b.y >= new_b.y + new_b.h
+    if !disjoint {
+        $ux0 := old_b.x
+        if new_b.x < ux0 { ux0 = new_b.x }
+        $uy0 := old_b.y
+        if new_b.y < uy0 { uy0 = new_b.y }
+        $ux1 := old_b.x + old_b.w
+        if new_b.x + new_b.w > ux1 { ux1 = new_b.x + new_b.w }
+        $uy1 := old_b.y + old_b.h
+        if new_b.y + new_b.h > uy1 { uy1 = new_b.y + new_b.h }
+        _ := composite_clipped_present(ds, dt, surfs, compositor.rect_new(ux0, uy0, ux1 - ux0, uy1 - uy0), cursor_x, cursor_y, cursor_shape, scissored_commits, last_clip_rows)
+    } else {
+        _ := composite_clipped_present(ds, dt, surfs, old_b, cursor_x, cursor_y, cursor_shape, scissored_commits, last_clip_rows)
+        _ := composite_clipped_present(ds, dt, surfs, new_b, cursor_x, cursor_y, cursor_shape, scissored_commits, last_clip_rows)
+    }
+}
+
 fn displayd_serve_loop() int {
+    _ := shell_overlay_clear()
     comp_init_size()
     cw := comp_w()
     ch := comp_h()
@@ -346,9 +563,9 @@ fn displayd_serve_loop() int {
     own_pid := dh.own_pid
     $sc := compositor.scene_new()
 
-    $conns := [8]ClientConn{}
+    $conns := [MAX_COMP_CLIENTS]ClientConn{}
     for i in 0:MAX_COMP_CLIENTS { conns[i] = empty_conn() }
-    $surfs := [8]ClientSurface{}
+    $surfs := [MAX_COMP_SURFACES]ClientSurface{}
     for i in 0:MAX_COMP_SURFACES { surfs[i] = empty_surface() }
 
     $aborted_fences := u32(0)
@@ -361,6 +578,15 @@ fn displayd_serve_loop() int {
     $cursor_x := cw / 2
     $cursor_y := ch / 2
     $cursor_shape := u32(0) // opt-in hidden by default to preserve COMPTEST pixels
+    $ptr_x := cw / 2
+    $ptr_y := ch / 2
+    $ptr_down := false
+    $last_down_sidx := -1
+    $last_down_x := cw / 2
+    $last_down_y := ch / 2
+    $drag_sidx := -1
+    $drag_off_x := 0
+    $drag_off_y := 0
     $scissored_commits := u32(0)
     $last_clip_rows := u32(0)
     $in_key_nonce := u32(1)
@@ -419,14 +645,13 @@ fn displayd_serve_loop() int {
                     }
                     if trc < 0 {
                         rep_r := close_client_conn(ws_h, $&conns, $&surfs, $&sc, ci, $&focus_sidx, $&focus_sid)
+                        if drag_sidx >= 0 && !surfs[drag_sidx].active { drag_sidx = -1 }
+                        if last_down_sidx >= 0 && !surfs[last_down_sidx].active { last_down_sidx = -1 }
+                        if focus_sidx < 0 && has_desktop_shell_surface(&surfs) {
+                            fallback_focus_after_hide($&surfs, -1, $&focus_sidx, $&focus_sid, $&focus_switches, $&routed_events)
+                        }
                         if rep_r.w > 0 && rep_r.h > 0 {
-                            $has_shell_bg := false
-                            for bsi in 0:MAX_COMP_SURFACES {
-                                if surfs[bsi].active && surfs[bsi].visible && surfs[bsi].surface_id == u32(701) {
-                                    has_shell_bg = true
-                                }
-                            }
-                            if has_shell_bg {
+                            if has_desktop_shell_surface(&surfs) {
                                 _ := composite_clipped_present($&ds, $&dt, &surfs, rep_r, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
                             }
                         }
@@ -456,10 +681,22 @@ fn displayd_serve_loop() int {
                         )
                         _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
                     } else if req.op == compositor.COMP_OP_ATTACH_VMO {
+                        $ax0 := int(req.dirty_x0)
+                        $ay0 := int(req.dirty_y0)
                         bw64 := i64(req.dirty_x1) - i64(req.dirty_x0)
                         bh64 := i64(req.dirty_y1) - i64(req.dirty_y0)
+                        if has_desktop_shell_surface(&surfs) && req.surface_id != u32(701) && req.surface_id != u32(777) {
+                            if ay0 < DESKTOP_MENUBAR_H { ay0 = DESKTOP_MENUBAR_H }
+                            if ax0 < DESKTOP_DOCK_W { ax0 = DESKTOP_DOCK_W }
+                        }
                         pages := int(req.vmo_gen)
                         $att_ok := false
+                        $rep_x0 := req.dirty_x0
+                        $rep_y0 := req.dirty_y0
+                        $rep_x1 := req.dirty_x1
+                        $rep_y1 := req.dirty_y1
+                        $had_vis := false
+                        $prev_vis_b := compositor.rect_new(0, 0, 0, 0)
                         sidx := find_or_alloc_surface($&surfs, req.surface_id)
                         own_slot_ok := sidx >= 0 && (!surfs[sidx].active || surfs[sidx].client_slot == ci)
                         size_ok := bw64 >= i64(1) && bw64 <= i64(cw) && bh64 >= i64(1) && bh64 <= i64(ch) &&
@@ -479,16 +716,24 @@ fn displayd_serve_loop() int {
                             }
                             if ro_ok && va_ro != u64(0) {
                                 if surfs[sidx].active {
+                                    if surfs[sidx].visible {
+                                        prev_vis_b = surfs[sidx].bounds
+                                        had_vis = true
+                                    }
+                                    if drag_sidx == sidx { drag_sidx = -1 }
+                                    if last_down_sidx == sidx { last_down_sidx = -1 }
                                     release_surface_slot($&surfs[sidx])
                                 }
                                 surfs[sidx] = ClientSurface{
                                     active: true,
                                     visible: false,
+                                    minimized: false,
+                                    pinned: false,
                                     ro_enforced: true,
                                     client_slot: ci,
                                     surface_id: req.surface_id,
                                     role: req.role,
-                                    bounds: compositor.rect_new(int(req.dirty_x0), int(req.dirty_y0), bw, bh),
+                                    bounds: compositor.rect_new(ax0, ay0, bw, bh),
                                     z: int(req.fence_seq),
                                     vmo_h: cap_h,
                                     vmo_va: va_ro,
@@ -508,6 +753,13 @@ fn displayd_serve_loop() int {
                                 cap_h = 0
                                 ro_enforced_cnt += 1
                                 att_ok = true
+                                rep_x0 = i32(ax0)
+                                rep_y0 = i32(ay0)
+                                rep_x1 = i32(ax0 + bw)
+                                rep_y1 = i32(ay0 + bh)
+                                if had_vis && has_desktop_shell_surface(&surfs) {
+                                    _ := composite_clipped_present($&ds, $&dt, &surfs, prev_vis_b, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                }
                             }
                         }
                         if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
@@ -518,10 +770,10 @@ fn displayd_serve_loop() int {
                             own_pid,
                             req.role,
                             req.scanout_mode,
-                            req.dirty_x0,
-                            req.dirty_y0,
-                            req.dirty_x1,
-                            req.dirty_y1,
+                            rep_x0,
+                            rep_y0,
+                            rep_x1,
+                            rep_y1,
                             ack_gen,
                             req.fence_seq
                         )
@@ -562,32 +814,49 @@ fn displayd_serve_loop() int {
                             )
                             _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &err_rep)
                         } else if sidx >= 0 && surfs[sidx].active && surfs[sidx].client_slot == ci {
-                            was_vis := surfs[sidx].visible
-                            surfs[sidx].visible = true
-                            surfs[sidx].last_fence_seq = u32(fseq)
-                            sb := surfs[sidx].bounds
-                            $commit_clip := sb
-                            if was_vis {
-                                $rw64 := i64(req.dirty_x1) - i64(req.dirty_x0)
-                                $rh64 := i64(req.dirty_y1) - i64(req.dirty_y0)
-                                if rw64 < i64(0) { rw64 = i64(0) }
-                                if rw64 > i64(cw) { rw64 = i64(cw) }
-                                if rh64 < i64(0) { rh64 = i64(0) }
-                                if rh64 > i64(ch) { rh64 = i64(ch) }
-                                req_r := compositor.rect_new(int(req.dirty_x0), int(req.dirty_y0), int(rw64), int(rh64))
-                                inter_s := compositor.rect_intersect(req_r, sb)
-                                if inter_s.w > 0 && inter_s.h > 0 {
-                                    commit_clip = inter_s
-                                } else {
-                                    loc_r := compositor.rect_new(sb.x + int(req.dirty_x0), sb.y + int(req.dirty_y0), int(rw64), int(rh64))
-                                    inter_l := compositor.rect_intersect(loc_r, sb)
-                                    if inter_l.w > 0 && inter_l.h > 0 {
-                                        commit_clip = inter_l
+                            if surfs[sidx].minimized {
+                                surfs[sidx].last_fence_seq = u32(fseq)
+                                $ack_p := u64(ds.presents)
+                                if ack_p == u64(0) { ack_p = u64(1) }
+                                send_ack_with_fence(conns[ci].ep_h, mtag, own_pid, req.role, req.scanout_mode, surfs[sidx].bounds, ack_p, u32(fseq))
+                            } else {
+                                was_vis := surfs[sidx].visible
+                                surfs[sidx].visible = true
+                                surfs[sidx].last_fence_seq = u32(fseq)
+                                sb := surfs[sidx].bounds
+                                $commit_clip := sb
+                                if was_vis {
+                                    $rw64 := i64(req.dirty_x1) - i64(req.dirty_x0)
+                                    $rh64 := i64(req.dirty_y1) - i64(req.dirty_y0)
+                                    if rw64 < i64(0) { rw64 = i64(0) }
+                                    if rw64 > i64(cw) { rw64 = i64(cw) }
+                                    if rh64 < i64(0) { rh64 = i64(0) }
+                                    if rh64 > i64(ch) { rh64 = i64(ch) }
+                                    rw := int(rw64)
+                                    rh := int(rh64)
+                                    if (sb.x != 0 || sb.y != 0) && int(req.dirty_x0) == 0 && rw == sb.w && int(req.dirty_y0) >= 0 && int(req.dirty_y1) <= sb.h {
+                                        loc_r := compositor.rect_new(sb.x, sb.y + int(req.dirty_y0), rw, rh)
+                                        inter_l := compositor.rect_intersect(&loc_r, &sb)
+                                        if inter_l.w > 0 && inter_l.h > 0 {
+                                            commit_clip = inter_l
+                                        }
+                                    } else {
+                                        req_r := compositor.rect_new(int(req.dirty_x0), int(req.dirty_y0), rw, rh)
+                                        inter_s := compositor.rect_intersect(&req_r, &sb)
+                                        if inter_s.w > 0 && inter_s.h > 0 {
+                                            commit_clip = inter_s
+                                        } else {
+                                            loc_r := compositor.rect_new(sb.x + int(req.dirty_x0), sb.y + int(req.dirty_y0), rw, rh)
+                                            inter_l := compositor.rect_intersect(&loc_r, &sb)
+                                            if inter_l.w > 0 && inter_l.h > 0 {
+                                                commit_clip = inter_l
+                                            }
+                                        }
                                     }
                                 }
+                                _ := composite_clipped_present($&ds, $&dt, &surfs, commit_clip, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                send_ack_with_fence(conns[ci].ep_h, mtag, own_pid, req.role, req.scanout_mode, commit_clip, u64(ds.presents), u32(fseq))
                             }
-                            _ := composite_clipped_present($&ds, $&dt, &surfs, commit_clip, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
-                            send_ack_with_fence(conns[ci].ep_h, mtag, own_pid, req.role, req.scanout_mode, commit_clip, u64(ds.presents), u32(fseq))
                         } else {
                             err_rep := compositor.commit_msg_new(
                                 compositor.COMP_OP_COMMIT_FENCE,
@@ -607,13 +876,22 @@ fn displayd_serve_loop() int {
                         if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
                         sidx := find_or_alloc_surface($&surfs, req.surface_id)
                         if sidx >= 0 && surfs[sidx].active && surfs[sidx].client_slot == ci {
-                            if focus_sidx == sidx {
+                            if surfs[sidx].surface_id == u32(701) {
+                                _ := shell_overlay_clear()
+                            }
+                            was_focus := focus_sidx == sidx
+                            if was_focus {
                                 focus_sidx = -1
                                 focus_sid = u32(0)
                             }
+                            if drag_sidx == sidx { drag_sidx = -1 }
+                            if last_down_sidx == sidx { last_down_sidx = -1 }
                             old_b := surfs[sidx].bounds
                             _ := compositor.scene_remove($&sc, int(surfs[sidx].surface_id))
                             release_surface_slot($&surfs[sidx])
+                            if was_focus && has_desktop_shell_surface(&surfs) {
+                                fallback_focus_after_hide($&surfs, -1, $&focus_sidx, $&focus_sid, $&focus_switches, $&routed_events)
+                            }
                             _ := composite_clipped_present($&ds, $&dt, &surfs, old_b, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
                         }
                         rep := compositor.commit_msg_new(
@@ -772,6 +1050,234 @@ fn displayd_serve_loop() int {
                             )
                             _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
                         }
+                    } else if req.op == compositor.COMP_OP_BEGIN_DRAG {
+                        if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
+                        sidx := find_or_alloc_surface($&surfs, req.surface_id)
+                        if ptr_down && sidx >= 0 && surfs[sidx].active && surfs[sidx].visible && surfs[sidx].client_slot == ci && req.surface_id != u32(701) && req.surface_id != u32(777) {
+                            protect_sh := has_desktop_shell_surface(&surfs)
+                            if protect_sh {
+                                band := surfs[sidx].pinned
+                                mz_b := max_app_z_band(&surfs, sidx, false, band)
+                                if surfs[sidx].z <= mz_b {
+                                    surfs[sidx].z = mz_b + 1
+                                }
+                            }
+                            $ox := ptr_x - surfs[sidx].bounds.x
+                            $oy := ptr_y - surfs[sidx].bounds.y
+                            if last_down_sidx == sidx {
+                                ox = last_down_x - surfs[sidx].bounds.x
+                                oy = last_down_y - surfs[sidx].bounds.y
+                            }
+                            if ox < 0 { ox = 0 }
+                            if surfs[sidx].bounds.w > 0 && ox > surfs[sidx].bounds.w - 1 { ox = surfs[sidx].bounds.w - 1 }
+                            if oy < 0 { oy = 0 }
+                            if surfs[sidx].bounds.h > 0 && oy > surfs[sidx].bounds.h - 1 { oy = surfs[sidx].bounds.h - 1 }
+                            drag_sidx = sidx
+                            drag_off_x = ox
+                            drag_off_y = oy
+                            focus_sidx = sidx
+                            focus_sid = req.surface_id
+                            old_b := surfs[sidx].bounds
+                            $nx := old_b.x
+                            $ny := old_b.y
+                            clamp_surface_pos(ptr_x - drag_off_x, ptr_y - drag_off_y, old_b.w, old_b.h, cw, ch, protect_sh, $&nx, $&ny)
+                            if nx != old_b.x || ny != old_b.y {
+                                surfs[sidx].bounds.x = nx
+                                surfs[sidx].bounds.y = ny
+                                repaint_surface_move($&ds, $&dt, &surfs, old_b, surfs[sidx].bounds, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                            }
+                            nb := surfs[sidx].bounds
+                            rep := compositor.commit_msg_new(
+                                compositor.COMP_OP_BEGIN_DRAG,
+                                own_pid,
+                                req.role,
+                                req.scanout_mode,
+                                i32(nb.x), i32(nb.y), i32(nb.x + nb.w), i32(nb.y + nb.h),
+                                u32(1),
+                                req.fence_seq
+                            )
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                        } else {
+                            deny_rep := compositor.commit_msg_new(
+                                compositor.COMP_OP_BEGIN_DRAG,
+                                own_pid,
+                                req.role,
+                                req.scanout_mode,
+                                i32(0), i32(0), i32(0), i32(0),
+                                u32(0),
+                                u32(0)
+                            )
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                        }
+                    } else if req.op == compositor.COMP_OP_MOVE {
+                        if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
+                        sidx := find_or_alloc_surface($&surfs, req.surface_id)
+                        if sidx >= 0 && surfs[sidx].active && surfs[sidx].client_slot == ci && req.surface_id != u32(701) && req.surface_id != u32(777) {
+                            if drag_sidx == sidx { drag_sidx = -1 }
+                            old_b := surfs[sidx].bounds
+                            $nx := old_b.x
+                            $ny := old_b.y
+                            clamp_surface_pos(int(req.dirty_x0), int(req.dirty_y0), old_b.w, old_b.h, cw, ch, has_desktop_shell_surface(&surfs), $&nx, $&ny)
+                            surfs[sidx].bounds = compositor.rect_new(nx, ny, old_b.w, old_b.h)
+                            _ := compositor.scene_add($&sc, int(req.surface_id), surfs[sidx].role, surfs[sidx].bounds, surfs[sidx].z, u32(0xFF38BDF8))
+                            if surfs[sidx].visible && (nx != old_b.x || ny != old_b.y) {
+                                repaint_surface_move($&ds, $&dt, &surfs, old_b, surfs[sidx].bounds, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                            }
+                            rep := compositor.commit_msg_new(
+                                compositor.COMP_OP_MOVE,
+                                own_pid,
+                                req.role,
+                                req.scanout_mode,
+                                i32(nx), i32(ny), i32(nx + old_b.w), i32(ny + old_b.h),
+                                u32(1),
+                                req.fence_seq
+                            )
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                        } else {
+                            deny_rep := compositor.commit_msg_new(
+                                compositor.COMP_OP_MOVE,
+                                own_pid,
+                                req.role,
+                                req.scanout_mode,
+                                i32(0), i32(0), i32(0), i32(0),
+                                u32(0),
+                                u32(0)
+                            )
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                        }
+                    } else if req.op == compositor.COMP_OP_MINIMIZE {
+                        if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
+                        sidx := find_surface_by_id(&surfs, req.surface_id)
+                        if sidx >= 0 && surfs[sidx].client_slot == ci && req.surface_id != u32(701) && req.surface_id != u32(777) {
+                            was_vis := surfs[sidx].visible
+                            surfs[sidx].visible = false
+                            surfs[sidx].minimized = true
+                            if drag_sidx == sidx { drag_sidx = -1 }
+                            if last_down_sidx == sidx { last_down_sidx = -1 }
+                            fallback_focus_after_hide($&surfs, sidx, $&focus_sidx, $&focus_sid, $&focus_switches, $&routed_events)
+                            if was_vis {
+                                _ := composite_clipped_present($&ds, $&dt, &surfs, surfs[sidx].bounds, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                            }
+                            rep := compositor.commit_msg_new(compositor.COMP_OP_MINIMIZE, own_pid, req.role, req.scanout_mode, i32(0), i32(0), i32(0), i32(0), u32(1), req.fence_seq)
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                        } else {
+                            deny_rep := compositor.commit_msg_new(compositor.COMP_OP_MINIMIZE, own_pid, req.role, req.scanout_mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                        }
+                    } else if req.op == compositor.COMP_OP_SET_PIN {
+                        if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
+                        sidx := find_surface_by_id(&surfs, req.surface_id)
+                        if sidx >= 0 && surfs[sidx].client_slot == ci && req.surface_id != u32(701) && req.surface_id != u32(777) {
+                            want_pin := req.scanout_mode != u32(0)
+                            surfs[sidx].pinned = want_pin
+                            mz_p := max_app_z_band(&surfs, sidx, false, want_pin)
+                            surfs[sidx].z = mz_p + 1
+                            if surfs[sidx].visible && !surfs[sidx].minimized {
+                                _ := composite_clipped_present($&ds, $&dt, &surfs, surfs[sidx].bounds, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                            }
+                            $pin_fl := u32(0)
+                            if want_pin { pin_fl = u32(1) }
+                            rep := compositor.commit_msg_new(compositor.COMP_OP_SET_PIN, own_pid, req.role, pin_fl, i32(surfs[sidx].z), i32(0), i32(surfs[sidx].z), i32(0), u32(1), req.fence_seq)
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                        } else {
+                            deny_rep := compositor.commit_msg_new(compositor.COMP_OP_SET_PIN, own_pid, req.role, req.scanout_mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                        }
+                    } else if req.op == compositor.COMP_OP_SHELL_WM {
+                        if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
+                        is_shell := client_owns_desktop_shell(&surfs, ci)
+                        mode := req.scanout_mode
+                        if mode == compositor.WM_MODE_SET_OVERLAY {
+                            if is_shell {
+                                scr_r := compositor.rect_new(0, 0, cw, ch)
+                                raw_ov := compositor.rect_new(int(req.dirty_x0), int(req.dirty_y0), int(req.dirty_x1 - req.dirty_x0), int(req.dirty_y1 - req.dirty_y0))
+                                new_ov := compositor.rect_intersect(&raw_ov, &scr_r)
+                                old_ov := shell_overlay_get()
+                                changed := old_ov.x != new_ov.x || old_ov.y != new_ov.y || old_ov.w != new_ov.w || old_ov.h != new_ov.h
+                                if changed {
+                                    shell_overlay_set(new_ov)
+                                    if old_ov.w > 0 && old_ov.h > 0 {
+                                        _ := composite_clipped_present($&ds, $&dt, &surfs, old_ov, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                    }
+                                    if new_ov.w > 0 && new_ov.h > 0 {
+                                        _ := composite_clipped_present($&ds, $&dt, &surfs, new_ov, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                    }
+                                }
+                                rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(1), req.fence_seq)
+                                _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                            } else {
+                                deny_rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                                _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                            }
+                        } else if mode == compositor.WM_MODE_QUERY_STATES {
+                            if is_shell {
+                                dock_sids := [9]u32{u32(0x464F4C), u32(0x485A01), u32(0x50524D), u32(0x465247), u32(714), u32(715), u32(0x415354), u32(710), u32(790)}
+                                top_i := top_visible_app_idx(&surfs)
+                                $top_sid := u32(0)
+                                if top_i >= 0 { top_sid = surfs[top_i].surface_id }
+                                $packed := u32(0)
+                                for di in 0:9 {
+                                    si := find_surface_by_id(&surfs, dock_sids[di])
+                                    $st_v := u32(0)
+                                    if si >= 0 {
+                                        if surfs[si].minimized { st_v = u32(2) }
+                                        else if surfs[si].visible && si == top_i { st_v = u32(3) }
+                                        else { st_v = u32(1) }
+                                    }
+                                    packed = packed | (st_v << u32(di * 2))
+                                }
+                                rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(top_sid), i32(0), i32(top_sid), i32(0), u32(1), packed)
+                                _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                            } else {
+                                deny_rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                                _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                            }
+                        } else if mode == compositor.WM_MODE_ACTIVATE || mode == compositor.WM_MODE_TOGGLE_DOCK || mode == compositor.WM_MODE_MINIMIZE_TARGET {
+                            $sidx := -1
+                            if mode == compositor.WM_MODE_MINIMIZE_TARGET && req.surface_id == u32(0) {
+                                sidx = top_visible_app_idx(&surfs)
+                            } else {
+                                sidx = find_surface_by_id(&surfs, req.surface_id)
+                            }
+                            if sidx >= 0 && surfs[sidx].surface_id != u32(701) && surfs[sidx].surface_id != u32(777) && (is_shell || surfs[sidx].client_slot == ci) {
+                                old_ov := shell_overlay_clear()
+                                if old_ov.w > 0 && old_ov.h > 0 {
+                                    _ := composite_clipped_present($&ds, $&dt, &surfs, old_ov, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                }
+                                $do_min := mode == compositor.WM_MODE_MINIMIZE_TARGET
+                                if mode == compositor.WM_MODE_TOGGLE_DOCK && surfs[sidx].visible && !surfs[sidx].minimized && top_visible_app_idx(&surfs) == sidx {
+                                    do_min = true
+                                }
+                                if do_min {
+                                    was_vis := surfs[sidx].visible
+                                    surfs[sidx].visible = false
+                                    surfs[sidx].minimized = true
+                                    if drag_sidx == sidx { drag_sidx = -1 }
+                                    fallback_focus_after_hide($&surfs, sidx, $&focus_sidx, $&focus_sid, $&focus_switches, $&routed_events)
+                                    if was_vis {
+                                        _ := composite_clipped_present($&ds, $&dt, &surfs, surfs[sidx].bounds, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                    }
+                                    rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(2), req.fence_seq)
+                                    _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                                } else {
+                                    surfs[sidx].minimized = false
+                                    if surfs[sidx].vmo_va != u64(0) { surfs[sidx].visible = true }
+                                    mz := max_app_z_band(&surfs, sidx, false, surfs[sidx].pinned)
+                                    if surfs[sidx].z <= mz { surfs[sidx].z = mz + 1 }
+                                    switch_focus_to($&surfs, sidx, $&focus_sidx, $&focus_sid, $&focus_switches, $&routed_events)
+                                    sb := surfs[sidx].bounds
+                                    _ := composite_clipped_present($&ds, $&dt, &surfs, sb, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                                    rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(sb.x), i32(sb.y), i32(sb.x + sb.w), i32(sb.y + sb.h), u32(1), req.fence_seq)
+                                    _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &rep)
+                                }
+                            } else {
+                                deny_rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                                _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                            }
+                        } else {
+                            deny_rep := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, own_pid, req.role, mode, i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            _ := compositor.display_commit_send(conns[ci].ep_h, mtag, &deny_rep)
+                        }
                     } else {
                         if cap_h > 0 { _ := compositor.display_handle_close(cap_h) }
                     }
@@ -788,12 +1294,22 @@ fn displayd_serve_loop() int {
         $off := 0
         while off + 16 <= n_raw {
             ekind := rd_raw_i32_le(&raw_buf, off)
-            ex := rd_raw_i32_le(&raw_buf, off + 4)
-            ey := rd_raw_i32_le(&raw_buf, off + 8)
-            eval := rd_raw_i32_le(&raw_buf, off + 12)
+            $ex := rd_raw_i32_le(&raw_buf, off + 4)
+            $ey := rd_raw_i32_le(&raw_buf, off + 8)
+            $eval := rd_raw_i32_le(&raw_buf, off + 12)
             off += 16
 
             if (ekind >= i32(3) && ekind <= i32(7)) || (ekind >= i32(10) && ekind <= i32(12)) {
+                if drag_sidx >= 0 && ekind == i32(3) {
+                    while off + 16 <= n_raw && rd_raw_i32_le(&raw_buf, off) == i32(3) {
+                        ex = rd_raw_i32_le(&raw_buf, off + 4)
+                        ey = rd_raw_i32_le(&raw_buf, off + 8)
+                        eval = rd_raw_i32_le(&raw_buf, off + 12)
+                        off += 16
+                    }
+                }
+                ptr_x = int(ex)
+                ptr_y = int(ey)
                 if cursor_shape > u32(0) {
                     old_cr := compositor.rect_new(cursor_x, cursor_y, 16, 16)
                     $ncx := int(ex)
@@ -807,30 +1323,72 @@ fn displayd_serve_loop() int {
                     _ := composite_clipped_present($&ds, $&dt, &surfs, old_cr, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
                     _ := composite_clipped_present($&ds, $&dt, &surfs, compositor.rect_new(cursor_x, cursor_y, 16, 16), cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
                 }
+                if drag_sidx >= 0 && (!surfs[drag_sidx].active || !surfs[drag_sidx].visible) {
+                    drag_sidx = -1
+                }
+                if drag_sidx >= 0 {
+                    if ekind == i32(3) {
+                        old_b := surfs[drag_sidx].bounds
+                        $nx := old_b.x
+                        $ny := old_b.y
+                        clamp_surface_pos(int(ex) - drag_off_x, int(ey) - drag_off_y, old_b.w, old_b.h, cw, ch, has_desktop_shell_surface(&surfs), $&nx, $&ny)
+                        if nx != old_b.x || ny != old_b.y {
+                            surfs[drag_sidx].bounds = compositor.rect_new(nx, ny, old_b.w, old_b.h)
+                            repaint_surface_move($&ds, $&dt, &surfs, old_b, surfs[drag_sidx].bounds, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                        }
+                        ->
+                    } else if ekind == i32(5) || ekind == i32(7) {
+                        ptr_down = false
+                        end_i := drag_sidx
+                        drag_sidx = -1
+                        lx_u := i32(int(ex) - surfs[end_i].bounds.x)
+                        ly_u := i32(int(ey) - surfs[end_i].bounds.y)
+                        _ := send_surface_input($&surfs, end_i, u32(ekind), lx_u, ly_u, eval, u32(0), $&routed_events)
+                        ->
+                    } else if ekind == i32(4) || ekind == i32(6) {
+                        drag_sidx = -1
+                    }
+                }
+                if ekind == i32(5) || ekind == i32(7) {
+                    ptr_down = false
+                }
                 hit_i := hit_test_surfaces(&surfs, int(ex), int(ey))
+                if ekind == i32(4) || ekind == i32(6) {
+                    ptr_down = true
+                    last_down_sidx = hit_i
+                    last_down_x = int(ex)
+                    last_down_y = int(ey)
+                }
                 if hit_i >= 0 {
                     if ekind == i32(4) || ekind == i32(6) || ekind == i32(10) {
-                        if focus_sidx != hit_i {
-                            if focus_sidx >= 0 && surfs[focus_sidx].active {
-                                _ := send_surface_input($&surfs, focus_sidx, compositor.COMP_IN_FOCUS_LOST, i32(0), i32(0), i32(0), u32(0), $&routed_events)
+                        if has_desktop_shell_surface(&surfs) && surfs[hit_i].surface_id != u32(701) && surfs[hit_i].surface_id != u32(777) {
+                            old_ov := shell_overlay_clear()
+                            if old_ov.w > 0 && old_ov.h > 0 {
+                                _ := composite_clipped_present($&ds, $&dt, &surfs, old_ov, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
                             }
-                            focus_sidx = hit_i
-                            focus_sid = surfs[hit_i].surface_id
-                            focus_switches += u32(1)
-                            _ := send_surface_input($&surfs, hit_i, compositor.COMP_IN_FOCUS_GAINED, i32(0), i32(0), i32(hit_i), u32(1), $&routed_events)
+                            mz_vis := max_app_z_band(&surfs, hit_i, true, surfs[hit_i].pinned)
+                            if surfs[hit_i].z <= mz_vis {
+                                surfs[hit_i].z = max_app_z_band(&surfs, hit_i, false, surfs[hit_i].pinned) + 1
+                                _ := composite_clipped_present($&ds, $&dt, &surfs, surfs[hit_i].bounds, cursor_x, cursor_y, cursor_shape, $&scissored_commits, $&last_clip_rows)
+                            }
                         }
+                        switch_focus_to($&surfs, hit_i, $&focus_sidx, $&focus_sid, $&focus_switches, $&routed_events)
                     }
                     lx := i32(int(ex) - surfs[hit_i].bounds.x)
                     ly := i32(int(ey) - surfs[hit_i].bounds.y)
                     _ := send_surface_input($&surfs, hit_i, u32(ekind), lx, ly, eval, u32(0), $&routed_events)
                 }
             } else if ekind == i32(1) || ekind == i32(2) {
+                has_shell_701 := has_desktop_shell_surface(&surfs)
+                ov_now := shell_overlay_get()
+                $top_app_idx := -1
+                $top_app_z := -2147483647
                 $top_fs_idx := -1
                 $top_fs_z := -2147483647
                 $sole_idx := -1
                 $sole_cnt := 0
                 for si in 0:MAX_COMP_SURFACES {
-                    if surfs[si].active && surfs[si].visible && surfs[si].in_ep_h > 0 && surfs[si].in_key != u64(0) {
+                    if surfs[si].active && surfs[si].visible && !surfs[si].minimized && surfs[si].in_ep_h > 0 && surfs[si].in_key != u64(0) {
                         sole_idx = si
                         sole_cnt += 1
                         sb := surfs[si].bounds
@@ -838,10 +1396,22 @@ fn displayd_serve_loop() int {
                             top_fs_z = surfs[si].z
                             top_fs_idx = si
                         }
+                        if surfs[si].surface_id != u32(701) && surfs[si].z > 2 && surfs[si].z >= top_app_z {
+                            top_app_z = surfs[si].z
+                            top_app_idx = si
+                        }
                     }
                 }
                 $kbd_idx := -1
-                if focus_sidx >= 0 && surfs[focus_sidx].active {
+                if has_shell_701 && ov_now.w > 0 && ov_now.h > 0 && focus_sidx >= 0 && surfs[focus_sidx].active && surfs[focus_sidx].visible && surfs[focus_sidx].surface_id == u32(701) {
+                    kbd_idx = focus_sidx
+                } else if has_shell_701 && top_app_idx >= 0 {
+                    if focus_sidx >= 0 && surfs[focus_sidx].active && surfs[focus_sidx].visible && !surfs[focus_sidx].minimized && surfs[focus_sidx].surface_id != u32(701) && surfs[focus_sidx].in_ep_h > 0 && surfs[focus_sidx].in_key != u64(0) {
+                        kbd_idx = focus_sidx
+                    } else {
+                        kbd_idx = top_app_idx
+                    }
+                } else if focus_sidx >= 0 && surfs[focus_sidx].active && surfs[focus_sidx].visible && !surfs[focus_sidx].minimized {
                     kbd_idx = focus_sidx
                     fb := surfs[focus_sidx].bounds
                     if top_fs_idx >= 0 && fb.x == 0 && fb.y == 0 && fb.w == cw && fb.h == ch && top_fs_z > surfs[focus_sidx].z {

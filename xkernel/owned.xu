@@ -9,7 +9,6 @@ $freestanding
 //     * Tier 2 (L2 dir->leaves): <= VMO_MAX_PAGES (256 MiB on 64-bit)
 // - AddressSpace: deterministic 4-level user PML4 with automatic drop()
 
-#core/mem
 #core/sync
 
 pub const VMO_INLINE_PAGES = 16
@@ -144,18 +143,14 @@ fn radix_leaf_get(leaf_pa u64, off_idx int) u64 {
     if leaf_pa == u64(0) || off_idx < 0 || off_idx >= VMO_LEAF_ENTRIES {
         << u64(0)
     }
-    unsafe {
-        << *(usize(leaf_pa + u64(off_idx * 8)) as *raw u64)
-    }
+    << kva_rd_u64(leaf_pa, off_idx * 8)
 }
 
 fn radix_leaf_set(leaf_pa u64, off_idx int, pa u64) {
     if leaf_pa == u64(0) || off_idx < 0 || off_idx >= VMO_LEAF_ENTRIES {
         <<
     }
-    unsafe {
-        *(usize(leaf_pa + u64(off_idx * 8)) as *raw u64) = pa
-    }
+    kva_wr_u64(leaf_pa, off_idx * 8, pa)
 }
 
 fn radix_zero_frame() u64 {
@@ -163,9 +158,7 @@ fn radix_zero_frame() u64 {
     if pa == u64(0) {
         << u64(0)
     }
-    unsafe {
-        mem.memset(usize(pa) as *raw u8, u8(0), PAGE_BYTES)
-    }
+    kva_zero_page(pa)
     << pa
 }
 
@@ -342,7 +335,7 @@ fn vmo_install_slot_locked(level u8, top_cnt u8, cow_shared u8, page_count int, 
         while i < VMO_MAX {
             sv := vmo_slot(i) as $&VmoSlot
             if sv.active == u8(0) {
-                mem.memset(vmo_slot(i) as *raw u8, u8(0), sizeof(VmoSlot))
+                raw_zero(vmo_slot(i) as *raw u8, sizeof(VmoSlot))
                 if src_mark_cow >= 0 && src_mark_cow < VMO_MAX {
                     src_p := vmo_slot(src_mark_cow)
                     if (*src_p).active != u8(0) {
@@ -380,7 +373,7 @@ pub fn owned_subsystem_reset() {
     base := xvmo_base()
     unsafe {
         if (base as usize) != usize(0) {
-            mem.memset(base as *raw u8, u8(0), sizeof([VMO_MAX]VmoSlot))
+            raw_zero(base as *raw u8, sizeof([VMO_MAX]VmoSlot))
         }
         g_vmo_lock = sync.irq_spinlock_new()
         g_vmo_active_count = u32(0)
@@ -573,9 +566,7 @@ pub fn vmo_ensure_unique_page(id u32, page_idx int) u64 {
     if new_pa == u64(0) {
         << u64(0)
     }
-    unsafe {
-        mem.memcpy(usize(hal_pa_to_kva(new_pa)) as *raw u8, usize(hal_pa_to_kva(old_pa)) as *raw u8, PAGE_BYTES)
-    }
+    kva_copy(hal_pa_to_kva(new_pa), 0, hal_pa_to_kva(old_pa), 0, PAGE_BYTES)
     $installed := false
     $final_pa := new_pa
     unsafe {
@@ -742,9 +733,7 @@ pub fn (v &VmoRef) write_u64(page_idx int, byte_off int, val u64) int {
     if pa == u64(0) {
         << KERR_BAD_HANDLE
     }
-    unsafe {
-        *(usize(hal_pa_to_kva(pa) + u64(byte_off)) as *raw u64) = val
-    }
+    kva_wr_u64(hal_pa_to_kva(pa), byte_off, val)
     << KERR_OK
 }
 
@@ -759,9 +748,7 @@ pub fn (v &VmoRef) read_u64(page_idx int, byte_off int, out_val *raw u64) int {
     if pa == u64(0) {
         << KERR_BAD_HANDLE
     }
-    unsafe {
-        *out_val = *(usize(hal_pa_to_kva(pa) + u64(byte_off)) as *raw u64)
-    }
+    raw_wr_u64(out_val, kva_rd_u64(hal_pa_to_kva(pa), byte_off))
     << KERR_OK
 }
 

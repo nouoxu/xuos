@@ -177,18 +177,16 @@ pub fn futex_prepare_wait(key_hi u64, key_lo u64, cur_val u32, expected u32, bit
         np := (&g_futex_waiters[slot].node) as *raw sync.WaitNode
         st = (*wqp).enqueue_checked(np, u64(tid), expected_epoch)
     }
-    if st == u32(sync.WAIT_ABORTED) {
-        unsafe {
-            _g := g_futex_pool_lock.acquire()
-            futex_clear_waiter($&g_futex_waiters[slot], slot)
-            g_futex_abort_hits += u64(1)
-        }
-        << FUTEX_WAIT_ABORTED
-    }
     if st != u32(sync.WAIT_QUEUED) {
         unsafe {
             _g := g_futex_pool_lock.acquire()
             futex_clear_waiter($&g_futex_waiters[slot], slot)
+            if st == u32(sync.WAIT_ABORTED) {
+                g_futex_abort_hits += u64(1)
+            }
+        }
+        if st == u32(sync.WAIT_ABORTED) {
+            << FUTEX_WAIT_ABORTED
         }
         << FUTEX_WAIT_BUSY
     }

@@ -5,11 +5,16 @@ $xuos
 
 // ===== High-level Transparent XuDisplayD Client Adapter =====
 
+pub const DESKTOP_SAFE_TOP = 28
+pub const DESKTOP_SAFE_LEFT = 88
+
 static $g_cc_active bool = false
 static $g_cc_ep_h int = 0
 static $g_cc_vmo_h int = 0
 static $g_cc_vmo_va u64 = u64(0)
 static $g_cc_vmo_pages int = 0
+static $g_cc_x int = 0
+static $g_cc_y int = 0
 static $g_cc_w int = 0
 static $g_cc_h int = 0
 static $g_cc_sid u32 = u32(0)
@@ -19,6 +24,7 @@ static $g_cc_in_rx_h int = 0
 static $g_cc_in_key u64 = u64(0)
 static $g_cc_in_key32 [32]u8
 static $g_cc_in_min_seq u32 = u32(1)
+static $g_cc_focus_lost bool = false
 
 pub fn comp_client_is_active() bool {
     unsafe { << g_cc_active }
@@ -46,6 +52,8 @@ pub fn comp_client_close() {
         g_cc_vmo_h = 0
         g_cc_vmo_va = u64(0)
         g_cc_vmo_pages = 0
+        g_cc_x = 0
+        g_cc_y = 0
         g_cc_w = 0
         g_cc_h = 0
         g_cc_sid = u32(0)
@@ -54,10 +62,11 @@ pub fn comp_client_close() {
         g_cc_in_rx_h = 0
         g_cc_in_key = u64(0)
         g_cc_in_min_seq = u32(1)
+        g_cc_focus_lost = false
     }
 }
 
-pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&u64) bool {
+pub fn comp_client_try_connect_at(surface_id u32, role u32, x int, y int, w int, h int, out_va $&u64) bool {
     *out_va = u64(0)
     if w <= 0 || h <= 0 { << false }
     unsafe {
@@ -96,13 +105,17 @@ pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&
     if surface_id == u32(701) || surface_id == u32(777) {
         z = u32(2)
     }
-    att := commit_msg_new(COMP_OP_ATTACH_VMO, surface_id, role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(w), i32(h), u32(pages), z)
+    att := commit_msg_new(COMP_OP_ATTACH_VMO, surface_id, role, SCANOUT_DIRTY_RECT, i32(x), i32(y), i32(x + w), i32(y + h), u32(pages), z)
     $att_ok := false
+    $actual_x := x
+    $actual_y := y
     if display_commit_send_cap(ep, 1, &att, ro_h) {
         $rt := 0
         $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
         if display_commit_recv(ep, $&rt, $&rep, 200) && rep.op == COMP_OP_ATTACH_VMO && rep.vmo_gen == u32(1) {
             att_ok = true
+            actual_x = int(rep.dirty_x0)
+            actual_y = int(rep.dirty_y0)
         }
     } else {
         _ := sys.handle_close(ro_h)
@@ -140,6 +153,8 @@ pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&
         g_cc_vmo_h = vh
         g_cc_vmo_va = va
         g_cc_vmo_pages = pages
+        g_cc_x = actual_x
+        g_cc_y = actual_y
         g_cc_w = w
         g_cc_h = h
         g_cc_sid = surface_id
@@ -151,9 +166,14 @@ pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&
             g_cc_in_key32 = input_derive_key32_bytes(in_key)
         }
         g_cc_in_min_seq = u32(1)
+        g_cc_focus_lost = false
     }
     *out_va = va
     << true
+}
+
+pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&u64) bool {
+    << comp_client_try_connect_at(surface_id, role, 0, 0, w, h, out_va)
 }
 
 pub fn comp_client_present(y0 int, y1 int) bool {
@@ -181,7 +201,112 @@ pub fn comp_client_present(y0 int, y1 int) bool {
         $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
         ok := display_commit_recv_cap(g_cc_ep_h, $&rt, $&rel_h, $&rep, 200)
         if rel_h > 0 { _ := sys.handle_close(rel_h) }
-        << ok && rep.op == COMP_OP_COMMIT_FENCE && rep.vmo_gen > u32(0)
+        ok_res := ok && rep.op == COMP_OP_COMMIT_FENCE && rep.vmo_gen > u32(0)
+        if ok_res {
+            g_cc_x = int(rep.dirty_x0)
+        }
+        << ok_res
+    }
+}
+
+pub fn comp_client_begin_drag() bool {
+    unsafe {
+        if !g_cc_active || g_cc_ep_h <= 0 { << false }
+        g_cc_seq += u32(1)
+        seq := g_cc_seq
+        dmsg := commit_msg_new(COMP_OP_BEGIN_DRAG, g_cc_sid, g_cc_role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(0), i32(0), u32(0), seq)
+        if !display_commit_send(g_cc_ep_h, int(seq), &dmsg) { << false }
+        $rt := 0
+        $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+        ok := display_commit_recv(g_cc_ep_h, $&rt, $&rep, 200) && rep.op == COMP_OP_BEGIN_DRAG && rep.vmo_gen > u32(0)
+        if ok {
+            g_cc_x = int(rep.dirty_x0)
+            g_cc_y = int(rep.dirty_y0)
+        }
+        << ok
+    }
+}
+
+pub fn comp_app_begin_drag() bool {
+    if comp_client_is_active() {
+        << comp_client_begin_drag()
+    }
+    << false
+}
+
+pub fn comp_client_minimize() bool {
+    unsafe {
+        if !g_cc_active || g_cc_ep_h <= 0 { << false }
+        g_cc_seq += u32(1)
+        seq := g_cc_seq
+        mmsg := commit_msg_new(COMP_OP_MINIMIZE, g_cc_sid, g_cc_role, SCANOUT_DIRTY_RECT, i32(0), i32(0), i32(0), i32(0), u32(0), seq)
+        if !display_commit_send(g_cc_ep_h, int(seq), &mmsg) { << false }
+        $rt := 0
+        $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+        << display_commit_recv(g_cc_ep_h, $&rt, $&rep, 200) && rep.op == COMP_OP_MINIMIZE && rep.vmo_gen > u32(0)
+    }
+}
+
+pub fn comp_app_minimize() bool {
+    if comp_client_is_active() {
+        << comp_client_minimize()
+    }
+    << false
+}
+
+pub fn comp_client_set_pin(on bool) bool {
+    unsafe {
+        if !g_cc_active || g_cc_ep_h <= 0 { << false }
+        g_cc_seq += u32(1)
+        seq := g_cc_seq
+        $mode := u32(0)
+        if on { mode = u32(1) }
+        pmsg := commit_msg_new(COMP_OP_SET_PIN, g_cc_sid, g_cc_role, mode, i32(0), i32(0), i32(0), i32(0), u32(0), seq)
+        if !display_commit_send(g_cc_ep_h, int(seq), &pmsg) { << false }
+        $rt := 0
+        $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+        << display_commit_recv(g_cc_ep_h, $&rt, $&rep, 200) && rep.op == COMP_OP_SET_PIN && rep.vmo_gen > u32(0)
+    }
+}
+
+pub fn comp_app_set_pin(on bool) bool {
+    if comp_client_is_active() {
+        << comp_client_set_pin(on)
+    }
+    << false
+}
+
+pub fn comp_client_shell_wm(target_sid u32, mode u32, x0 int, y0 int, x1 int, y1 int, out_packed $&u32, out_top_sid $&u32) u32 {
+    *out_packed = u32(0)
+    *out_top_sid = u32(0)
+    unsafe {
+        if !g_cc_active || g_cc_ep_h <= 0 { << u32(0) }
+        g_cc_seq += u32(1)
+        seq := g_cc_seq
+        $cx0 := x0
+        $cy0 := y0
+        $cx1 := x1
+        $cy1 := y1
+        if cx1 < cx0 { cx1 = cx0 }
+        if cy1 < cy0 { cy1 = cy0 }
+        wmsg := commit_msg_new(COMP_OP_SHELL_WM, target_sid, g_cc_role, mode, i32(cx0), i32(cy0), i32(cx1), i32(cy1), u32(0), seq)
+        if !display_commit_send(g_cc_ep_h, int(seq), &wmsg) { << u32(0) }
+        $rt := 0
+        $rep := commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+        if display_commit_recv(g_cc_ep_h, $&rt, $&rep, 200) && rep.op == COMP_OP_SHELL_WM {
+            *out_packed = rep.fence_seq
+            *out_top_sid = u32(rep.dirty_x0)
+            << rep.vmo_gen
+        }
+        << u32(0)
+    }
+}
+
+pub fn comp_client_take_focus_lost() bool {
+    unsafe {
+        fl := g_cc_focus_lost
+        g_cc_focus_lost = false
+        << fl
     }
 }
 
@@ -199,7 +324,9 @@ pub fn comp_client_poll_input(buf_ptr u64, max_bytes int) int {
             if input_msg_open_key32(&pkt, &g_cc_in_key32, g_cc_sid, g_cc_in_min_seq, $&imsg) {
                 g_cc_in_min_seq = imsg.seq + u32(1)
                 $ev_k := i32(0)
-                if imsg.kind == COMP_IN_KEY_DOWN { ev_k = i32(1) }
+                if imsg.kind == COMP_IN_FOCUS_LOST { g_cc_focus_lost = true }
+                else if imsg.kind == COMP_IN_FOCUS_GAINED { g_cc_focus_lost = false }
+                else if imsg.kind == COMP_IN_KEY_DOWN { ev_k = i32(1) }
                 else if imsg.kind == COMP_IN_KEY_UP { ev_k = i32(2) }
                 else if imsg.kind == COMP_IN_POINTER_MOVE { ev_k = i32(3) }
                 else if imsg.kind == COMP_IN_POINTER_DOWN { ev_k = i32(4) }
@@ -230,14 +357,20 @@ pub fn comp_client_poll_hw_input(buf_ptr u64, max_bytes int) int {
                 g_cc_in_min_seq = imsg.seq + u32(1)
                 $ev_k := i32(0)
                 $ev_v := imsg.val
-                if imsg.kind == COMP_IN_POINTER_MOVE {
+                if imsg.kind == COMP_IN_FOCUS_LOST {
+                    g_cc_focus_lost = true
+                } else if imsg.kind == COMP_IN_FOCUS_GAINED {
+                    g_cc_focus_lost = false
+                } else if imsg.kind == COMP_IN_POINTER_MOVE {
                     ev_k = i32(1)
                 } else if imsg.kind == COMP_IN_POINTER_DOWN || imsg.kind == COMP_IN_TOUCH_DOWN {
                     ev_k = i32(2)
                     if (ev_v & i32(7)) == i32(0) { ev_v = ev_v | i32(1) }
+                    if imsg.kind == COMP_IN_TOUCH_DOWN { ev_v = ev_v | COMP_EV_FLAG_TOUCH }
                 } else if imsg.kind == COMP_IN_POINTER_UP || imsg.kind == COMP_IN_TOUCH_UP {
                     ev_k = i32(3)
                     ev_v = ev_v & i32(-2)
+                    if imsg.kind == COMP_IN_TOUCH_UP { ev_v = ev_v | COMP_EV_FLAG_TOUCH }
                 } else if imsg.kind == COMP_IN_RIGHT_DOWN {
                     ev_k = i32(4)
                     if (ev_v & i32(7)) == i32(0) { ev_v = ev_v | i32(2) }
@@ -258,6 +391,37 @@ pub fn comp_client_poll_hw_input(buf_ptr u64, max_bytes int) int {
         }
     }
     << written
+}
+
+pub fn comp_query_work_area(out_x $&int, out_y $&int, out_w $&int, out_h $&int) bool {
+    $sw := 1280
+    $sh := 800
+    _ := sys.disp_query_screen_size($&sw, $&sh)
+    svc := "org.xulang.displayd"
+    if display_svc_query_pid(&svc) != u32(0) {
+        *out_x = DESKTOP_SAFE_LEFT
+        *out_y = DESKTOP_SAFE_TOP
+        $ww := sw - DESKTOP_SAFE_LEFT
+        if ww < 1 { ww = 1 }
+        *out_w = ww
+        $wh := sh - DESKTOP_SAFE_TOP
+        if wh < 1 { wh = 1 }
+        *out_h = wh
+        << true
+    }
+    *out_x = 0
+    *out_y = 0
+    *out_w = sw
+    *out_h = sh
+    << false
+}
+
+pub fn comp_app_fb_map_at(surface_id u32, role u32, x int, y int, w int, h int) u64 {
+    $cva := u64(0)
+    if comp_client_try_connect_at(surface_id, role, x, y, w, h, $&cva) && cva != u64(0) {
+        << cva
+    }
+    << sys.fb_zerocopy_map()
 }
 
 pub fn comp_app_fb_map(surface_id u32, role u32, w int, h int) u64 {

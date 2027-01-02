@@ -6,9 +6,36 @@
 #strings
 #time
 #ui/font
+#ui/widgets
 #xuos/xdf
 
+fn (d $&AqDesktop) exec_win_ctrl_btn(wid int, wbtn int) bool {
+    if wbtn == widgets.WIN_BTN_CLOSE {
+        d.wins[wid].vis = 0
+        d.wc_pop_win = -1
+        d.invalidate_scene()
+        << true
+    }
+    if wbtn == widgets.WIN_BTN_MIN {
+        d.wins[wid].vis = 2
+        d.wc_pop_win = -1
+        d.invalidate_scene()
+        d.show_hud("Minimized window to Dock")
+        << true
+    }
+    if wbtn == widgets.WIN_BTN_MAX {
+        d.toggle_zoom(wid)
+        << true
+    }
+    if wbtn == widgets.WIN_BTN_PIN {
+        d.toggle_win_pin(wid)
+        << true
+    }
+    << false
+}
+
 pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool {
+    is_touch := (mods & 0x100) != 0
     if d.auth_locked {
         cw := 360
         ch := 248
@@ -21,6 +48,25 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
     }
     if d.auth_modal_mode != 0 {
         << d.handle_auth_modal_click(mx, my)
+    }
+    if d.wc_touch.is_popover_open() {
+        pop_wid := d.wc_pop_win
+        if pop_wid >= 0 && pop_wid < AQ_NUM_WINS && d.wins[pop_wid].vis == 1 {
+            pm := aq_win_ctrl_margin(aq_win_tly_for(pop_wid))
+            wp_pop := d.win_ctrl_policy()
+            $act_btn := widgets.WIN_BTN_NONE
+            _ := d.wc_touch.on_down(&wp_pop, d.wins[pop_wid].x + pm, d.wins[pop_wid].y + pm, mx, my, i64(cur_ms), is_touch, $&act_btn)
+            if act_btn >= 0 {
+                _ := d.exec_win_ctrl_btn(pop_wid, act_btn)
+            }
+            if !d.wc_touch.is_popover_open() { d.wc_pop_win = -1 }
+            d.invalidate_rows(0, aq_h())
+            << true
+        }
+        _ := d.wc_touch.dismiss()
+        d.wc_pop_win = -1
+        d.invalidate_rows(0, aq_h())
+        << true
     }
     raw_dbl := aq_abs_i(mx - d.last_click_x) <= 10 && aq_abs_i(my - d.last_click_y) <= 10 && cur_ms >= d.last_click_tick && (cur_ms - d.last_click_tick) <= 450
     prev_target := d.last_click_target
@@ -66,7 +112,7 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
         qx := (aq_w() - qw) / 2
         qy := (aq_h() - qh) / 2 - 14
         if mx >= qx && mx <= qx + qw && my >= qy && my <= qy + qh {
-            if mx >= qx + 12 && mx <= qx + 32 && my >= qy + 10 && my <= qy + 32 {
+            if widgets.modal_close_hit_ex(qx + 10, qy + 10, mx, my, d.wc_touch.is_touch_mode()) {
                 d.close_quicklook()
                 << true
             }
@@ -537,27 +583,32 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
                     tly = 19
                 }
 
+                if my <= wy + hdr_h + 12 {
+                    wm := aq_win_ctrl_margin(tly)
+                    wbx := wx + wm
+                    wby := wy + wm
+                    if d.wc_last_hov_win != wid {
+                        d.wc_touch.hover_in_zone = false
+                        d.wc_touch.hover_entered_ms = i64(0)
+                        d.wc_last_hov_win = wid
+                    }
+                    wp := d.win_ctrl_policy()
+                    $act_btn := widgets.WIN_BTN_NONE
+                    if d.wc_touch.on_down(&wp, wbx, wby, mx, my, i64(cur_ms), is_touch, $&act_btn) {
+                        if act_btn >= 0 {
+                            << d.exec_win_ctrl_btn(wid, act_btn)
+                        }
+                        if d.wc_touch.is_popover_open() {
+                            d.wc_pop_win = wid
+                            aq_clamp_wc_popover($&d.wc_touch, aq_w(), aq_h())
+                            d.invalidate_rows(0, aq_h())
+                            << true
+                        }
+                        d.invalidate_win_band(wid, wy, wy + 44)
+                        << true
+                    }
+                }
                 if my <= wy + hdr_h {
-                    wbtn := aq_win_ctrl_hit_btn(d, wx, wy, tly, mx, my)
-                    if wbtn == AQ_WBTN_CLOSE {
-                        d.wins[wid].vis = 0
-                        d.invalidate_scene()
-                        << true
-                    }
-                    if wbtn == AQ_WBTN_MIN {
-                        d.wins[wid].vis = 2
-                        d.invalidate_scene()
-                        d.show_hud("Minimized window to Dock")
-                        << true
-                    }
-                    if wbtn == AQ_WBTN_MAX {
-                        d.toggle_zoom(wid)
-                        << true
-                    }
-                    if wbtn == AQ_WBTN_PIN {
-                        d.toggle_win_pin(wid)
-                        << true
-                    }
 
                     if wid == 5 {
                         if d.browser_on_mouse_down(mx, my, raw_dbl, prev_target, mods) == 1 {
@@ -920,6 +971,57 @@ pub fn (d $&AqDesktop) on_mouse_down(mx int, my int, cur_ms int, mods int) bool 
 }
 
 pub fn (d $&AqDesktop) on_mouse_move(mx int, my int, btns int) bool {
+    $wc_now_ms := i64(time.now() / 1000000)
+    if wc_now_ms <= i64(0) { wc_now_ms = i64(1) }
+    if d.wc_touch.is_popover_open() && d.wc_pop_win >= 0 && d.wc_pop_win < AQ_NUM_WINS && d.wins[d.wc_pop_win].vis == 1 {
+        pm := aq_win_ctrl_margin(aq_win_tly_for(d.wc_pop_win))
+        wp_pop := d.win_ctrl_policy()
+        if d.wc_touch.on_move(&wp_pop, d.wins[d.wc_pop_win].x + pm, d.wins[d.wc_pop_win].y + pm, mx, my, wc_now_ms, false) {
+            $ppx := 0
+            $ppy := 0
+            $ppw := 0
+            $pph := 0
+            d.wc_touch.popover_bounds($&ppx, $&ppy, $&ppw, $&pph)
+            d.invalidate_rows(aq_max_i(0, ppy - 16), aq_min_i(aq_h(), ppy + pph + 20))
+            << true
+        }
+    } else if !d.settings_open && !d.ql_open && d.menu_open < 0 && !d.cc_open && !d.ctx_open && !d.spotlight_open && !d.auth_locked && d.auth_modal_mode == 0 {
+        wp_mv := d.win_ctrl_policy()
+        $top_hit := -1
+        $oi_wc := d.win_order.len - 1
+        while oi_wc >= 0 {
+            w_id := d.win_order[oi_wc]
+            if d.wins[w_id].vis == 1 {
+                w_mv := d.wins[w_id]
+                if mx >= w_mv.x && mx <= w_mv.x + w_mv.w && my >= w_mv.y && my <= w_mv.y + w_mv.h {
+                    top_hit = w_id
+                    <-
+                }
+            }
+            oi_wc -= 1
+        }
+        if top_hit >= 0 {
+            if d.wc_last_hov_win != top_hit {
+                d.wc_touch.hover_in_zone = false
+                d.wc_touch.hover_entered_ms = i64(0)
+                d.wc_last_hov_win = top_hit
+            }
+            wm_mv := aq_win_ctrl_margin(aq_win_tly_for(top_hit))
+            wbx_mv := d.wins[top_hit].x + wm_mv
+            wby_mv := d.wins[top_hit].y + wm_mv
+            if d.wc_touch.on_move(&wp_mv, wbx_mv, wby_mv, mx, my, wc_now_ms, false) {
+                d.invalidate_win_band(top_hit, d.wins[top_hit].y, d.wins[top_hit].y + 44)
+                << true
+            }
+            if !d.wc_touch.is_touch_mode() && widgets.window_control_hit_zone(wbx_mv, wby_mv, mx, my) {
+                d.invalidate_win_band(top_hit, d.wins[top_hit].y, d.wins[top_hit].y + 44)
+                << true
+            }
+        } else {
+            _ := d.wc_touch.on_move(&wp_mv, -1000, -1000, mx, my, wc_now_ms, false)
+            d.wc_last_hov_win = -1
+        }
+    }
     // -1. Live Mouse Drag Text Selection (XU Code Editor, Quick Look, Terminal)
     if d.ed_drag_sel {
         if (btns & 1) != 0 && d.wins[4].vis == 1 {
@@ -1426,6 +1528,21 @@ pub fn (d $&AqDesktop) on_mouse_move(mx int, my int, btns int) bool {
 }
 
 pub fn (d $&AqDesktop) on_mouse_up(mx int, my int) bool {
+    if d.wc_touch.is_popover_open() || d.wc_touch.dragging {
+        pop_wid := d.wc_pop_win
+        wp_up := d.win_ctrl_policy()
+        $up_ms := i64(time.now() / 1000000)
+        if up_ms <= i64(0) { up_ms = i64(1) }
+        $act_btn := widgets.WIN_BTN_NONE
+        if d.wc_touch.on_up(&wp_up, mx, my, up_ms, $&act_btn) {
+            if act_btn >= 0 && pop_wid >= 0 && pop_wid < AQ_NUM_WINS {
+                _ := d.exec_win_ctrl_btn(pop_wid, act_btn)
+            }
+            if !d.wc_touch.is_popover_open() { d.wc_pop_win = -1 }
+            d.invalidate_rows(0, aq_h())
+            << true
+        }
+    }
     $changed := false
     d.settings_drag = false
 
@@ -1998,6 +2115,7 @@ pub fn (d $&AqDesktop) on_key(raw_eval int) bool {
         }
         if key == 109 || key == 77 {
             if has_shift {
+                if xu_target_os() == 6 { << true }
                 $restored := 0
                 $last_w := -1
                 for wi in 0:d.wins.len {
@@ -2013,6 +2131,13 @@ pub fn (d $&AqDesktop) on_key(raw_eval int) bool {
                     d.show_hud("Restored " + str(restored) + " minimized window(s)")
                 } else {
                     d.show_hud("No minimized windows")
+                }
+                << true
+            }
+            if xu_target_os() == 6 && aq_async_wm_is_enabled() {
+                if aq_wm_minimize_dock_app(-1) {
+                    d.invalidate_scene()
+                    d.show_hud("Minimized window to Dock")
                 }
                 << true
             }
@@ -2104,6 +2229,12 @@ pub fn (d $&AqDesktop) on_key(raw_eval int) bool {
     }
 
     if key == 27 {
+        if d.wc_touch.is_popover_open() {
+            _ := d.wc_touch.dismiss()
+            d.wc_pop_win = -1
+            d.invalidate_rows(0, aq_h())
+            << true
+        }
         if d.switcher_open || d.settings_open || d.ql_open || d.spotlight_open || d.cc_open || d.menu_open >= 0 || d.ctx_open {
             d.switcher_open = false
             d.switcher_ttl = 0

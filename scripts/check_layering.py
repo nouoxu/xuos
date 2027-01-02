@@ -199,6 +199,8 @@ RELEASE_EXCLUDED_DIAG_FILES = {
     "net/net_selftest.xu",
     "shell/diag_cmds.xu",
     "shell/user_selftest.xu",
+    "shell/user_selftest_waves.xu",
+    "shell/user_selftest_sec_sysd.xu",
     "shell/sim_fixture.xu",
     "arch/arm64/shell/diag_arm64.xu",
     "arch/arm64/shell/xex_arm64.xu",
@@ -570,6 +572,15 @@ def main() -> int:
             "a64_prewarm_xex_session",
             "a64_parse_xapp_bundle",
         ),
+        "arch/arm64/proc/drvhost_arm64.xu": (
+            "a64_drv_sys_pci_cfg_impl",
+            "a64_drv_sys_info_impl",
+            "a64_drv_sys_proxy_reg_impl",
+        ),
+        "arch/riscv64/proc/drvhost_rv64.xu": (
+            "rv64_drv_pci_cfg",
+            "rv64_drv_proxy_reg",
+        ),
     }
     for fpath, forbidden_syms in forked_defs.items():
         if os.path.exists(fpath):
@@ -604,7 +615,7 @@ def main() -> int:
     rel_diag_forbidden = sorted(RELEASE_EXCLUDED_DIAG_FILES - {"kconfig/diag_on.xu"})
 
     rel_all = set(expand_make_var(mk_vars, "XU_RELEASE_SRCS").split())
-    for forbidden_file in [*rel_diag_forbidden, "surfaces/mod.xu", "surfaces/perception_ring.xu"]:
+    for forbidden_file in [*rel_diag_forbidden, "surfaces/mod.xu", "surfaces/interaction.xu", "surfaces/widgets_contract.xu", "surfaces/perception_ring.xu"]:
         if forbidden_file in rel_all:
             errors.append(f"XU_RELEASE_SRCS unexpectedly includes {forbidden_file}")
 
@@ -613,10 +624,10 @@ def main() -> int:
         errors.append(f"ARM64_RELEASE_XU_SRCS must be {{'arch/arm64/main.xu'}}, got {sorted(arm64_rel_cli)}")
 
     arm64_rel_deps = set(expand_make_var(mk_vars, "ARM64_RELEASE_DEPS").split()) | set(expand_make_var(mk_vars, "ARM64_PKG_CORE_SRCS").split()) | set(expand_make_var(mk_vars, "ARM64_PKG_STUB_SRCS").split())
-    for req_shared in ("hal/arch.xu", "hal/pci_dma.xu", "hal/pmm/pmm.xu", "drivers/virtio/transport.xu", "drivers/nvme/nvme.xu", "drivers/usb/hid.xu", "drivers/usb/xhci.xu", "drivers/audio_hw/audio_hw.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu"):
+    for req_shared in ("hal/arch.xu", "hal/pci_dma.xu", "hal/pmm/pmm.xu", "drivers/virtio/transport.xu", "drivers/nvme/nvme.xu", "drivers/usb/hid.xu", "drivers/usb/xhci.xu", "drivers/audio_hw/audio_hw.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu", "xucore/xucore_drvhost.xu"):
         if req_shared not in arm64_rel_deps:
             errors.append(f"ARM64_RELEASE_DEPS missing shared {req_shared}")
-    for forbidden_arm in (*rel_diag_forbidden, "arch/arm64/shell/diag_arm64.xu", "arch/arm64/shell/xex_arm64.xu", "arch/embedded/hal.xu", "surfaces/mod.xu", "surfaces/perception_ring.xu"):
+    for forbidden_arm in (*rel_diag_forbidden, "arch/arm64/shell/diag_arm64.xu", "arch/arm64/shell/xex_arm64.xu", "arch/embedded/hal.xu", "surfaces/mod.xu", "surfaces/interaction.xu", "surfaces/widgets_contract.xu", "surfaces/perception_ring.xu"):
         if forbidden_arm in arm64_rel_deps:
             errors.append(f"ARM64 release deps unexpectedly include {forbidden_arm}")
 
@@ -629,7 +640,7 @@ def main() -> int:
         errors.append(f"ESP32P4_RELEASE_XU_SRCS must be {{'arch/esp32p4/main.xu'}}, got {sorted(p4_rel_cli)}")
 
     p4_rel_deps = set(expand_make_var(mk_vars, "ESP32P4_RELEASE_DEPS").split()) | set(expand_make_var(mk_vars, "EMBEDDED_CORE_XU_SRCS").split())
-    for forbidden_p4 in (*rel_diag_forbidden, "arch/esp32p4/diag/diag_p4.xu", "arch/embedded/selftest.xu", "surfaces/mod.xu", "surfaces/perception_ring.xu"):
+    for forbidden_p4 in (*rel_diag_forbidden, "arch/esp32p4/diag/diag_p4.xu", "arch/embedded/selftest.xu", "surfaces/mod.xu", "surfaces/interaction.xu", "surfaces/widgets_contract.xu", "surfaces/perception_ring.xu"):
         if forbidden_p4 in p4_rel_deps:
             errors.append(f"ESP32-P4 release build unexpectedly includes {forbidden_p4}")
 
@@ -642,10 +653,10 @@ def main() -> int:
         | set(expand_make_var(mk_vars, "RISCV64_PKG_CORE_SRCS").split())
         | set(expand_make_var(mk_vars, "RISCV64_PKG_STUB_SRCS").split())
     )
-    for req_shared in ("hal/arch.xu", "hal/pci_dma.xu", "hal/pmm/pmm.xu", "drivers/virtio/transport.xu", "drivers/nvme/nvme.xu", "drivers/usb/hid.xu", "drivers/usb/xhci.xu", "drivers/audio_hw/audio_hw.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu"):
+    for req_shared in ("hal/arch.xu", "hal/pci_dma.xu", "hal/pmm/pmm.xu", "drivers/virtio/transport.xu", "drivers/nvme/nvme.xu", "drivers/usb/hid.xu", "drivers/usb/xhci.xu", "drivers/audio_hw/audio_hw.xu", "xucore/xucore_vfs.xu", "xucore/xucore_sys.xu", "xucore/xucore_drvhost.xu"):
         if req_shared not in rv64_rel_deps:
             errors.append(f"RISCV64_RELEASE_DEPS missing shared {req_shared}")
-    for forbidden_rv64 in (*rel_diag_forbidden, "arch/riscv64/shell/diag_rv64.xu", "arch/embedded/hal.xu", "surfaces/mod.xu", "surfaces/perception_ring.xu"):
+    for forbidden_rv64 in (*rel_diag_forbidden, "arch/riscv64/shell/diag_rv64.xu", "arch/embedded/hal.xu", "surfaces/mod.xu", "surfaces/interaction.xu", "surfaces/widgets_contract.xu", "surfaces/perception_ring.xu"):
         if forbidden_rv64 in rv64_rel_deps:
             errors.append(f"RISCV64 release deps unexpectedly include {forbidden_rv64}")
 

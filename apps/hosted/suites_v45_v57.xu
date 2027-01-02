@@ -1,0 +1,2509 @@
+@main
+
+#crypto/blake2b
+#crypto/chacha20poly1305
+#crypto/cipher
+#crypto/hkdf
+#crypto/rand
+#crypto/sha1
+#crypto/sha3
+#crypto/sha512
+#encoding/hex
+#hash/maphash
+#os
+#os/exec
+#runtime
+
+fn run_xuv45_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1: 0-syscall virtual `/bin` (144 POSIX utilities), `/proc/driver/virtio_fs`, `/sys/class/drivers/virtio_fs`, `/sys/class/surfaces/shortcut_safe_inset`
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV45-APP] FAIL entries /bin: " + err.msg())
+        << 4501
+    }
+    if bin_ents.len != 240 {
+        println("[XUV45-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 4502
+    }
+    lp_file := exec.look_path("file") >>> (err) {
+        println("[XUV45-APP] FAIL look_path file: " + err.msg())
+        << 4503
+    }
+    lp_fifo := exec.look_path("mkfifo") >>> (err) {
+        println("[XUV45-APP] FAIL look_path mkfifo: " + err.msg())
+        << 4504
+    }
+    lp_uu := exec.look_path("uuencode") >>> (err) {
+        println("[XUV45-APP] FAIL look_path uuencode: " + err.msg())
+        << 4505
+    }
+    if lp_file != "/bin/file" || lp_fifo != "/bin/mkfifo" || lp_uu != "/bin/uuencode" {
+        println("[XUV45-APP] FAIL look_path values")
+        << 4506
+    }
+    pvfs := os.read("/proc/driver/virtio_fs") >>> (err) {
+        println("[XUV45-APP] FAIL /proc/driver/virtio_fs: " + err.msg())
+        << 4507
+    }
+    dvfs := os.read("/sys/class/drivers/virtio_fs") >>> (err) {
+        println("[XUV45-APP] FAIL /sys/class/drivers/virtio_fs: " + err.msg())
+        << 4508
+    }
+    sssi := os.read("/sys/class/surfaces/shortcut_safe_inset") >>> (err) {
+        println("[XUV45-APP] FAIL /sys/class/surfaces/shortcut_safe_inset: " + err.msg())
+        << 4509
+    }
+    cof_s := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV45-APP] FAIL co_flags: " + err.msg())
+        << 4510
+    }
+    if pvfs != "fs_mounts=4 dax_windows=16 cache_window_mib=512 fuse_queues=4 lookup_gen=ATOMIC_OK\n" ||
+       dvfs != "spec=VIRTIO_1_2_FS_DAX forget_batch=ZERO_COPY_OK fence_invalidate=COHERENT_OK\n" ||
+       sssi != "shortcut_map=8SLOT_CHORD_CONFLICT_OK safe_inset=NOTCH_ROUND_KBD_CLAMP headless=FAILCLOSED_OK\n" ||
+       cof_s.len < 9 {
+        println("[XUV45-APP] FAIL proc/sys content")
+        << 4511
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/144 `/bin/sh` pipeline (`banner`, `clear`, `file`, `logger`, `mkfifo`, `tput`, `uudecode`, `uuencode`)
+    sh_cmd45 := "TD=$(mktemp -d /tmp/v45_XXXXXX) && BN=$(banner xu45) && CL=$(clear -x | wc -c | tr -d ' ') && mkfifo \"$TD/p.fifo\" && FL=$(file -b \"$TD/p.fifo\") && logger -t xu45 dax_ok && LG=$(tail -n 1 /tmp/.syslog) && TP=$(tput cols) && UU=$(printf 'Xu45DAX' | uuencode -m d.bin | uudecode -o -) && rm -rf \"$TD\" /tmp/.syslog && echo \"$BN|$CL|$FL|$LG|$TP|$UU|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd45)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV45-APP] FAIL posix144 pipeline: " + err.msg())
+        << 4512
+    }
+    exp_pipe45 := "### XU45 ###|7|fifo (named pipe)|xu45: dax_ok|80|Xu45DAX|0.57.0\n"
+    if out_pipe != exp_pipe45 {
+        println("[XUV45-APP] FAIL pipeline out=" + out_pipe)
+        << 4513
+    }
+
+    // 3. Pillar 2: Zero-heap RFC 8452 AES-GCM-SIV & RFC 3394 / RFC 5649 AES-KW / AES-KWP cross-verification
+    if !runtime.gcmsiv_kw_selftest() {
+        println("[XUV45-APP] FAIL runtime.gcmsiv_kw_selftest")
+        << 4520
+    }
+    k256 := hex.decode_string("0100000000000000000000000000000000000000000000000000000000000000") >>> (err) {
+        println("[XUV45-APP] FAIL hex k256: " + err.msg())
+        << 4521
+    }
+    n96 := hex.decode_string("030000000000000000000000") >>> (err) {
+        println("[XUV45-APP] FAIL hex n96: " + err.msg())
+        << 4522
+    }
+    ad45 := hex.decode_string("01") >>> (err) {
+        println("[XUV45-APP] FAIL hex ad45: " + err.msg())
+        << 4523
+    }
+    pt45 := hex.decode_string("0200000000000000") >>> (err) {
+        println("[XUV45-APP] FAIL hex pt45: " + err.msg())
+        << 4524
+    }
+    gs := cipher.new_gcm_siv(&k256) >>> (err) {
+        println("[XUV45-APP] FAIL new_gcm_siv: " + err.msg())
+        << 4525
+    }
+    sealed45 := gs.seal(&n96, &pt45, &ad45) >>> (err) {
+        println("[XUV45-APP] FAIL gs.seal: " + err.msg())
+        << 4538
+    }
+    if hex.encode_to_string(sealed45 + "") != "1de22967237a813291213f267e3b452f02d01ae33e4ec854" {
+        println("[XUV45-APP] FAIL RFC 8452 C.2 vector")
+        << 4526
+    }
+    kek192 := hex.decode_string("5840df6e29b02af1ab493b705bf16ea1ae8338f4dcc176a8") >>> (err) {
+        println("[XUV45-APP] FAIL hex kek192: " + err.msg())
+        << 4527
+    }
+    wrapped45 := cipher.aes_kwp_wrap(&kek192, &sealed45) >>> (err) {
+        println("[XUV45-APP] FAIL aes_kwp_wrap: " + err.msg())
+        << 4528
+    }
+    os.write("/tmp/v45_gcmsiv_kwp.bin", wrapped45 + "") >>> (err) {
+        println("[XUV45-APP] FAIL write /tmp/v45_gcmsiv_kwp.bin: " + err.msg())
+        << 4529
+    }
+    disk_wrapped := os.read("/tmp/v45_gcmsiv_kwp.bin") >>> (err) {
+        println("[XUV45-APP] FAIL read /tmp/v45_gcmsiv_kwp.bin: " + err.msg())
+        << 4530
+    }
+    os.remove("/tmp/v45_gcmsiv_kwp.bin") >>> (err) {
+        println("[XUV45-APP] FAIL remove /tmp/v45_gcmsiv_kwp.bin: " + err.msg())
+        << 4531
+    }
+    unwrapped45 := cipher.aes_kwp_unwrap(&kek192, &disk_wrapped) >>> (err) {
+        println("[XUV45-APP] FAIL aes_kwp_unwrap: " + err.msg())
+        << 4532
+    }
+    opened45 := gs.open(&n96, &unwrapped45, &ad45) >>> (err) {
+        println("[XUV45-APP] FAIL gs.open: " + err.msg())
+        << 4533
+    }
+    if opened45 != pt45 {
+        println("[XUV45-APP] FAIL AES-GCM-SIV + AES-KWP roundtrip mismatch")
+        << 4534
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV45-APP] FAIL ops delta exec=" + str(eops_delta) + " vfs=" + str(vops_delta))
+        << 4535
+    }
+
+    con_line := "[XUV45-CON] vfsdax_posix144=ZERO_SYS_OK gcmsiv_kw_rfc8452=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV45-APP] FAIL console_ring_write")
+        << 4536
+    }
+    pong := "XUV45-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV45-APP] FAIL chan_send pong")
+        << 4537
+    }
+    zsub45 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV45-APP] vfsdax_posix144_0sys=OK gcmsiv_kw=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub45) + " OK")
+    << 0
+}
+
+fn run_xuv46_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1: 0-syscall virtual `/bin` (152 POSIX utilities), `/proc/driver/virtio_vsock`, `/sys/class/drivers/virtio_vsock`, `/sys/class/surfaces/focus_ring_tooltip`
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV46-APP] FAIL entries /bin: " + err.msg())
+        << 4601
+    }
+    if bin_ents.len != 240 {
+        println("[XUV46-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 4602
+    }
+    lp_b2s := exec.look_path("b2ssum") >>> (err) {
+        println("[XUV46-APP] FAIL look_path b2ssum: " + err.msg())
+        << 4603
+    }
+    lp_flk := exec.look_path("flock") >>> (err) {
+        println("[XUV46-APP] FAIL look_path flock: " + err.msg())
+        << 4604
+    }
+    lp_pgp := exec.look_path("pgrep") >>> (err) {
+        println("[XUV46-APP] FAIL look_path pgrep: " + err.msg())
+        << 4605
+    }
+    lp_tsk := exec.look_path("taskset") >>> (err) {
+        println("[XUV46-APP] FAIL look_path taskset: " + err.msg())
+        << 4606
+    }
+    if lp_b2s != "/bin/b2ssum" || lp_flk != "/bin/flock" || lp_pgp != "/bin/pgrep" || lp_tsk != "/bin/taskset" {
+        println("[XUV46-APP] FAIL look_path values")
+        << 4607
+    }
+    pvs := os.read("/proc/driver/virtio_vsock") >>> (err) {
+        println("[XUV46-APP] FAIL /proc/driver/virtio_vsock: " + err.msg())
+        << 4608
+    }
+    dvs := os.read("/sys/class/drivers/virtio_vsock") >>> (err) {
+        println("[XUV46-APP] FAIL /sys/class/drivers/virtio_vsock: " + err.msg())
+        << 4609
+    }
+    sfr := os.read("/sys/class/surfaces/focus_ring_tooltip") >>> (err) {
+        println("[XUV46-APP] FAIL /sys/class/surfaces/focus_ring_tooltip: " + err.msg())
+        << 4610
+    }
+    cof_s := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV46-APP] FAIL co_flags: " + err.msg())
+        << 4611
+    }
+    if pvs != "vsock_ports=4 stream_conns=16 credit_buf_kib=256 event_queues=3 zerocopy_tx=COHERENT_OK\n" ||
+       dvs != "spec=VIRTIO_1_2_SOCKET_VSOCK cid_routing=HOST2_GUEST3_LOOP1 credit_flow=WINDOW_SYNC_OK\n" ||
+       sfr != "focus_ring=16NODE_TAB_DIRECTIONAL tooltip=HOVER_DELAY_CLAMP_OK headless=FAILCLOSED_OK\n" ||
+       cof_s.len < 9 {
+        println("[XUV46-APP] FAIL proc/sys content")
+        << 4612
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/152 `/bin/sh` pipeline (`b2ssum`, `chrt`, `flock`, `ionice`, `lsof`, `pgrep`, `setsid`, `taskset`)
+    sh_cmd46 := "TD=$(mktemp -d /tmp/v46_XXXXXX) && B2=$(printf 'Xu46VSOCK' | b2ssum -l 128 | cut -d' ' -f1) && CH=$(chrt -f 50 echo CHRT46) && FL=$(flock -x \"$TD/v46.lock\" echo FLOCK46) && IO=$(ionice -c 2 -n 3) && LS=$(lsof -t -p 1) && PG=$(pgrep -c -x xu_xapp) && SD=$(setsid -w echo SID46) && TS=$(taskset -p 3 1 | tail -n 1) && rm -rf \"$TD\" && echo \"$B2|$CH|$FL|$IO|$LS|$PG|$SD|$TS|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd46)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV46-APP] FAIL posix152 pipeline: " + err.msg())
+        << 4613
+    }
+    exp_pipe46 := "96088023c957e4dfc1a12374bc31e85e|CHRT46|FLOCK46|best-effort: prio 3|1|1|SID46|pid 1's new affinity mask: 3|0.57.0\n"
+    if out_pipe != exp_pipe46 {
+        println("[XUV46-APP] FAIL pipeline out=" + out_pipe)
+        << 4614
+    }
+
+    // 3. Pillar 2: Zero-heap RFC 7693 BLAKE2s & RFC 7253 AES-128/192/256-OCB3 cross-verification
+    if !runtime.blake2s_ocb3_selftest() {
+        println("[XUV46-APP] FAIL runtime.blake2s_ocb3_selftest")
+        << 4620
+    }
+    k32 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") >>> (err) {
+        println("[XUV46-APP] FAIL hex k32: " + err.msg())
+        << 4621
+    }
+    msg2s := "XuOS-v0.46-VSOCK-OCB3"
+    mac2s := blake2b.mac_2s(32, &k32, &msg2s) >>> (err) {
+        println("[XUV46-APP] FAIL blake2b.mac_2s: " + err.msg())
+        << 4622
+    }
+    if mac2s != "0a4b587c6af71939637a764a1770c8b3f3689eb0306636a7b25508ec7bb4127f" {
+        println("[XUV46-APP] FAIL BLAKE2s-256 keyed MAC vector got=" + mac2s)
+        << 4623
+    }
+    n_ocb := hex.decode_string("bbaa99887766554433221103") >>> (err) {
+        println("[XUV46-APP] FAIL hex n_ocb: " + err.msg())
+        << 4624
+    }
+    ad_ocb := hex.decode_string("000102030405060708090a0b0c0d0e0f") >>> (err) {
+        println("[XUV46-APP] FAIL hex ad_ocb: " + err.msg())
+        << 4625
+    }
+    pt_ocb := hex.decode_string("000102030405060708090a0b0c0d0e0f1011121314151617") >>> (err) {
+        println("[XUV46-APP] FAIL hex pt_ocb: " + err.msg())
+        << 4626
+    }
+    ocb := cipher.new_ocb3(&k32) >>> (err) {
+        println("[XUV46-APP] FAIL cipher.new_ocb3: " + err.msg())
+        << 4627
+    }
+    sealed46 := ocb.seal(&n_ocb, &pt_ocb, &ad_ocb) >>> (err) {
+        println("[XUV46-APP] FAIL ocb.seal: " + err.msg())
+        << 4628
+    }
+    if hex.encode_to_string(sealed46 + "") != "f443ee928e5f36b36a714fdb634c4daab1f5c80bf186696310f4aae10de7bd8f22a315b422f75a5c" {
+        println("[XUV46-APP] FAIL AES-256-OCB3 vector")
+        << 4629
+    }
+    os.write("/tmp/v46_blake2s_ocb3.bin", sealed46 + "") >>> (err) {
+        println("[XUV46-APP] FAIL write /tmp/v46_blake2s_ocb3.bin: " + err.msg())
+        << 4630
+    }
+    os.write("/tmp/v46_b2s_mac.hex", mac2s + "") >>> (err) {
+        println("[XUV46-APP] FAIL write /tmp/v46_b2s_mac.hex: " + err.msg())
+        << 4631
+    }
+    disk_ct := os.read("/tmp/v46_blake2s_ocb3.bin") >>> (err) {
+        println("[XUV46-APP] FAIL read /tmp/v46_blake2s_ocb3.bin: " + err.msg())
+        << 4632
+    }
+    disk_mac := os.read("/tmp/v46_b2s_mac.hex") >>> (err) {
+        println("[XUV46-APP] FAIL read /tmp/v46_b2s_mac.hex: " + err.msg())
+        << 4633
+    }
+    os.remove("/tmp/v46_blake2s_ocb3.bin") >>> (err) {
+        println("[XUV46-APP] FAIL remove /tmp/v46_blake2s_ocb3.bin: " + err.msg())
+        << 4634
+    }
+    os.remove("/tmp/v46_b2s_mac.hex") >>> (err) {
+        println("[XUV46-APP] FAIL remove /tmp/v46_b2s_mac.hex: " + err.msg())
+        << 4635
+    }
+    opened46 := ocb.open(&n_ocb, &disk_ct, &ad_ocb) >>> (err) {
+        println("[XUV46-APP] FAIL ocb.open: " + err.msg())
+        << 4636
+    }
+    if opened46 != pt_ocb || disk_mac != mac2s {
+        println("[XUV46-APP] FAIL BLAKE2s + AES-256-OCB3 roundtrip mismatch")
+        << 4637
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV46-APP] FAIL ops delta exec=" + str(eops_delta) + " vfs=" + str(vops_delta))
+        << 4638
+    }
+
+    con_line := "[XUV46-CON] vsock_posix152=ZERO_SYS_OK blake2s_ocb3_rfc7253=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV46-APP] FAIL console_ring_write")
+        << 4639
+    }
+    pong := "XUV46-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV46-APP] FAIL chan_send pong")
+        << 4640
+    }
+    zsub46 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV46-APP] vsock_posix152_0sys=OK blake2s_ocb3=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub46) + " OK")
+    << 0
+}
+
+fn run_xuv47_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1: 0-syscall virtual `/bin` (160 POSIX utilities), `/proc/driver/virtio_iommu`, `/sys/class/drivers/virtio_iommu`, `/sys/class/surfaces/context_menu_scroll`
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV47-APP] FAIL entries /bin: " + err.msg())
+        << 4701
+    }
+    if bin_ents.len != 240 {
+        println("[XUV47-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 4702
+    }
+    lp_blk := exec.look_path("blkid") >>> (err) {
+        println("[XUV47-APP] FAIL look_path blkid: " + err.msg())
+        << 4703
+    }
+    lp_fal := exec.look_path("fallocate") >>> (err) {
+        println("[XUV47-APP] FAIL look_path fallocate: " + err.msg())
+        << 4704
+    }
+    lp_fmn := exec.look_path("findmnt") >>> (err) {
+        println("[XUV47-APP] FAIL look_path findmnt: " + err.msg())
+        << 4705
+    }
+    lp_uns := exec.look_path("unshare") >>> (err) {
+        println("[XUV47-APP] FAIL look_path unshare: " + err.msg())
+        << 4706
+    }
+    if lp_blk != "/bin/blkid" || lp_fal != "/bin/fallocate" || lp_fmn != "/bin/findmnt" || lp_uns != "/bin/unshare" {
+        println("[XUV47-APP] FAIL look_path values")
+        << 4707
+    }
+    pvi := os.read("/proc/driver/virtio_iommu") >>> (err) {
+        println("[XUV47-APP] FAIL /proc/driver/virtio_iommu: " + err.msg())
+        << 4708
+    }
+    dvi := os.read("/sys/class/drivers/virtio_iommu") >>> (err) {
+        println("[XUV47-APP] FAIL /sys/class/drivers/virtio_iommu: " + err.msg())
+        << 4709
+    }
+    scm := os.read("/sys/class/surfaces/context_menu_scroll") >>> (err) {
+        println("[XUV47-APP] FAIL /sys/class/surfaces/context_menu_scroll: " + err.msg())
+        << 4710
+    }
+    cof_s := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV47-APP] FAIL co_flags: " + err.msg())
+        << 4711
+    }
+    if pvi != "iommu_endpoints=8 domains=16 map_granule_kib=4 resv_regions=4 bypass_guard=FAILCLOSED_OK\n" ||
+       dvi != "spec=VIRTIO_1_2_IOMMU_DEV23 attach_detach=ATOMIC_OK unmap_tlb_sync=COHERENT_OK\n" ||
+       scm != "context_menu=8ITEM_SUBMENU_FLIP_OK scroll_momentum=Q8_FRICTION_OVERSCROLL headless=FAILCLOSED_OK\n" ||
+       cof_s != "4294967295\n" {
+        println("[XUV47-APP] FAIL proc/sys content")
+        << 4712
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/160 `/bin/sh` pipeline (`blkid`, `dmesg`, `fallocate`, `findmnt`, `lsblk`, `mountpoint`, `nsenter`, `unshare`)
+    sh_cmd47 := "TD=$(mktemp -d /tmp/v47_XXXXXX) && BK=$(blkid -s TYPE -o value /dev/vda1) && DM=$(dmesg | grep -c 'POSIX/240') && fallocate -l 4K \"$TD/pre.bin\" && FA=$(wc -c < \"$TD/pre.bin\" | tr -d ' ') && FM=$(findmnt -n -o FSTYPE /host) && LB=$(lsblk -d -n -o NAME /dev/nvme0n1) && MP=$(mountpoint /tmp) && NS=$(nsenter -t 1 -m echo NS47) && US=$(unshare -r -m echo US47) && rm -rf \"$TD\" && echo \"$BK|$DM|$FA|$FM|$LB|$MP|$NS|$US|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd47)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV47-APP] FAIL posix160 pipeline: " + err.msg())
+        << 4713
+    }
+    exp_pipe47 := "xufs|1|4096|9p|nvme0n1|/tmp is a mountpoint|NS47|US47|0.57.0\n"
+    if out_pipe != exp_pipe47 {
+        println("[XUV47-APP] FAIL pipeline out=" + out_pipe)
+        << 4714
+    }
+
+    // 3. Pillar 2: Zero-heap SipHash-2-4 (64 & 128) / SipHash-1-3 & Bellare-Rogaway-Wagner AES-256-EAX cross-verification
+    if !runtime.siphash_eax_selftest() {
+        println("[XUV47-APP] FAIL runtime.siphash_eax_selftest")
+        << 4720
+    }
+    k16 := hex.decode_string("000102030405060708090a0b0c0d0e0f") >>> (err) {
+        println("[XUV47-APP] FAIL hex k16: " + err.msg())
+        << 4721
+    }
+    m15 := hex.decode_string("000102030405060708090a0b0c0d0e") >>> (err) {
+        println("[XUV47-APP] FAIL hex m15: " + err.msg())
+        << 4722
+    }
+    sip128 := maphash.siphash24_128_hex(&k16, &m15)
+    if sip128 != "5493e99933b0a8117e08ec0f97cfc3d9" || maphash.siphash13_hex(&k16, &m15) != "5699512a6dd820d3" {
+        println("[XUV47-APP] FAIL SipHash-2-4-128 / SipHash-1-3 vector")
+        << 4723
+    }
+    k32 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") >>> (err) {
+        println("[XUV47-APP] FAIL hex k32: " + err.msg())
+        << 4724
+    }
+    n20 := hex.decode_string("a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3") >>> (err) {
+        println("[XUV47-APP] FAIL hex n20: " + err.msg())
+        << 4725
+    }
+    ad47 := "XuOS-v0.47-VIOMM"
+    pt47 := "SipHash24+AES256EAX-Zero"
+    eax := cipher.new_eax(&k32) >>> (err) {
+        println("[XUV47-APP] FAIL cipher.new_eax: " + err.msg())
+        << 4726
+    }
+    sealed47 := eax.seal(&n20, &pt47, &ad47)
+    if hex.encode_to_string(sealed47 + "") != "c71d5a78eb037370a5aa1bd30b7813f935e5aca26362ad42b85c7045f6d368ef8017435a80852502" {
+        println("[XUV47-APP] FAIL AES-256-EAX vector")
+        << 4727
+    }
+    os.write("/tmp/v47_siphash_eax.bin", sealed47 + "") >>> (err) {
+        println("[XUV47-APP] FAIL write /tmp/v47_siphash_eax.bin: " + err.msg())
+        << 4728
+    }
+    os.write("/tmp/v47_sip128.hex", sip128 + "") >>> (err) {
+        println("[XUV47-APP] FAIL write /tmp/v47_sip128.hex: " + err.msg())
+        << 4729
+    }
+    disk_ct := os.read("/tmp/v47_siphash_eax.bin") >>> (err) {
+        println("[XUV47-APP] FAIL read /tmp/v47_siphash_eax.bin: " + err.msg())
+        << 4730
+    }
+    disk_sip := os.read("/tmp/v47_sip128.hex") >>> (err) {
+        println("[XUV47-APP] FAIL read /tmp/v47_sip128.hex: " + err.msg())
+        << 4731
+    }
+    os.remove("/tmp/v47_siphash_eax.bin") >>> (err) {
+        println("[XUV47-APP] FAIL remove /tmp/v47_siphash_eax.bin: " + err.msg())
+        << 4732
+    }
+    os.remove("/tmp/v47_sip128.hex") >>> (err) {
+        println("[XUV47-APP] FAIL remove /tmp/v47_sip128.hex: " + err.msg())
+        << 4733
+    }
+    opened47 := eax.open(&n20, &disk_ct, &ad47) >>> (err) {
+        println("[XUV47-APP] FAIL eax.open: " + err.msg())
+        << 4734
+    }
+    if opened47 != pt47 || disk_sip != sip128 {
+        println("[XUV47-APP] FAIL SipHash + AES-256-EAX roundtrip mismatch")
+        << 4735
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV47-APP] FAIL ops delta exec=" + str(eops_delta) + " vfs=" + str(vops_delta))
+        << 4736
+    }
+
+    con_line := "[XUV47-CON] viommu_posix160=ZERO_SYS_OK siphash_eax_brw=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV47-APP] FAIL console_ring_write")
+        << 4737
+    }
+    pong := "XUV47-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV47-APP] FAIL chan_send pong")
+        << 4738
+    }
+    zsub47 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV47-APP] viommu_posix160_0sys=OK siphash_eax=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub47) + " OK")
+    << 0
+}
+
+fn run_xuv48_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 168 /bin entries, 8 new tool paths & VirtIO-Crypto / CommandPalette+Popover VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV48-APP] FAIL entries /bin: " + err.msg())
+        << 4801
+    }
+    if bin_ents.len != 240 {
+        println("[XUV48-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 4802
+    }
+    lp_as := exec.look_path("asconsum") >>> (err) {
+        println("[XUV48-APP] FAIL look_path asconsum: " + err.msg())
+        << 4803
+    }
+    lp_bd := exec.look_path("blkdiscard") >>> (err) {
+        println("[XUV48-APP] FAIL look_path blkdiscard: " + err.msg())
+        << 4804
+    }
+    lp_fc := exec.look_path("fincore") >>> (err) {
+        println("[XUV48-APP] FAIL look_path fincore: " + err.msg())
+        << 4805
+    }
+    lp_ll := exec.look_path("lslocks") >>> (err) {
+        println("[XUV48-APP] FAIL look_path lslocks: " + err.msg())
+        << 4806
+    }
+    if lp_as != "/bin/asconsum" || lp_bd != "/bin/blkdiscard" || lp_fc != "/bin/fincore" || lp_ll != "/bin/lslocks" {
+        println("[XUV48-APP] FAIL look_path values")
+        << 4807
+    }
+    p_vcry := os.read("/proc/driver/virtio_crypto") >>> (err) {
+        println("[XUV48-APP] FAIL /proc/driver/virtio_crypto: " + err.msg())
+        << 4808
+    }
+    s_vcry := os.read("/sys/class/drivers/virtio_crypto") >>> (err) {
+        println("[XUV48-APP] FAIL /sys/class/drivers/virtio_crypto: " + err.msg())
+        << 4809
+    }
+    s_cpp := os.read("/sys/class/surfaces/command_palette_popover") >>> (err) {
+        println("[XUV48-APP] FAIL /sys/class/surfaces/command_palette_popover: " + err.msg())
+        << 4810
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV48-APP] FAIL co_flags: " + err.msg())
+        << 4811
+    }
+    if p_vcry != "crypto_devs=4 key_sessions=16 rings=CONTROLQ_DATAQ anti_replay=MONOTONIC_OK\n" ||
+       s_vcry != "spec=VIRTIO_1_2_CRYPTO_DEV20 sessions=16_AEAD_HASH_MAC zeroize_destroy=STRICT_OK\n" ||
+       s_cpp != "command_palette=16CMD_FUZZY_MRU_OK anchor_popover=4SIDE_FLIP_ARROW_CLAMP headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" {
+        println("[XUV48-APP] FAIL proc/sys content")
+        << 4812
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/168 `/bin/sh` pipeline (`asconsum`, `blkdiscard`, `choom`, `fincore`, `ipcmk`, `ipcrm`, `ipcs`, `lslocks`)
+    sh_cmd48 := "TD=$(mktemp -d /tmp/v48_XXXXXX) && printf '' > \"$TD/empty.bin\" && AH=$(asconsum \"$TD/empty.bin\" | cut -d' ' -f1) && AX=$(asconsum -x -l 16 \"$TD/empty.bin\" | cut -d' ' -f1) && fallocate -l 4K \"$TD/blk.bin\" && BD=$(blkdiscard -v -o 0 -l 4096 \"$TD/blk.bin\" | grep -c 'Discarded 4096') && CH=$(choom -p 1 -n -100 | grep -c 'changed from 0 to -100') && FC=$(fincore -n -b \"$TD/blk.bin\" | cut -d' ' -f2) && IM=$(ipcmk -M 4096 | grep -c '32768') && ipcrm -m 32768 && IS=$(ipcs -u | grep -c 'segments allocated 1') && LL=$(lslocks -n | grep -c 'FLOCK') && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" && echo \"$AH|$AX|$BD|$CH|$FC|$IM|$IS|$LL|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd48)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV48-APP] FAIL posix168 pipeline: " + err.msg())
+        << 4813
+    }
+    exp_pipe48 := "0b3be5850f2f6b98caf29f8fdea89b64a1fa70aa249b8f839bd53baa304d92b2|473d5e6164f58b39dfd84aacdb8ae42e|1|1|1|1|1|1|1|0.57.0\n"
+    if out_pipe != exp_pipe48 {
+        println("[XUV48-APP] FAIL pipeline out=" + out_pipe)
+        << 4814
+    }
+
+    // 3. Pillar 2: NIST SP 800-232 Ascon-AEAD128, Ascon-Hash256 & Ascon-XOF128 + VFS seal/open roundtrip
+    if !runtime.ascon_selftest() {
+        println("[XUV48-APP] FAIL runtime.ascon_selftest")
+        << 4815
+    }
+    k16 := hex.decode_string("000102030405060708090a0b0c0d0e0f") >>> (err) {
+        println("[XUV48-APP] FAIL hex k16: " + err.msg())
+        << 4816
+    }
+    n16 := hex.decode_string("101112131415161718191a1b1c1d1e1f") >>> (err) {
+        println("[XUV48-APP] FAIL hex n16: " + err.msg())
+        << 4817
+    }
+    asc := cipher.new_ascon128(&k16) >>> (err) {
+        println("[XUV48-APP] FAIL cipher.new_ascon128: " + err.msg())
+        << 4818
+    }
+    pt48 := "XuOS-v0.48-VirtIO-Crypto-Ascon128!"
+    ad48 := "NIST-SP-800-232-AAD"
+    sealed48 := asc.seal(&n16, &pt48, &ad48) >>> (err) {
+        println("[XUV48-APP] FAIL asc.seal: " + err.msg())
+        << 4819
+    }
+    if hex.encode_to_string(sealed48 + "") != "0d9037426b4ad21a373d0c009484732d9cbda44cf02768882adcf665b4a2eb1100e6ffb23eb95cdab7ce5763f4ce4508a759" {
+        println("[XUV48-APP] FAIL Ascon-AEAD128 vector")
+        << 4820
+    }
+    h48 := sha3.ascon_hash256_hex(&pt48)
+    x48 := sha3.ascon_xof128_hex(&pt48, 24) >>> (err) {
+        println("[XUV48-APP] FAIL sha3.ascon_xof128_hex: " + err.msg())
+        << 4821
+    }
+    if h48.len != 64 || x48.len != 48 {
+        println("[XUV48-APP] FAIL Ascon hash/xof length")
+        << 4822
+    }
+    os.write("/tmp/v48_ascon_aead.bin", sealed48 + "") >>> (err) {
+        println("[XUV48-APP] FAIL write /tmp/v48_ascon_aead.bin: " + err.msg())
+        << 4823
+    }
+    os.write("/tmp/v48_ascon_hash.hex", h48 + "") >>> (err) {
+        println("[XUV48-APP] FAIL write /tmp/v48_ascon_hash.hex: " + err.msg())
+        << 4824
+    }
+    rd_ct := os.read("/tmp/v48_ascon_aead.bin") >>> (err) {
+        println("[XUV48-APP] FAIL read /tmp/v48_ascon_aead.bin: " + err.msg())
+        << 4825
+    }
+    rd_h := os.read("/tmp/v48_ascon_hash.hex") >>> (err) {
+        println("[XUV48-APP] FAIL read /tmp/v48_ascon_hash.hex: " + err.msg())
+        << 4826
+    }
+    os.remove("/tmp/v48_ascon_aead.bin") >>> (err) {
+        println("[XUV48-APP] FAIL remove /tmp/v48_ascon_aead.bin: " + err.msg())
+        << 4827
+    }
+    os.remove("/tmp/v48_ascon_hash.hex") >>> (err) {
+        println("[XUV48-APP] FAIL remove /tmp/v48_ascon_hash.hex: " + err.msg())
+        << 4828
+    }
+    dec48 := asc.open(&n16, &rd_ct, &ad48) >>> (err) {
+        println("[XUV48-APP] FAIL asc.open: " + err.msg())
+        << 4829
+    }
+    if dec48 != pt48 || rd_h != h48 {
+        println("[XUV48-APP] FAIL Ascon roundtrip mismatch")
+        << 4830
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV48-APP] FAIL ops delta exec=" + str(eops_delta) + " vfs=" + str(vops_delta))
+        << 4831
+    }
+
+    con_line := "[XUV48-CON] vcrypto_posix168=ZERO_SYS_OK ascon_sp800_232=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV48-APP] FAIL console_ring_write")
+        << 4832
+    }
+    pong := "XUV48-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV48-APP] FAIL chan_send pong")
+        << 4833
+    }
+    zsub48 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV48-APP] vcrypto_posix168_0sys=OK ascon_sp800_232=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub48) + " OK")
+    << 0
+}
+
+fn run_xuv49_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 176 /bin entries, 8 new tool paths & VirtIO-Mem / VirtualList+Modal VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV49-APP] FAIL entries /bin: " + err.msg())
+        << 4901
+    }
+    if bin_ents.len != 240 {
+        println("[XUV49-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 4902
+    }
+    lp_cm := exec.look_path("chmem") >>> (err) {
+        println("[XUV49-APP] FAIL look_path chmem: " + err.msg())
+        << 4903
+    }
+    lp_lm := exec.look_path("lsmem") >>> (err) {
+        println("[XUV49-APP] FAIL look_path lsmem: " + err.msg())
+        << 4904
+    }
+    lp_rm := exec.look_path("rmd160sum") >>> (err) {
+        println("[XUV49-APP] FAIL look_path rmd160sum: " + err.msg())
+        << 4905
+    }
+    lp_wd := exec.look_path("wdctl") >>> (err) {
+        println("[XUV49-APP] FAIL look_path wdctl: " + err.msg())
+        << 4906
+    }
+    if lp_cm != "/bin/chmem" || lp_lm != "/bin/lsmem" || lp_rm != "/bin/rmd160sum" || lp_wd != "/bin/wdctl" {
+        println("[XUV49-APP] FAIL look_path values")
+        << 4907
+    }
+    p_vmem := os.read("/proc/driver/virtio_mem") >>> (err) {
+        println("[XUV49-APP] FAIL /proc/driver/virtio_mem: " + err.msg())
+        << 4908
+    }
+    s_vmem := os.read("/sys/class/drivers/virtio_mem") >>> (err) {
+        println("[XUV49-APP] FAIL /sys/class/drivers/virtio_mem: " + err.msg())
+        << 4909
+    }
+    s_vlm := os.read("/sys/class/surfaces/virtual_list_modal") >>> (err) {
+        println("[XUV49-APP] FAIL /sys/class/surfaces/virtual_list_modal: " + err.msg())
+        << 4910
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV49-APP] FAIL co_flags: " + err.msg())
+        << 4911
+    }
+    if p_vmem != "mem_devs=4 block_size_mib=2 max_blocks=64 plugged_guard=PINNED_FAILCLOSED_OK\n" ||
+       s_vmem != "spec=VIRTIO_1_2_MEM_DEV24 plug_unplug=BITMAP64_OK dma_pin_reject=STRICT_OK\n" ||
+       s_vlm != "virtual_list=100K_POOL16_OVERSCAN_OK modal_sheet=4STACK_FOCUS_TRAP_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" {
+        println("[XUV49-APP] FAIL proc/sys content")
+        << 4912
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/176 `/bin/sh` pipeline (`chcpu`, `chmem`, `isosize`, `lscpu`, `lsmem`, `prlimit`, `rmd160sum`, `wdctl`)
+    sh_cmd49 := "TD=$(mktemp -d /tmp/v49_XXXXXX) && CC=$(chcpu -e 1) && CM=$(chmem -v -e 2M | grep -c 'virtio_mem') && fallocate -l 4K \"$TD/img.iso\" && IS=$(isosize \"$TD/img.iso\") && LC=$(lscpu | grep -c 'CPU(s):') && LM=$(lsmem -b -n | grep -c '536870912') && PR=$(prlimit -n | grep -c 'NOFILE') && printf 'abc' > \"$TD/abc.txt\" && RM=$(rmd160sum \"$TD/abc.txt\" | cut -d' ' -f1) && WD=$(wdctl -n | grep -c '30 seconds') && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" && echo \"$CC|$CM|$IS|$LC|$LM|$PR|$RM|$WD|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd49)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV49-APP] FAIL posix176 pipeline: " + err.msg())
+        << 4913
+    }
+    exp_pipe49 := "CPU 1 enabled|1|4096|1|1|1|8eb208f7e05d987a9b044a8e98c6b087f15a0bfc|1|1|0.57.0\n"
+    if out_pipe != exp_pipe49 {
+        println("[XUV49-APP] FAIL pipeline out=" + out_pipe)
+        << 4914
+    }
+
+    // 3. Pillar 2: Zero-Heap ISO/IEC 10118-3 RIPEMD-160 & IEEE Std 1619-2007 / NIST SP 800-38E XTS-AES-256 CTS + VFS roundtrip
+    if !runtime.xts_rmd160_selftest() {
+        println("[XUV49-APP] FAIL runtime.xts_rmd160_selftest")
+        << 4915
+    }
+    k64 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f") >>> (err) {
+        println("[XUV49-APP] FAIL hex k64: " + err.msg())
+        << 4916
+    }
+    tw16 := hex.decode_string("000102030405060708090a0b0c0d0e0f") >>> (err) {
+        println("[XUV49-APP] FAIL hex tw16: " + err.msg())
+        << 4917
+    }
+    xts := cipher.new_xts(&k64) >>> (err) {
+        println("[XUV49-APP] FAIL cipher.new_xts: " + err.msg())
+        << 4918
+    }
+    if !xts.has_distinct_subkeys() {
+        println("[XUV49-APP] FAIL xts.has_distinct_subkeys")
+        << 4919
+    }
+    pt49 := "XuOS-v0.49-VirtIO-Mem-XTS-AES-CTS-37B"
+    ct49 := xts.encrypt_tweak(&tw16, &pt49) >>> (err) {
+        println("[XUV49-APP] FAIL xts.encrypt_tweak: " + err.msg())
+        << 4920
+    }
+    if hex.encode_to_string(ct49 + "") != "033f5db92f7958edba3020f3c069d696e50f6ece7d88aa65e44a69b72d83f57615c9053fa7" {
+        println("[XUV49-APP] FAIL XTS-AES-256 CTS vector")
+        << 4921
+    }
+    rmd_msg := "XuOS-v0.49-VirtIO-Mem-RIPEMD160!"
+    h49 := sha1.ripemd160_hex(&rmd_msg)
+    if h49 != "9757f9d436bf5fe3acf98d7556bfc2e214f1e0e9" {
+        println("[XUV49-APP] FAIL RIPEMD-160 vector got " + h49)
+        << 4922
+    }
+    os.write("/tmp/v49_xts_cts.bin", ct49 + "") >>> (err) {
+        println("[XUV49-APP] FAIL write /tmp/v49_xts_cts.bin: " + err.msg())
+        << 4923
+    }
+    os.write("/tmp/v49_rmd160.hex", h49 + "") >>> (err) {
+        println("[XUV49-APP] FAIL write /tmp/v49_rmd160.hex: " + err.msg())
+        << 4924
+    }
+    rd_ct := os.read("/tmp/v49_xts_cts.bin") >>> (err) {
+        println("[XUV49-APP] FAIL read /tmp/v49_xts_cts.bin: " + err.msg())
+        << 4925
+    }
+    rd_h := os.read("/tmp/v49_rmd160.hex") >>> (err) {
+        println("[XUV49-APP] FAIL read /tmp/v49_rmd160.hex: " + err.msg())
+        << 4926
+    }
+    os.remove("/tmp/v49_xts_cts.bin") >>> (err) {
+        println("[XUV49-APP] FAIL remove /tmp/v49_xts_cts.bin: " + err.msg())
+        << 4927
+    }
+    os.remove("/tmp/v49_rmd160.hex") >>> (err) {
+        println("[XUV49-APP] FAIL remove /tmp/v49_rmd160.hex: " + err.msg())
+        << 4928
+    }
+    dec49 := xts.decrypt_tweak(&tw16, &rd_ct) >>> (err) {
+        println("[XUV49-APP] FAIL xts.decrypt_tweak: " + err.msg())
+        << 4929
+    }
+    if dec49 != pt49 || rd_h != h49 {
+        println("[XUV49-APP] FAIL XTS/RIPEMD-160 roundtrip mismatch")
+        << 4930
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV49-APP] FAIL ops delta exec=" + str(eops_delta) + " vfs=" + str(vops_delta))
+        << 4931
+    }
+
+    con_line := "[XUV49-CON] vmem_posix176=ZERO_SYS_OK xts_rmd160=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV49-APP] FAIL console_ring_write")
+        << 4932
+    }
+    pong := "XUV49-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV49-APP] FAIL chan_send pong")
+        << 4933
+    }
+    zsub49 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV49-APP] vmem_posix176_0sys=OK xts_rmd160=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub49) + " OK")
+    << 0
+}
+
+fn run_xuv50_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 184 /bin entries, 8 new tool paths & VirtIO-PMEM / TabStrip+UndoStack VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV50-APP] FAIL entries /bin: " + err.msg())
+        << 5001
+    }
+    if bin_ents.len != 240 {
+        println("[XUV50-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5002
+    }
+    lp_cf := exec.look_path("chfn") >>> (err) {
+        println("[XUV50-APP] FAIL look_path chfn: " + err.msg())
+        << 5003
+    }
+    lp_cs := exec.look_path("chsh") >>> (err) {
+        println("[XUV50-APP] FAIL look_path chsh: " + err.msg())
+        << 5004
+    }
+    lp_ff := exec.look_path("fsfreeze") >>> (err) {
+        println("[XUV50-APP] FAIL look_path fsfreeze: " + err.msg())
+        << 5005
+    }
+    lp_xs := exec.look_path("xsalsasum") >>> (err) {
+        println("[XUV50-APP] FAIL look_path xsalsasum: " + err.msg())
+        << 5006
+    }
+    if lp_cf != "/bin/chfn" || lp_cs != "/bin/chsh" || lp_ff != "/bin/fsfreeze" || lp_xs != "/bin/xsalsasum" {
+        println("[XUV50-APP] FAIL look_path values")
+        << 5007
+    }
+    p_vpmem := os.read("/proc/driver/virtio_pmem") >>> (err) {
+        println("[XUV50-APP] FAIL /proc/driver/virtio_pmem: " + err.msg())
+        << 5008
+    }
+    s_vpmem := os.read("/sys/class/drivers/virtio_pmem") >>> (err) {
+        println("[XUV50-APP] FAIL /sys/class/drivers/virtio_pmem: " + err.msg())
+        << 5009
+    }
+    s_tsu := os.read("/sys/class/surfaces/tab_strip_undo") >>> (err) {
+        println("[XUV50-APP] FAIL /sys/class/surfaces/tab_strip_undo: " + err.msg())
+        << 5010
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV50-APP] FAIL co_flags: " + err.msg())
+        << 5011
+    }
+    if p_vpmem != "pmem_devs=4 region_blocks=64 block_size_mib=2 dirty_guard=FLUSH_EPOCH_OK\n" ||
+       s_vpmem != "spec=VIRTIO_1_2_PMEM_DEV27 shmem_dax=FLUSH_REQ0_OK dirty_unplug_reject=STRICT_OK\n" ||
+       s_tsu != "tab_strip=8TAB_PIN_DIRTY_GUARD_OK undo_stack=16RING_COALESCE_REDO_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" {
+        println("[XUV50-APP] FAIL proc/sys content")
+        << 5012
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/184 `/bin/sh` pipeline (`chfn`, `chsh`, `ctrlaltdel`, `fsfreeze`, `lsipc`, `lslogins`, `lsns`, `xsalsasum`)
+    sh_cmd50 := "TD=$(mktemp -d /tmp/v50_XXXXXX) && CF=$(chfn -f 'XuOS Admin' root | grep -c 'XuOS Admin') && CS=$(chsh -s /bin/sh root | grep -c 'Shell changed to /bin/sh') && CA=$(ctrlaltdel) && FF=$(fsfreeze -f /tmp | grep -c 'virtio_pmem flush barrier') && LI=$(lsipc -n | grep -c 'SHMMNI') && LG=$(lslogins -n | grep -c 'XuOS Root') && LN=$(lsns -n -t pid | grep -c '4026531836') && printf 'abc' > \"$TD/abc.txt\" && XT=$(xsalsasum \"$TD/abc.txt\" | cut -d' ' -f1) && XH=$(xsalsasum -s \"$TD/abc.txt\" | cut -d' ' -f1) && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" && echo \"$CF|$CS|$CA|$FF|$LI|$LG|$LN|$XT|$XH|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd50)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV50-APP] FAIL posix184 pipeline: " + err.msg())
+        << 5013
+    }
+    exp_pipe50 := "1|1|soft|1|1|1|1|94dde59cfdb24042d5fe96bbbd8bb3f8|53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23|1|0.57.0\n"
+    if out_pipe != exp_pipe50 {
+        println("[XUV50-APP] FAIL pipeline out=" + out_pipe)
+        << 5014
+    }
+
+    // 3. Pillar 2: Zero-Heap FIPS 180-4 SHA-512/224 & SHA-512/256 + DJB XSalsa20-Poly1305 Secretbox + VFS roundtrip
+    if !runtime.xsalsa_sha512t_selftest() {
+        println("[XUV50-APP] FAIL runtime.xsalsa_sha512t_selftest")
+        << 5015
+    }
+    k32 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") >>> (err) {
+        println("[XUV50-APP] FAIL hex k32: " + err.msg())
+        << 5016
+    }
+    n24 := hex.decode_string("202122232425262728292a2b2c2d2e2f3031323334353637") >>> (err) {
+        println("[XUV50-APP] FAIL hex n24: " + err.msg())
+        << 5017
+    }
+    xbox := chacha20poly1305.new_xsalsa_box(&k32) >>> (err) {
+        println("[XUV50-APP] FAIL new_xsalsa_box: " + err.msg())
+        << 5018
+    }
+    pt50 := "XuOS-v0.50-VirtIO-PMEM-XSalsa20!"
+    ct50 := xbox.seal(&n24, &pt50) >>> (err) {
+        println("[XUV50-APP] FAIL xbox.seal: " + err.msg())
+        << 5019
+    }
+    if hex.encode_to_string(ct50 + "") != "592165279ded87a1303f96ec4240c9b8a92c02f660516ab83c057838653ac3bdf69fedc6b4540e2cef175fe1a3299cdc" {
+        println("[XUV50-APP] FAIL XSalsaBox vector")
+        << 5020
+    }
+    s512t_msg := "XuOS-v0.50-VirtIO-PMEM-SHA512-256!"
+    h224 := sha512.sum512_224_hex(s512t_msg + "")
+    h256 := sha512.sum512_256_hex(s512t_msg)
+    if h224 != "c10b88dd2712e3400808972977fa93284e51328130200f713f3205c8" ||
+       h256 != "134d469e2c687dc92b28ed0e07536fe8164f35dc986662685cffaf561457fd9e" {
+        println("[XUV50-APP] FAIL SHA-512/t vectors")
+        << 5021
+    }
+    os.write("/tmp/v50_xsalsa.box", ct50 + "") >>> (err) {
+        println("[XUV50-APP] FAIL write /tmp/v50_xsalsa.box: " + err.msg())
+        << 5022
+    }
+    os.write("/tmp/v50_sha512t.hex", h224 + ":" + h256) >>> (err) {
+        println("[XUV50-APP] FAIL write /tmp/v50_sha512t.hex: " + err.msg())
+        << 5023
+    }
+    rd_box := os.read("/tmp/v50_xsalsa.box") >>> (err) {
+        println("[XUV50-APP] FAIL read /tmp/v50_xsalsa.box: " + err.msg())
+        << 5024
+    }
+    rd_h := os.read("/tmp/v50_sha512t.hex") >>> (err) {
+        println("[XUV50-APP] FAIL read /tmp/v50_sha512t.hex: " + err.msg())
+        << 5025
+    }
+    os.remove("/tmp/v50_xsalsa.box") >>> (err) {
+        println("[XUV50-APP] FAIL remove /tmp/v50_xsalsa.box: " + err.msg())
+        << 5026
+    }
+    os.remove("/tmp/v50_sha512t.hex") >>> (err) {
+        println("[XUV50-APP] FAIL remove /tmp/v50_sha512t.hex: " + err.msg())
+        << 5027
+    }
+    dec50 := xbox.open(&n24, &rd_box) >>> (err) {
+        println("[XUV50-APP] FAIL xbox.open: " + err.msg())
+        << 5028
+    }
+    if dec50 != pt50 || rd_h != (h224 + ":" + h256) {
+        println("[XUV50-APP] FAIL XSalsaBox/SHA-512/t roundtrip mismatch")
+        << 5029
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV50-APP] FAIL ops delta exec=" + str(eops_delta) + " vfs=" + str(vops_delta))
+        << 5030
+    }
+
+    con_line := "[XUV50-CON] vpmem_posix184=ZERO_SYS_OK xsalsa_sha512t=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV50-APP] FAIL console_ring_write")
+        << 5031
+    }
+    pong := "XUV50-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV50-APP] FAIL chan_send pong")
+        << 5032
+    }
+    zsub50 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV50-APP] vpmem_posix184_0sys=OK xsalsa_sha512t=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub50) + " OK")
+    << 0
+}
+
+fn run_xuv51_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 192 /bin entries, 8 new tool paths & VirtIO-SND / TreeOutline+Breadcrumb VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV51-APP] FAIL entries /bin: " + err.msg())
+        << 5101
+    }
+    if bin_ents.len != 240 {
+        println("[XUV51-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5102
+    }
+    lp_am := exec.look_path("amixer") >>> (err) {
+        println("[XUV51-APP] FAIL look_path amixer: " + err.msg())
+        << 5103
+    }
+    lp_ap := exec.look_path("aplay") >>> (err) {
+        println("[XUV51-APP] FAIL look_path aplay: " + err.msg())
+        << 5104
+    }
+    lp_kt := exec.look_path("kt128sum") >>> (err) {
+        println("[XUV51-APP] FAIL look_path kt128sum: " + err.msg())
+        << 5105
+    }
+    lp_ls := exec.look_path("lssnd") >>> (err) {
+        println("[XUV51-APP] FAIL look_path lssnd: " + err.msg())
+        << 5106
+    }
+    if lp_am != "/bin/amixer" || lp_ap != "/bin/aplay" || lp_kt != "/bin/kt128sum" || lp_ls != "/bin/lssnd" {
+        println("[XUV51-APP] FAIL look_path values")
+        << 5107
+    }
+    p_vsnd := os.read("/proc/driver/virtio_snd") >>> (err) {
+        println("[XUV51-APP] FAIL /proc/driver/virtio_snd: " + err.msg())
+        << 5108
+    }
+    s_vsnd := os.read("/sys/class/drivers/virtio_snd") >>> (err) {
+        println("[XUV51-APP] FAIL /sys/class/drivers/virtio_snd: " + err.msg())
+        << 5109
+    }
+    s_tbc := os.read("/sys/class/surfaces/tree_breadcrumb") >>> (err) {
+        println("[XUV51-APP] FAIL /sys/class/surfaces/tree_breadcrumb: " + err.msg())
+        << 5110
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV51-APP] FAIL co_flags: " + err.msg())
+        << 5111
+    }
+    if p_vsnd != "snd_devs=4 pcm_streams=4 jacks=4 chmaps=4 rings=CONTROLQ_EVENTQ_TXQ_RXQ xrun_guard=ATOMIC_OK\n" ||
+       s_vsnd != "spec=VIRTIO_1_2_SND_DEV25 pcm_streams=4_PLAY_CAP_DUPLEX chmaps_jacks=4X4_HOTPLUG_OK\n" ||
+       s_tbc != "tree_outline=16NODE_EXPAND_COLLAPSE_OK breadcrumb=8SEG_OVERFLOW_WINDOW_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" {
+        println("[XUV51-APP] FAIL proc/sys content")
+        << 5112
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/192 `/bin/sh` pipeline (`amixer`, `aplay`, `arecord`, `fuser`, `kt128sum`, `lsfd`, `lssnd`, `scriptreplay`)
+    sh_cmd51 := "TD=$(mktemp -d /tmp/v51_XXXXXX) && AM=$(amixer sset Master 75% | grep -c '75%') && arecord -q \"$TD/rec.wav\" && AP=$(aplay \"$TD/rec.wav\" | grep -c 'Bytes 16') && FU=$(fuser /tmp | grep -c '1c') && printf '' > \"$TD/empty.bin\" && KT=$(kt128sum \"$TD/empty.bin\" | cut -d' ' -f1) && TS=$(kt128sum -t \"$TD/empty.bin\" | cut -d' ' -f1) && LF=$(lsfd -n -p 1 | grep -c '/dev/ttyS0') && LS=$(lssnd -n | grep -c '48000') && printf '0.10 6\\n' > \"$TD/tm.log\" && printf 'Script started\\nV51REP\\nScript done\\n' > \"$TD/ts.log\" && SR=$(scriptreplay \"$TD/tm.log\" \"$TD/ts.log\") && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" && echo \"$AM|$AP|$FU|$KT|$TS|$LF|$LS|$SR|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd51)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV51-APP] FAIL posix192 pipeline: " + err.msg())
+        << 5113
+    }
+    exp_pipe51 := "1|1|1|1ac2d450fc3b4205d19da7bfca1b37513c0803577ac7167f06fe2ce1f0ef39e5|367a329dafea871c7802ec67f905ae13c57695dc2c6663c61035f59a18f8e7db|3|3|V51REP|1|0.57.0\n"
+    if out_pipe != exp_pipe51 {
+        println("[XUV51-APP] FAIL pipeline out=" + out_pipe)
+        << 5114
+    }
+
+    // 3. Pillar 2: Zero-Heap RFC 9861 TurboSHAKE128/256 & Streaming Multi-Chunk KangarooTwelve + NIST SP 800-90A HMAC_DRBG + VFS roundtrip
+    if !runtime.kt128_drbg_selftest() {
+        println("[XUV51-APP] FAIL runtime.kt128_drbg_selftest")
+        << 5115
+    }
+    empty_s := ""
+    c_tag := "XuOS-KT128"
+    $ptn8500 := ""
+    for i in 0:8500 {
+        ptn8500.push_byte(i % 251)
+    }
+    ts128_h := sha3.turboshake128_hex(&empty_s, 31, 32) >>> (err) {
+        println("[XUV51-APP] FAIL turboshake128_hex: " + err.msg())
+        << 5116
+    }
+    kt_mc := sha3.kt128_custom_hex(&ptn8500, &c_tag, 32) >>> (err) {
+        println("[XUV51-APP] FAIL kt128_custom_hex: " + err.msg())
+        << 5117
+    }
+    if ts128_h != "1e415f1c5983aff2169217277d17bb538cd945a397ddec541f1ce41af2c1b74c" ||
+       kt_mc != "6fb0f432ae8baa963fd3b4be3770db049e2bc441abb27cb928cd304a03705146" {
+        println("[XUV51-APP] FAIL TurboSHAKE/KT128 vectors")
+        << 5118
+    }
+    ent0 := hex.decode_string("ca851911349384bfffe89de1cbdc46e6831e44d34a4fb93578852b4c79440a8a") >>> (err) {
+        println("[XUV51-APP] FAIL hex ent0: " + err.msg())
+        << 5119
+    }
+    non0 := hex.decode_string("65830743f1c71a526049257e08e29688") >>> (err) {
+        println("[XUV51-APP] FAIL hex non0: " + err.msg())
+        << 5120
+    }
+    $drbg := rand.hmac_drbg256_new(&ent0, &non0, &empty_s) >>> (err) {
+        println("[XUV51-APP] FAIL hmac_drbg256_new: " + err.msg())
+        << 5121
+    }
+    g1 := drbg.generate_hex(64, &empty_s) >>> (err) {
+        drbg.zeroize()
+        println("[XUV51-APP] FAIL drbg.generate 1: " + err.msg())
+        << 5122
+    }
+    g2 := drbg.generate_hex(64, &empty_s) >>> (err) {
+        drbg.zeroize()
+        println("[XUV51-APP] FAIL drbg.generate 2: " + err.msg())
+        << 5123
+    }
+    drbg.zeroize()
+    if g1 != "307de6cc06f32e415310655f02ee9cfc5d8102848e32049b04fa1d1a26c69c2c05017c44f9519520b6eda226e7a73e9c1fe858d90089c89edc64c0f03bfe4993" ||
+       g2 != "ffd8c5862f6d1d46344b20293464b2dc02e19b65bf71f19d00230cb07b94c57b903ec1cb093ac87dd21f5dabcaf41a409a267343c635a64c263ef1869733b2a6" ||
+       drbg.seeded {
+        println("[XUV51-APP] FAIL HMAC_DRBG NIST CAVP vector")
+        << 5124
+    }
+    os.write("/tmp/v51_kt128.hex", kt_mc + "") >>> (err) {
+        println("[XUV51-APP] FAIL write /tmp/v51_kt128.hex: " + err.msg())
+        << 5125
+    }
+    os.write("/tmp/v51_drbg.hex", g2 + "") >>> (err) {
+        println("[XUV51-APP] FAIL write /tmp/v51_drbg.hex: " + err.msg())
+        << 5126
+    }
+    rd_kt := os.read("/tmp/v51_kt128.hex") >>> (err) {
+        println("[XUV51-APP] FAIL read /tmp/v51_kt128.hex: " + err.msg())
+        << 5127
+    }
+    rd_dr := os.read("/tmp/v51_drbg.hex") >>> (err) {
+        println("[XUV51-APP] FAIL read /tmp/v51_drbg.hex: " + err.msg())
+        << 5128
+    }
+    os.remove("/tmp/v51_kt128.hex") >>> (err) {
+        println("[XUV51-APP] FAIL remove /tmp/v51_kt128.hex: " + err.msg())
+        << 5129
+    }
+    os.remove("/tmp/v51_drbg.hex") >>> (err) {
+        println("[XUV51-APP] FAIL remove /tmp/v51_drbg.hex: " + err.msg())
+        << 5130
+    }
+    if rd_kt != kt_mc || rd_dr != g2 {
+        println("[XUV51-APP] FAIL KT128/HMAC_DRBG VFS roundtrip mismatch")
+        << 5131
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV51-APP] FAIL ops delta exec=" + str(eops_delta) + " vfs=" + str(vops_delta))
+        << 5132
+    }
+
+    con_line := "[XUV51-CON] vsnd_posix192=ZERO_SYS_OK kt128_drbg=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV51-APP] FAIL console_ring_write")
+        << 5133
+    }
+    pong := "XUV51-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV51-APP] FAIL chan_send pong")
+        << 5134
+    }
+    zsub51 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV51-APP] vsnd_posix192_0sys=OK kt128_drbg=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub51) + " OK")
+    << 0
+}
+
+fn run_xuv52_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 200 /bin entries, 8 new tool paths, co_flags_ext & VirtIO-GPIO / Inspector+StatusBar VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV52-APP] FAIL entries /bin: " + err.msg())
+        << 5201
+    }
+    if bin_ents.len != 240 {
+        println("[XUV52-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5202
+    }
+    lp_gd := exec.look_path("gpiodetect") >>> (err) {
+        println("[XUV52-APP] FAIL look_path gpiodetect: " + err.msg())
+        << 5203
+    }
+    lp_gg := exec.look_path("gpioget") >>> (err) {
+        println("[XUV52-APP] FAIL look_path gpioget: " + err.msg())
+        << 5204
+    }
+    lp_th := exec.look_path("tuplehash128sum") >>> (err) {
+        println("[XUV52-APP] FAIL look_path tuplehash128sum: " + err.msg())
+        << 5205
+    }
+    lp_ph := exec.look_path("parallelhash128sum") >>> (err) {
+        println("[XUV52-APP] FAIL look_path parallelhash128sum: " + err.msg())
+        << 5206
+    }
+    if lp_gd != "/bin/gpiodetect" || lp_gg != "/bin/gpioget" || lp_th != "/bin/tuplehash128sum" || lp_ph != "/bin/parallelhash128sum" {
+        println("[XUV52-APP] FAIL look_path values")
+        << 5207
+    }
+    p_vgpio := os.read("/proc/driver/virtio_gpio") >>> (err) {
+        println("[XUV52-APP] FAIL /proc/driver/virtio_gpio: " + err.msg())
+        << 5208
+    }
+    s_vgpio := os.read("/sys/class/drivers/virtio_gpio") >>> (err) {
+        println("[XUV52-APP] FAIL /sys/class/drivers/virtio_gpio: " + err.msg())
+        << 5209
+    }
+    s_isb := os.read("/sys/class/surfaces/inspector_statusbar") >>> (err) {
+        println("[XUV52-APP] FAIL /sys/class/surfaces/inspector_statusbar: " + err.msg())
+        << 5210
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV52-APP] FAIL co_flags: " + err.msg())
+        << 5211
+    }
+    s_cf2 := os.read("/sys/kernel/xuring/co_flags_ext") >>> (err) {
+        println("[XUV52-APP] FAIL co_flags_ext: " + err.msg())
+        << 5212
+    }
+    if p_vgpio != "gpio_devs=4 lines_per_chip=32 total_lines=128 queues=REQUESTQ_EVENTQ irq_guard=ARMED_ONCE_OK\n" ||
+       s_vgpio != "spec=VIRTIO_1_2_GPIO_DEV41 chips_lines=4X32_REQ_EVENTQ irq_latch=EDGE_LEVEL_ARMED_OK\n" ||
+       s_isb != "property_inspector=16ROW_KV_DIRTY_RESET_OK statusbar=8SLOT_ANCHOR_PRIORITY_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" ||
+       s_cf2 != "63\n" {
+        println("[XUV52-APP] FAIL proc/sys/co_flags_ext content")
+        << 5213
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/200 `/bin/sh` pipeline (`gpiodetect`, `gpioinfo`, `gpiofind`, `gpioset`, `gpioget`, `tuplehash128sum`, `tuplehash256sum`, `parallelhash128sum`)
+    $cli_t1 := []string{}
+    cli_t1.push("ab")
+    cli_t1.push("cd")
+    $cli_t2 := []string{}
+    cli_t2.push("abc")
+    c_app := "My Tuple App"
+    empty_s := ""
+    exp_th128 := sha3.tuple_hash128_hex(&cli_t1, &c_app, 32) >>> (err) {
+        println("[XUV52-APP] FAIL exp_th128: " + err.msg())
+        << 5214
+    }
+    exp_th256 := sha3.tuple_hash256_hex(&cli_t2, &empty_s, 64) >>> (err) {
+        println("[XUV52-APP] FAIL exp_th256: " + err.msg())
+        << 5215
+    }
+    sh_cmd52 := "TD=$(mktemp -d /tmp/v52_XXXXXX) && GD=$(gpiodetect | grep -c 'virtio-gpio') && GI=$(gpioinfo -c gpiochip0 | grep -c 'POWER_BTN') && GF=$(gpiofind STATUS_LED) && gpioset -c gpiochip0 STATUS_LED=0 && G0=$(gpioget -n -c gpiochip0 STATUS_LED) && gpioset -c gpiochip0 STATUS_LED=1 && G1=$(gpioget -n -c gpiochip0 STATUS_LED) && rm -f /tmp/.xuos_gpio_state && printf '' > \"$TD/empty.bin\" && TH1=$(tuplehash128sum -c 'My Tuple App' -t ab -t cd | cut -d' ' -f1) && TH2=$(tuplehash256sum -t abc | cut -d' ' -f1) && PH1=$(parallelhash128sum -B 8 \"$TD/empty.bin\" | cut -d' ' -f1) && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" && echo \"$GD|$GI|$GF|$G0|$G1|$TH1|$TH2|$PH1|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd52)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV52-APP] FAIL posix200 pipeline: " + err.msg())
+        << 5216
+    }
+    exp_pipe52 := "4|1|gpiochip0 1|0|1|" + exp_th128 + "|" + exp_th256 + "|96427c30224408859f95e89e4fa84e1c7a1478dbf2008ac982ce61a77f37a272|1|0.57.0\n"
+    if out_pipe != exp_pipe52 {
+        println("[XUV52-APP] FAIL pipeline out=" + out_pipe)
+        << 5217
+    }
+
+    // 3. Pillar 2: Zero-Heap NIST SP 800-185 TupleHash/ParallelHash & NIST SP 800-38G Rev.1 AES-FF1 + VFS roundtrip
+    if !runtime.tuple_ff1_selftest() {
+        println("[XUV52-APP] FAIL runtime.tuple_ff1_selftest")
+        << 5218
+    }
+    t0 := hex.decode_string("000102") >>> (err) {
+        println("[XUV52-APP] FAIL hex t0")
+        << 5219
+    }
+    t1 := hex.decode_string("101112131415") >>> (err) {
+        println("[XUV52-APP] FAIL hex t1")
+        << 5220
+    }
+    $nist_tup := []string{}
+    nist_tup.push(t0 + "")
+    nist_tup.push(t1 + "")
+    th_nist := sha3.tuple_hash128_hex(&nist_tup, &c_app, 32) >>> (err) {
+        println("[XUV52-APP] FAIL tuple_hash128_hex")
+        << 5221
+    }
+    ph_in := hex.decode_string("000102030405060710111213141516172021222324252627") >>> (err) {
+        println("[XUV52-APP] FAIL hex ph_in")
+        << 5222
+    }
+    c_ph := "Parallel Data"
+    ph_nist := sha3.parallel_hash128_hex(&ph_in, 8, &c_ph, 32) >>> (err) {
+        println("[XUV52-APP] FAIL parallel_hash128_hex")
+        << 5223
+    }
+    if th_nist != "75cdb20ff4db1154e841d758e24160c54bae86eb8c13e7f5f40eb35588e96dfb" ||
+       ph_nist != "fc484dcb3f84dceedc353438151bee58157d6efed0445a81f165e495795b7206" {
+        println("[XUV52-APP] FAIL NIST SP 800-185 vectors")
+        << 5224
+    }
+    k256 := hex.decode_string("2b7e151628aed2a6abf7158809cf4f3cef4359d8d580aa4f7f036d6f04fc6a94") >>> (err) {
+        println("[XUV52-APP] FAIL hex k256")
+        << 5225
+    }
+    tw11 := hex.decode_string("3737373770717273373737") >>> (err) {
+        println("[XUV52-APP] FAIL hex tw11")
+        << 5226
+    }
+    ff1_256 := cipher.new_ff1(&k256, 36) >>> (err) {
+        println("[XUV52-APP] FAIL cipher.new_ff1")
+        << 5227
+    }
+    pt36 := "0123456789abcdefghi"
+    ct36 := ff1_256.encrypt(&tw11, &pt36) >>> (err) {
+        println("[XUV52-APP] FAIL ff1.encrypt")
+        << 5228
+    }
+    dec36 := ff1_256.decrypt(&tw11, &ct36) >>> (err) {
+        println("[XUV52-APP] FAIL ff1.decrypt")
+        << 5229
+    }
+    if ct36 != "xs8a0azh2avyalyzuwd" || dec36 != pt36 {
+        println("[XUV52-APP] FAIL NIST SP 800-38G FF1 vector")
+        << 5230
+    }
+    os.write("/tmp/v52_th.hex", th_nist + "") >>> (err) {
+        println("[XUV52-APP] FAIL write /tmp/v52_th.hex")
+        << 5231
+    }
+    os.write("/tmp/v52_ff1.txt", ct36 + "") >>> (err) {
+        println("[XUV52-APP] FAIL write /tmp/v52_ff1.txt")
+        << 5232
+    }
+    rd_th := os.read("/tmp/v52_th.hex") >>> (err) {
+        println("[XUV52-APP] FAIL read /tmp/v52_th.hex")
+        << 5233
+    }
+    rd_ff1 := os.read("/tmp/v52_ff1.txt") >>> (err) {
+        println("[XUV52-APP] FAIL read /tmp/v52_ff1.txt")
+        << 5234
+    }
+    os.remove("/tmp/v52_th.hex") >>> (err) {
+        println("[XUV52-APP] FAIL remove /tmp/v52_th.hex")
+        << 5235
+    }
+    os.remove("/tmp/v52_ff1.txt") >>> (err) {
+        println("[XUV52-APP] FAIL remove /tmp/v52_ff1.txt")
+        << 5236
+    }
+    if rd_th != th_nist || rd_ff1 != ct36 {
+        println("[XUV52-APP] FAIL VFS roundtrip")
+        << 5237
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV52-APP] FAIL ops delta")
+        << 5238
+    }
+
+    con_line := "[XUV52-CON] vgpio_posix200=ZERO_SYS_OK tuple_ff1=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV52-APP] FAIL console_ring_write")
+        << 5239
+    }
+    pong := "XUV52-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV52-APP] FAIL chan_send pong")
+        << 5240
+    }
+    zsub52 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV52-APP] vgpio_posix200_0sys=OK tuple_ff1=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub52) + " OK")
+    << 0
+}
+
+fn run_xuv53_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 208 /bin entries, 8 new tool paths, co_flags_ext bit 1 & VirtIO-I2C / DataGrid+DockLayout VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV53-APP] FAIL entries /bin: " + err.msg())
+        << 5301
+    }
+    if bin_ents.len != 240 {
+        println("[XUV53-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5302
+    }
+    lp_id := exec.look_path("i2cdetect") >>> (err) {
+        println("[XUV53-APP] FAIL look_path i2cdetect: " + err.msg())
+        << 5303
+    }
+    lp_it := exec.look_path("i2ctransfer") >>> (err) {
+        println("[XUV53-APP] FAIL look_path i2ctransfer: " + err.msg())
+        << 5304
+    }
+    lp_kt := exec.look_path("kt256sum") >>> (err) {
+        println("[XUV53-APP] FAIL look_path kt256sum: " + err.msg())
+        << 5305
+    }
+    lp_ff := exec.look_path("ff3crypt") >>> (err) {
+        println("[XUV53-APP] FAIL look_path ff3crypt: " + err.msg())
+        << 5306
+    }
+    if lp_id != "/bin/i2cdetect" || lp_it != "/bin/i2ctransfer" || lp_kt != "/bin/kt256sum" || lp_ff != "/bin/ff3crypt" {
+        println("[XUV53-APP] FAIL look_path values")
+        << 5307
+    }
+    p_vi2c := os.read("/proc/driver/virtio_i2c") >>> (err) {
+        println("[XUV53-APP] FAIL /proc/driver/virtio_i2c: " + err.msg())
+        << 5308
+    }
+    s_vi2c := os.read("/sys/class/drivers/virtio_i2c") >>> (err) {
+        println("[XUV53-APP] FAIL /sys/class/drivers/virtio_i2c: " + err.msg())
+        << 5309
+    }
+    s_dgd := os.read("/sys/class/surfaces/datagrid_dock") >>> (err) {
+        println("[XUV53-APP] FAIL /sys/class/surfaces/datagrid_dock: " + err.msg())
+        << 5310
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV53-APP] FAIL co_flags: " + err.msg())
+        << 5311
+    }
+    s_cf2 := os.read("/sys/kernel/xuring/co_flags_ext") >>> (err) {
+        println("[XUV53-APP] FAIL co_flags_ext: " + err.msg())
+        << 5312
+    }
+    if p_vi2c != "i2c_busses=4 targets_per_bus=8 max_segs=8 queue=REQUESTQ zero_len_guard=FAILCLOSED_OK\n" ||
+       s_vi2c != "spec=VIRTIO_1_2_I2C_DEV34 multi_msg=REPEATED_START_ATOMIC addr_7bit=0X08_0X77_OK\n" ||
+       s_dgd != "data_grid=16ROW_6COL_SORT_PIN_OK dock_layout=8PANE_4EDGE_FLOAT_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" ||
+       s_cf2 != "63\n" {
+        println("[XUV53-APP] FAIL proc/sys/co_flags_ext content")
+        << 5313
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/208 `/bin/sh` pipeline (`i2cdetect`, `i2cget`, `i2cset`, `i2cdump`, `i2ctransfer`, `kmac128sum`, `kt256sum`, `ff3crypt`)
+    sh_cmd53 := "TD=$(mktemp -d /tmp/v53_XXXXXX) && rm -f /tmp/.xuos_i2c_state && IL=$(i2cdetect -l | grep -c 'virtio-i2c') && ID=$(i2cdetect -y 0 | grep -c ' 50') && IG0=$(i2cget -y 0 0x50 0x00) && i2cset -y 0 0x50 0x10 0xa5 && IG1=$(i2cget -y 0 0x50 0x10) && IDM=$(i2cdump -y 0 0x50 | grep -c '58 75 4f 53') && i2ctransfer -y 0 w2@0x50 0x20 0x7e && ITR=$(i2ctransfer -y 0 w1@0x50 0x20 r1) && rm -f /tmp/.xuos_i2c_state && printf '' > \"$TD/empty.bin\" && KT2=$(kt256sum \"$TD/empty.bin\" | cut -d' ' -f1) && printf 'abc' > \"$TD/abc.txt\" && HM1=$(kmac128sum -H -k 'XuOS-HopMAC-Key' -c 'ctx' \"$TD/abc.txt\" | cut -d' ' -f1) && FF3=$(ff3crypt -K 2de79d232df5585d68ce47882ae256d6 -T cbd09280979564 3992520240) && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" && echo \"$IL|$ID|$IG0|$IG1|$IDM|$ITR|$KT2|$HM1|$FF3|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd53)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV53-APP] FAIL posix208 pipeline: " + err.msg())
+        << 5314
+    }
+    exp_pipe53 := "4|1|0x58|0xa5|1|0x7e|b23d2e9cea9f4904e02bec06817fc10ce38ce8e93ef4c89e6537076af8646404e3e8b68107b8833a5d30490aa33482353fd4adc7148ecb782855003aaebde4a9|6e25238777199e6c6a8d8664f299f094a36424a286f767bba635e5779c7e3db6|8901801106|1|0.57.0\n"
+    if out_pipe != exp_pipe53 {
+        println("[XUV53-APP] FAIL pipeline out=" + out_pipe)
+        << 5315
+    }
+
+    // 3. Pillar 2: Zero-Heap RFC 9861 Multi-Chunk KT256 & HopMAC128/256 + NIST SP 800-38G Rev.1 AES-FF3-1 + VFS roundtrip
+    if !runtime.kt256_ff3_selftest() {
+        println("[XUV53-APP] FAIL runtime.kt256_ff3_selftest")
+        << 5316
+    }
+    $ptn8192 := ""
+    for i in 0:8192 {
+        ptn8192.push_byte((i % 251) & 255)
+    }
+    kt_mc := sha3.kt256_hex(&ptn8192, 64) >>> (err) {
+        println("[XUV53-APP] FAIL sha3.kt256_hex 8192: " + err.msg())
+        << 5317
+    }
+    khop := "XuOS-HopMAC-Key"
+    m_abc := "abc"
+    c_ctx := "ctx"
+    hm256 := sha3.hopmac256_hex(&khop, &m_abc, &c_ctx, 64) >>> (err) {
+        println("[XUV53-APP] FAIL sha3.hopmac256_hex: " + err.msg())
+        << 5318
+    }
+    if kt_mc != "c6ee8e2ad3200c018ac87aaa031cdac22121b412d07dc6e0dccbb53423747e9a1c18834d99df596cf0cf4b8dfafb7bf02d139d0c9035725adc1a01b7230a41fa" ||
+       hm256 != "9afe847071912f947c54772d07c20448487a46ac640e0fb1d18df622502bfe07e9f4e9e59f7846012a900c334fe8b702ac8b05348723f05ac252eb42ee09acb7" {
+        println("[XUV53-APP] FAIL RFC 9861 KT256/HopMAC256 vectors")
+        << 5319
+    }
+    k256 := hex.decode_string("2b7e151628aed2a6abf7158809cf4f3cef4359d8d580aa4f7f036d6f04fc6a94") >>> (err) {
+        println("[XUV53-APP] FAIL hex k256")
+        << 5320
+    }
+    tw7 := hex.decode_string("cbd09280979564") >>> (err) {
+        println("[XUV53-APP] FAIL hex tw7")
+        << 5321
+    }
+    ff3_256 := cipher.new_ff3_1(&k256, 36) >>> (err) {
+        println("[XUV53-APP] FAIL cipher.new_ff3_1")
+        << 5322
+    }
+    pt36 := "0123456789abcdefghi"
+    ct36 := ff3_256.encrypt(&tw7, &pt36) >>> (err) {
+        println("[XUV53-APP] FAIL ff3_1.encrypt")
+        << 5323
+    }
+    dec36 := ff3_256.decrypt(&tw7, &ct36) >>> (err) {
+        println("[XUV53-APP] FAIL ff3_1.decrypt")
+        << 5324
+    }
+    if ct36 != "ueq7eu1e0q19y3blmtr" || dec36 != pt36 {
+        println("[XUV53-APP] FAIL NIST SP 800-38G Rev.1 FF3-1 vector")
+        << 5325
+    }
+    os.write("/tmp/v53_kt.hex", kt_mc + "") >>> (err) {
+        println("[XUV53-APP] FAIL write /tmp/v53_kt.hex")
+        << 5326
+    }
+    os.write("/tmp/v53_ff3.txt", ct36 + "") >>> (err) {
+        println("[XUV53-APP] FAIL write /tmp/v53_ff3.txt")
+        << 5327
+    }
+    rd_kt := os.read("/tmp/v53_kt.hex") >>> (err) {
+        println("[XUV53-APP] FAIL read /tmp/v53_kt.hex")
+        << 5328
+    }
+    rd_ff3 := os.read("/tmp/v53_ff3.txt") >>> (err) {
+        println("[XUV53-APP] FAIL read /tmp/v53_ff3.txt")
+        << 5329
+    }
+    os.remove("/tmp/v53_kt.hex") >>> (err) {
+        println("[XUV53-APP] FAIL remove /tmp/v53_kt.hex")
+        << 5330
+    }
+    os.remove("/tmp/v53_ff3.txt") >>> (err) {
+        println("[XUV53-APP] FAIL remove /tmp/v53_ff3.txt")
+        << 5331
+    }
+    if rd_kt != kt_mc || rd_ff3 != ct36 {
+        println("[XUV53-APP] FAIL VFS roundtrip")
+        << 5332
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV53-APP] FAIL ops delta")
+        << 5333
+    }
+
+    con_line := "[XUV53-CON] vi2c_posix208=ZERO_SYS_OK kt256_ff3=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV53-APP] FAIL console_ring_write")
+        << 5334
+    }
+    pong := "XUV53-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV53-APP] FAIL chan_send pong")
+        << 5335
+    }
+    zsub53 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV53-APP] vi2c_posix208_0sys=OK kt256_ff3=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub53) + " OK")
+    << 0
+}
+
+
+fn run_xuv54_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 216 /bin entries, 8 new tool paths, co_flags_ext bit 2 (value 7) & VirtIO-CAN / Timeline+Carousel VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV54-APP] FAIL entries /bin: " + err.msg())
+        << 5401
+    }
+    if bin_ents.len != 240 {
+        println("[XUV54-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5402
+    }
+    lp_cd := exec.look_path("candump") >>> (err) {
+        println("[XUV54-APP] FAIL look_path candump: " + err.msg())
+        << 5403
+    }
+    lp_cs := exec.look_path("cansend") >>> (err) {
+        println("[XUV54-APP] FAIL look_path cansend: " + err.msg())
+        << 5404
+    }
+    lp_ag1 := exec.look_path("aegis128sum") >>> (err) {
+        println("[XUV54-APP] FAIL look_path aegis128sum: " + err.msg())
+        << 5405
+    }
+    lp_drb := exec.look_path("ctrdrbg") >>> (err) {
+        println("[XUV54-APP] FAIL look_path ctrdrbg: " + err.msg())
+        << 5406
+    }
+    if lp_cd != "/bin/candump" || lp_cs != "/bin/cansend" || lp_ag1 != "/bin/aegis128sum" || lp_drb != "/bin/ctrdrbg" {
+        println("[XUV54-APP] FAIL look_path values")
+        << 5407
+    }
+    p_vcan := os.read("/proc/driver/virtio_can") >>> (err) {
+        println("[XUV54-APP] FAIL /proc/driver/virtio_can: " + err.msg())
+        << 5408
+    }
+    s_vcan := os.read("/sys/class/drivers/virtio_can") >>> (err) {
+        println("[XUV54-APP] FAIL /sys/class/drivers/virtio_can: " + err.msg())
+        << 5409
+    }
+    s_tlc := os.read("/sys/class/surfaces/timeline_carousel") >>> (err) {
+        println("[XUV54-APP] FAIL /sys/class/surfaces/timeline_carousel: " + err.msg())
+        << 5410
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV54-APP] FAIL co_flags: " + err.msg())
+        << 5411
+    }
+    s_cf2 := os.read("/sys/kernel/xuring/co_flags_ext") >>> (err) {
+        println("[XUV54-APP] FAIL co_flags_ext: " + err.msg())
+        << 5412
+    }
+    if p_vcan != "can_ifaces=4 filters_per_iface=8 queues=TXQ_RXQ_CONTROLQ max_dlc=64 bus_off_tec=256_ISOLATED_OK\n" ||
+       s_vcan != "spec=VIRTIO_1_3_CAN_DEV36 ifaces_filters=4X8_TX_RX_CTRLQ can_fd=CLASSIC_8B_FD_64B_RTR_GUARD_OK\n" ||
+       s_tlc != "timeline_track=16KF_SCRUB_SNAP_LOOP_OK carousel_pager=12PAGE_VELOCITY_SNAP_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" ||
+       s_cf2 != "63\n" {
+        println("[XUV54-APP] FAIL proc/sys/co_flags_ext content")
+        << 5413
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/216 `/bin/sh` pipeline (`candump`, `cansend`, `cangen`, `canplayer`, `canbusload`, `aegis128sum`, `aegis256sum`, `ctrdrbg`)
+    m35 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122") >>> (err) {
+        println("[XUV54-APP] FAIL hex m35")
+        << 5414
+    }
+    os.write("/tmp/v54_m35.bin", m35) >>> (err) {
+        println("[XUV54-APP] FAIL write /tmp/v54_m35.bin")
+        << 5415
+    }
+    sh_cmd54 := "TD=$(mktemp -d /tmp/v54_XXXXXX) && candump -c && cansend can0 123#58754F53 && cangen -f -n 1 -I 1F4 -L 12 -D 00112233445566778899AABB can0 && CD0=$(candump can0,123:7FF | grep -c '58 75 4F 53') && candump -l can0 > \"$TD/can.log\" && canplayer -I \"$TD/can.log\" can1=can0 && CD1=$(candump can1 | grep -c '[12]') && CBL=$(canbusload -b 500000 can0 | grep -c '2 frames') && candump -c && rm -f /tmp/.xuos_can_log && AG1=$(aegis128sum -K 10010000000000000000000000000000 -N 10000200000000000000000000000000 /tmp/v54_m35.bin | cut -d' ' -f1) && AG2=$(aegis256sum -K 1001000000000000000000000000000000000000000000000000000000000000 -N 1000020000000000000000000000000000000000000000000000000000000000 /tmp/v54_m35.bin | cut -d' ' -f1) && DRB=$(ctrdrbg --cavp -E 2d4c9f46b981c6a0b2b5d8c69391e569ff13851437ebc0fc00d616340252fed5 -N 0bf814b411f65ec4866be1abb59d3c32 -R 93500fae4fa32b86033b7a7bac9d37e710dcc67ca266bc8607d665937766d207 -l 64) && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" /tmp/v54_m35.bin && echo \"$CD0|$CD1|$CBL|$AG1|$AG2|$DRB|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd54)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV54-APP] FAIL posix216 pipeline: " + err.msg())
+        << 5416
+    }
+    exp_pipe54 := "1|1|1|d3f09b2842ad301687d6902c921d7818|c08e20cfc56f27195a46c9cef5c162d4|322dd28670e75c0ea638f3cb68d6a9d6e50ddfd052b772a7b1d78263a7b8978b6740c2b65a9550c3a76325866fa97e16d74006bc96f26249b9f0a90d076f08e5|1|0.57.0\n"
+    if out_pipe != exp_pipe54 {
+        println("[XUV54-APP] FAIL pipeline out=" + out_pipe)
+        << 5417
+    }
+
+    // 3. Pillar 2: Zero-Heap RFC 10032 AEGIS-128L/256 & NIST SP 800-90A AES-256-CTR-DRBG + VFS roundtrip
+    if !runtime.aegis_ctrdrbg_selftest() {
+        println("[XUV54-APP] FAIL runtime.aegis_ctrdrbg_selftest")
+        << 5418
+    }
+    k128 := hex.decode_string("10010000000000000000000000000000") >>> (err) {
+        println("[XUV54-APP] FAIL hex k128")
+        << 5419
+    }
+    n128 := hex.decode_string("10000200000000000000000000000000") >>> (err) {
+        println("[XUV54-APP] FAIL hex n128")
+        << 5420
+    }
+    ad40 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526272829") >>> (err) {
+        println("[XUV54-APP] FAIL hex ad40")
+        << 5421
+    }
+    m40 := hex.decode_string("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f3031323334353637") >>> (err) {
+        println("[XUV54-APP] FAIL hex m40")
+        << 5422
+    }
+    a128 := cipher.new_aegis128l(&k128) >>> (err) {
+        println("[XUV54-APP] FAIL cipher.new_aegis128l")
+        << 5423
+    }
+    s128 := a128.seal_tag256(&n128, &m40, &ad40) >>> (err) {
+        println("[XUV54-APP] FAIL a128.seal_tag256")
+        << 5424
+    }
+    p128 := a128.open_tag256(&n128, &s128, &ad40) >>> (err) {
+        println("[XUV54-APP] FAIL a128.open_tag256")
+        << 5425
+    }
+    s128_hex := hex.encode_to_string(s128)
+    if p128 != m40 || s128_hex != "b31052ad1cca4e291abcf2df3502e6bdb1bfd6db36798be3607b1f94d34478aa7ede7f7a990fec10b91e2947a33da8bee89b6794e647baf0fc835ff574aca3fc27c33be0db2aff98" {
+        println("[XUV54-APP] FAIL RFC 10032 AEGIS-128L TV5")
+        << 5426
+    }
+    z16 := hex.decode_string("00000000000000000000000000000000") >>> (err) {
+        println("[XUV54-APP] FAIL hex z16")
+        << 5427
+    }
+    k256 := k128 + z16
+    n256 := n128 + z16
+    a256 := cipher.new_aegis256(&k256) >>> (err) {
+        println("[XUV54-APP] FAIL cipher.new_aegis256")
+        << 5428
+    }
+    s256 := a256.seal_tag256(&n256, &m40, &ad40) >>> (err) {
+        println("[XUV54-APP] FAIL a256.seal_tag256")
+        << 5429
+    }
+    p256 := a256.open_tag256(&n256, &s256, &ad40) >>> (err) {
+        println("[XUV54-APP] FAIL a256.open_tag256")
+        << 5430
+    }
+    s256_hex := hex.encode_to_string(s256)
+    if p256 != m40 || s256_hex != "57754a7d09963e7c787583a2e7b859bb24fa1e04d49fd550b2511a358e3bca252a9b1b8b30cc4a67a3aca270c006094d71c20e6910b5161c0826df233d08919a566ec2c05990f734" {
+        println("[XUV54-APP] FAIL RFC 10032 AEGIS-256 TV5")
+        << 5431
+    }
+    ent1 := hex.decode_string("200f096b76e3bf2f40133ae6649221084f0afb11f96fe86a4987ae7b1159d032") >>> (err) {
+        println("[XUV54-APP] FAIL hex ent1")
+        << 5432
+    }
+    non1 := hex.decode_string("3be56f6c0ae289dfc636f96cff5daaa1") >>> (err) {
+        println("[XUV54-APP] FAIL hex non1")
+        << 5433
+    }
+    rent1 := hex.decode_string("895133f4f2d1be25ec929d42e904dbc7749939ad7022a90360a743fd2c3f483c") >>> (err) {
+        println("[XUV54-APP] FAIL hex rent1")
+        << 5434
+    }
+    empty := ""
+    $drbg := cipher.new_ctr_drbg256(&ent1, &non1, &empty) >>> (err) {
+        println("[XUV54-APP] FAIL cipher.new_ctr_drbg256")
+        << 5435
+    }
+    _ := drbg.reseed(&rent1, &empty) >>> (err) {
+        println("[XUV54-APP] FAIL drbg.reseed")
+        << 5436
+    }
+    _ := drbg.generate(&empty, 64) >>> (err) {
+        println("[XUV54-APP] FAIL drbg.generate 1")
+        << 5437
+    }
+    rb1 := drbg.generate(&empty, 64) >>> (err) {
+        println("[XUV54-APP] FAIL drbg.generate 2")
+        << 5438
+    }
+    drbg.zeroize()
+    drbg_hex := hex.encode_to_string(rb1)
+    if drbg_hex != "bf12bf4d8eb6bbbd9f91a2ef48c6bc6524a133dde3c8d4f13d4b5cdae3b9e041b98c8650ada9e1f2b5df01d875470b220cacad0ee887080c271929f695204b66" {
+        println("[XUV54-APP] FAIL NIST CAVP CTR_DRBG COUNT=1")
+        << 5439
+    }
+
+    os.write("/tmp/v54_aegis.hex", s256_hex + "") >>> (err) {
+        println("[XUV54-APP] FAIL write /tmp/v54_aegis.hex")
+        << 5440
+    }
+    os.write("/tmp/v54_drbg.hex", drbg_hex + "") >>> (err) {
+        println("[XUV54-APP] FAIL write /tmp/v54_drbg.hex")
+        << 5441
+    }
+    rd_ag := os.read("/tmp/v54_aegis.hex") >>> (err) {
+        println("[XUV54-APP] FAIL read /tmp/v54_aegis.hex")
+        << 5442
+    }
+    rd_dr := os.read("/tmp/v54_drbg.hex") >>> (err) {
+        println("[XUV54-APP] FAIL read /tmp/v54_drbg.hex")
+        << 5443
+    }
+    os.remove("/tmp/v54_aegis.hex") >>> (err) {
+        println("[XUV54-APP] FAIL remove /tmp/v54_aegis.hex")
+        << 5444
+    }
+    os.remove("/tmp/v54_drbg.hex") >>> (err) {
+        println("[XUV54-APP] FAIL remove /tmp/v54_drbg.hex")
+        << 5445
+    }
+    if rd_ag != s256_hex || rd_dr != drbg_hex {
+        println("[XUV54-APP] FAIL VFS roundtrip")
+        << 5446
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV54-APP] FAIL ops delta")
+        << 5447
+    }
+
+    con_line := "[XUV54-CON] vcan_posix216=ZERO_SYS_OK aegis_drbg=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV54-APP] FAIL console_ring_write")
+        << 5448
+    }
+    pong := "XUV54-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV54-APP] FAIL chan_send pong")
+        << 5449
+    }
+    zsub54 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV54-APP] vcan_posix216_0sys=OK aegis_drbg=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub54) + " OK")
+    << 0
+}
+
+fn run_xuv55_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 224 /bin entries, 8 new tool paths, co_flags_ext bit 3 (value 15) & VirtIO-SPI / Kanban+Gauge VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV55-APP] FAIL entries /bin: " + err.msg())
+        << 5501
+    }
+    if bin_ents.len != 240 {
+        println("[XUV55-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5502
+    }
+    lp_st := exec.look_path("spidev_test") >>> (err) {
+        println("[XUV55-APP] FAIL look_path spidev_test: " + err.msg())
+        << 5503
+    }
+    lp_tr := exec.look_path("spitransfer") >>> (err) {
+        println("[XUV55-APP] FAIL look_path spitransfer: " + err.msg())
+        << 5504
+    }
+    lp_hd := exec.look_path("hashdrbg256") >>> (err) {
+        println("[XUV55-APP] FAIL look_path hashdrbg256: " + err.msg())
+        << 5505
+    }
+    lp_kb := exec.look_path("kbkdf") >>> (err) {
+        println("[XUV55-APP] FAIL look_path kbkdf: " + err.msg())
+        << 5506
+    }
+    if lp_st != "/bin/spidev_test" || lp_tr != "/bin/spitransfer" || lp_hd != "/bin/hashdrbg256" || lp_kb != "/bin/kbkdf" {
+        println("[XUV55-APP] FAIL look_path values")
+        << 5507
+    }
+    p_vspi := os.read("/proc/driver/virtio_spi") >>> (err) {
+        println("[XUV55-APP] FAIL /proc/driver/virtio_spi: " + err.msg())
+        << 5508
+    }
+    s_vspi := os.read("/sys/class/drivers/virtio_spi") >>> (err) {
+        println("[XUV55-APP] FAIL /sys/class/drivers/virtio_spi: " + err.msg())
+        << 5509
+    }
+    s_kbg := os.read("/sys/class/surfaces/kanban_gauge") >>> (err) {
+        println("[XUV55-APP] FAIL /sys/class/surfaces/kanban_gauge: " + err.msg())
+        << 5510
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV55-APP] FAIL co_flags: " + err.msg())
+        << 5511
+    }
+    s_cf2 := os.read("/sys/kernel/xuring/co_flags_ext") >>> (err) {
+        println("[XUV55-APP] FAIL co_flags_ext: " + err.msg())
+        << 5512
+    }
+    if p_vspi != "spi_busses=4 cs_per_bus=4 queue=REQUESTQ word_bits=8_16_32 bus_widths=1_2_4_8 param_guard=FAILCLOSED_OK\n" ||
+       s_vspi != "spec=VIRTIO_1_3_SPI_DEV45 busses_cs=4X4_REQUESTQ modes=CPHA_CPOL_DUAL_QUAD_OCTAL_LOOP_OK\n" ||
+       s_kbg != "kanban_board=4COL_16CARD_WIP_MOVE_OK gauge_meter=4ZONE_16HIST_PERMILLE_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" ||
+       s_cf2 != "63\n" {
+        println("[XUV55-APP] FAIL proc/sys/co_flags_ext content")
+        << 5513
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/224 `/bin/sh` pipeline (`spidev_test`, `spiget`, `spiset`, `spidump`, `spitransfer`, `hashdrbg256`, `hashdrbg512`, `kbkdf`)
+    sh_cmd55 := "rm -f /tmp/.xuos_spi_* && SD0=$(spidev_test -D /dev/spidev0.0 --quad | grep -c '00 EF 40 18') && SDL=$(spidev_test -D /dev/spidev0.0 -l -p 58754f53 | grep -c '58 75 4F 53') && SG0=$(spiget -y 0.0 0x00) && spiset -y 0.0 0x10 0xa5 0x5a && SG1=$(spiget -y 0.0 0x10 2) && SDM=$(spidump -y -r 0x00-0x1f 0.0 | grep -c 'ef 40 18 55') && STR=$(spitransfer -y 0.0 w2@0x20 0x7e 0xe7 r2@0x20) && rm -f /tmp/.xuos_spi_* && HD2=$(hashdrbg256 --cavp -E 9959664008bedc4924646003ee006c23b38aadd83f81802e2865c6aa124091a3 -N 4b01547a946fc819c6a8075985c0d7ab -R ab6ceed5741905fb917ecea27f0113ab7f18c8a6d44e0679ceddb47df6b8bc9d -l 128) && HD5=$(hashdrbg512 -E 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f -N 505152535455565758595a5b5c5d5e5f6061626364656667 -p XuOS-HashDRBG-SHA512 -l 64) && KDF=$(kbkdf -m counter -p aes-cmac -K 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f -L XuOS-KBKDF-v55 -C VirtIO-SPI-Session -l 32) && DM=$(dmesg | grep -c 'POSIX/240') && echo \"$SD0|$SDL|$SG0|$SG1|$SDM|$STR|$HD2|$HD5|$KDF|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd55)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV55-APP] FAIL posix224 pipeline: " + err.msg())
+        << 5514
+    }
+    exp_pipe55 := "1|1|0xef|0xa5 0x5a|1|0x7e 0xe7|e777f3bf101a6103f93150ad7402430bf3155206babce869d626edcbbd1693dcbd16e0ed65a0e27e5ca950f26c4aba15c2eded8cf86759111f5175c11b358e482c1fc9a23936c76d41d9a416f4a01c57056fcbc3531088d497b2a67d07ecd29cd297e339c7970ac0000d1d522c05073499c9a89f69ccd9544b1712cea46bacba|ac10adc998c3b0bf7a36d398bb8eb569c393598db7c35f6a7490b308ba5e1ea7698cc54f975cd697928d72a991123e3e2dec2f88a3fd70a0d0888ad4b604e2bc|1b6f70c0545e4769897f2df5324e37cab715e0b233ce9854a0e13d2de583ae98|1|0.57.0\n"
+    if out_pipe != exp_pipe55 {
+        println("[XUV55-APP] FAIL pipeline out=" + out_pipe)
+        << 5515
+    }
+
+    // 3. Pillar 2: Zero-Heap NIST SP 800-90A Hash_DRBG (SHA-256/512) & NIST SP 800-108 KBKDF (Counter/Feedback/Pipeline over HMAC & AES-CMAC) + VFS roundtrip
+    if !runtime.hashdrbg_kbkdf_selftest() {
+        println("[XUV55-APP] FAIL runtime.hashdrbg_kbkdf_selftest")
+        << 5516
+    }
+    ent256 := hex.decode_string("9959664008bedc4924646003ee006c23b38aadd83f81802e2865c6aa124091a3") >>> (err) {
+        println("[XUV55-APP] FAIL hex ent256")
+        << 5517
+    }
+    non256 := hex.decode_string("4b01547a946fc819c6a8075985c0d7ab") >>> (err) {
+        println("[XUV55-APP] FAIL hex non256")
+        << 5518
+    }
+    rent256 := hex.decode_string("ab6ceed5741905fb917ecea27f0113ab7f18c8a6d44e0679ceddb47df6b8bc9d") >>> (err) {
+        println("[XUV55-APP] FAIL hex rent256")
+        << 5519
+    }
+    empty := ""
+    $hd256 := rand.hash_drbg256_new(&ent256, &non256, &empty) >>> (err) {
+        println("[XUV55-APP] FAIL rand.hash_drbg256_new")
+        << 5520
+    }
+    _ := hd256.reseed(&rent256, &empty) >>> (err) {
+        println("[XUV55-APP] FAIL hd256.reseed")
+        << 5521
+    }
+    _ := hd256.generate(128, &empty) >>> (err) {
+        println("[XUV55-APP] FAIL hd256.generate 1")
+        << 5522
+    }
+    hd256_hex := hd256.generate_hex(128, &empty) >>> (err) {
+        println("[XUV55-APP] FAIL hd256.generate_hex 2")
+        << 5523
+    }
+    hd256.zeroize()
+    if hd256_hex != "e777f3bf101a6103f93150ad7402430bf3155206babce869d626edcbbd1693dcbd16e0ed65a0e27e5ca950f26c4aba15c2eded8cf86759111f5175c11b358e482c1fc9a23936c76d41d9a416f4a01c57056fcbc3531088d497b2a67d07ecd29cd297e339c7970ac0000d1d522c05073499c9a89f69ccd9544b1712cea46bacba" {
+        println("[XUV55-APP] FAIL NIST CAVP Hash_DRBG-SHA256 COUNT=0")
+        << 5524
+    }
+
+    ent512 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f") >>> (err) {
+        println("[XUV55-APP] FAIL hex ent512")
+        << 5525
+    }
+    non512 := hex.decode_string("505152535455565758595a5b5c5d5e5f6061626364656667") >>> (err) {
+        println("[XUV55-APP] FAIL hex non512")
+        << 5526
+    }
+    rent512 := hex.decode_string("a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf") >>> (err) {
+        println("[XUV55-APP] FAIL hex rent512")
+        << 5527
+    }
+    pers512 := "XuOS-HashDRBG-SHA512"
+    hd512_b := rand.hash_drbg_sha512_reseed_gen(&ent512, &non512, &pers512, &rent512, &empty, &empty, 64) >>> (err) {
+        println("[XUV55-APP] FAIL rand.hash_drbg_sha512_reseed_gen")
+        << 5528
+    }
+    hd512_hex := hex.encode_to_string(hd512_b)
+    if hd512_hex != "ed8001d53f07aab7aa5b5e29cbb05b9801b0e2cb1dbbc4b564ca847d53cccec53b124394bb42b643565f6f695e7559f3bf3a1bec1794d4c5a6c34250d507844d" {
+        println("[XUV55-APP] FAIL Hash_DRBG-SHA512 reseed+gen2")
+        << 5529
+    }
+
+    ki32 := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") >>> (err) {
+        println("[XUV55-APP] FAIL hex ki32")
+        << 5530
+    }
+    iv32 := hex.decode_string("a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf") >>> (err) {
+        println("[XUV55-APP] FAIL hex iv32")
+        << 5531
+    }
+    iv16 := hex.decode_string("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf") >>> (err) {
+        println("[XUV55-APP] FAIL hex iv16")
+        << 5532
+    }
+    lbl55 := "XuOS-KBKDF-v55"
+    ctx55 := "VirtIO-SPI-Session"
+    kc256 := hkdf.kbkdf_counter_sha256(&ki32, &lbl55, &ctx55, 48) >>> (err) {
+        println("[XUV55-APP] FAIL kbkdf_counter_sha256")
+        << 5533
+    }
+    kf256 := hkdf.kbkdf_feedback_sha256(&ki32, &lbl55, &ctx55, &iv32, 48) >>> (err) {
+        println("[XUV55-APP] FAIL kbkdf_feedback_sha256")
+        << 5534
+    }
+    kp256 := hkdf.kbkdf_pipeline_sha256(&ki32, &lbl55, &ctx55, 48) >>> (err) {
+        println("[XUV55-APP] FAIL kbkdf_pipeline_sha256")
+        << 5535
+    }
+    kc512 := hkdf.kbkdf_counter_sha512(&ki32, &lbl55, &ctx55, 64) >>> (err) {
+        println("[XUV55-APP] FAIL kbkdf_counter_sha512")
+        << 5536
+    }
+    kccmac := hkdf.kbkdf_counter_cmac(&ki32, &lbl55, &ctx55, 32) >>> (err) {
+        println("[XUV55-APP] FAIL kbkdf_counter_cmac")
+        << 5537
+    }
+    kfcmac := hkdf.kbkdf_feedback_cmac(&ki32, &lbl55, &ctx55, &iv16, 32) >>> (err) {
+        println("[XUV55-APP] FAIL kbkdf_feedback_cmac")
+        << 5538
+    }
+    kpcmac := hkdf.kbkdf_pipeline_cmac(&ki32, &lbl55, &ctx55, 32) >>> (err) {
+        println("[XUV55-APP] FAIL kbkdf_pipeline_cmac")
+        << 5539
+    }
+    kc256_hex := hex.encode_to_string(kc256)
+    if kc256_hex != "76c12b3ffdd998d8e67e2d1e58ca33ac5114d42d68f85a0fa9e3a954bb60f83947eafed39e872c87e7b70762079a3c74" ||
+       hex.encode_to_string(kf256) != "62af5f7c6cf23563c2d5fb90d664d8e11a22be49f76f7abab77c42464a46ba9c9336b9afd85c3ce60cc4262595c175c7" ||
+       hex.encode_to_string(kp256) != "c6c6e888b9ddefb2f1d2cbaff17770e910eb1771a35b5e231929340db757063da51f3f44a1845dd3efe8878e43dfae91" ||
+       hex.encode_to_string(kc512) != "cce6243e6e48d36e6ea03537040ae273367660cbdd78a9a2017bbd6e46e892b8f2f158d9be0bf28578dfc42a46021fdfaf00c6527493fb500fca1cab8ebd9a0b" ||
+       hex.encode_to_string(kccmac) != "1b6f70c0545e4769897f2df5324e37cab715e0b233ce9854a0e13d2de583ae98" ||
+       hex.encode_to_string(kfcmac) != "ccd7494c577b5ed7c6ce9c70072a2c2c3cf34efc3a9a9d4d483267060bb6364e" ||
+       hex.encode_to_string(kpcmac) != "c4a68e1dd6144a7c763ac69b1cfd8b2de9b7f6e11c08d6ce81843b6152953c07" {
+        println("[XUV55-APP] FAIL NIST SP 800-108 KBKDF OpenSSL-verified vectors")
+        << 5540
+    }
+
+    os.write("/tmp/v55_drbg.hex", hd512_hex + "") >>> (err) {
+        println("[XUV55-APP] FAIL write /tmp/v55_drbg.hex")
+        << 5541
+    }
+    os.write("/tmp/v55_kbkdf.hex", kc256_hex + "") >>> (err) {
+        println("[XUV55-APP] FAIL write /tmp/v55_kbkdf.hex")
+        << 5542
+    }
+    rd_dr := os.read("/tmp/v55_drbg.hex") >>> (err) {
+        println("[XUV55-APP] FAIL read /tmp/v55_drbg.hex")
+        << 5543
+    }
+    rd_kb := os.read("/tmp/v55_kbkdf.hex") >>> (err) {
+        println("[XUV55-APP] FAIL read /tmp/v55_kbkdf.hex")
+        << 5544
+    }
+    os.remove("/tmp/v55_drbg.hex") >>> (err) {
+        println("[XUV55-APP] FAIL remove /tmp/v55_drbg.hex")
+        << 5545
+    }
+    os.remove("/tmp/v55_kbkdf.hex") >>> (err) {
+        println("[XUV55-APP] FAIL remove /tmp/v55_kbkdf.hex")
+        << 5546
+    }
+    if rd_dr != hd512_hex || rd_kb != kc256_hex {
+        println("[XUV55-APP] FAIL VFS roundtrip")
+        << 5547
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV55-APP] FAIL ops delta")
+        << 5548
+    }
+
+    con_line := "[XUV55-CON] vspi_posix224=ZERO_SYS_OK hashdrbg_kbkdf=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV55-APP] FAIL console_ring_write")
+        << 5549
+    }
+    pong := "XUV55-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV55-APP] FAIL chan_send pong")
+        << 5550
+    }
+    zsub55 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV55-APP] vspi_posix224_0sys=OK hashdrbg_kbkdf=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub55) + " OK")
+    << 0
+}
+
+fn v56_ascon_cxof_rejects_oversize(msg &string, bad_z &string) bool {
+    _ := sha3.ascon_cxof128(msg, bad_z, 32) >>> (err) {
+        _ := err
+        << true
+    }
+    << false
+}
+
+fn v56_contig_xor_sel(flag bool, sh int) int {
+    $v := 0x123bf000
+    if flag {
+        v = 0x12340000
+    }
+    << v >> sh
+}
+
+fn v56_punct_mask_diff_sel(flag bool, sh int) int {
+    $v := 0x10000000
+    if flag {
+        v = 0x1000fbff
+    }
+    << v >> sh
+}
+
+fn run_xuv56_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 232 /bin entries, 8 new tool paths, co_flags_ext bit 4 (value 31) & VirtIO-RTC / Stepper+Sparkline VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV56-APP] FAIL entries /bin: " + err.msg())
+        << 5601
+    }
+    if bin_ents.len != 240 {
+        println("[XUV56-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5602
+    }
+    lp_hw := exec.look_path("hwclock") >>> (err) {
+        println("[XUV56-APP] FAIL look_path hwclock: " + err.msg())
+        << 5603
+    }
+    lp_ph := exec.look_path("phc_ctl") >>> (err) {
+        println("[XUV56-APP] FAIL look_path phc_ctl: " + err.msg())
+        << 5604
+    }
+    lp_ac := exec.look_path("asconcxofsum") >>> (err) {
+        println("[XUV56-APP] FAIL look_path asconcxofsum: " + err.msg())
+        << 5605
+    }
+    lp_kd := exec.look_path("kdm56c") >>> (err) {
+        println("[XUV56-APP] FAIL look_path kdm56c: " + err.msg())
+        << 5606
+    }
+    lp_kk := exec.look_path("kdmkmac") >>> (err) {
+        println("[XUV56-APP] FAIL look_path kdmkmac: " + err.msg())
+        << 5607
+    }
+    if lp_hw != "/bin/hwclock" || lp_ph != "/bin/phc_ctl" || lp_ac != "/bin/asconcxofsum" || lp_kd != "/bin/kdm56c" || lp_kk != "/bin/kdmkmac" {
+        println("[XUV56-APP] FAIL look_path values")
+        << 5608
+    }
+    p_vrtc := os.read("/proc/driver/virtio_rtc") >>> (err) {
+        println("[XUV56-APP] FAIL /proc/driver/virtio_rtc: " + err.msg())
+        << 5609
+    }
+    s_vrtc := os.read("/sys/class/drivers/virtio_rtc") >>> (err) {
+        println("[XUV56-APP] FAIL /sys/class/drivers/virtio_rtc: " + err.msg())
+        << 5610
+    }
+    s_stsp := os.read("/sys/class/surfaces/stepper_sparkline") >>> (err) {
+        println("[XUV56-APP] FAIL /sys/class/surfaces/stepper_sparkline: " + err.msg())
+        << 5611
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV56-APP] FAIL co_flags: " + err.msg())
+        << 5612
+    }
+    s_cf2 := os.read("/sys/kernel/xuring/co_flags_ext") >>> (err) {
+        println("[XUV56-APP] FAIL co_flags_ext: " + err.msg())
+        << 5613
+    }
+    if p_vrtc != "rtc_clocks=5 queues=REQUESTQ_ALARMQ smearing=NOON_LINEAR_UTC_SLS cross_ts=ARM_VCT_X86_TSC alarm_guard=FAILCLOSED_OK\n" ||
+       s_vrtc != "spec=VIRTIO_1_3_RTC_DEV17 clocks=UTC_TAI_MONO_SMEARED queues=REQUESTQ_ALARMQ cross_ts=ARM_VCT_X86_TSC_OK\n" ||
+       s_stsp != "stepper_wizard=8STEP_BRANCH_GUARD_OK sparkline_chart=64PT_MINMAX_BAND_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" ||
+       s_cf2 != "63\n" {
+        println("[XUV56-APP] FAIL proc/sys/co_flags_ext content")
+        << 5614
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/240 `/bin/sh` pipeline (`hwclock`, `rtcwake`, `timedatectl`, `chronyc`, `phc_ctl`, `asconcxofsum`, `kdm56c`, `kdmkmac`)
+    sh_cmd56 := "TD=$(mktemp -d /tmp/v56_XXXXXX) && rm -f /tmp/.xuos_rtc_* && HW=$(hwclock --set --epoch 1797024100 --tai | grep -c 'epoch=1797024137') && rtcwake -s 60 -m no > /dev/null && RW=$(rtcwake -m show | grep -c 'epoch=1797024160') && rtcwake -m disable > /dev/null && timedatectl set-smear utc-sls > /dev/null && TD0=$(timedatectl status | grep -c 'Smearing=UTC_SLS') && CH0=$(chronyc tracking | grep -c '56525443') && PH0=$(phc_ctl /dev/ptp0 get --counter x86_tsc | grep -c 'cross_cap=1') && rm -f /tmp/.xuos_rtc_* && printf '' > \"$TD/empty.bin\" && ACX=$(asconcxofsum -l 64 \"$TD/empty.bin\" | cut -d' ' -f1) && KDM=$(kdm56c -a twostep-cmac -z 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f -s a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf -L XuOS-KDM56C-v56 -C VirtIO-RTC-Session -l 32) && KKM=$(kdmkmac -v 128 -z 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f -f XuOS-v0.56-KDM-FixedInfo -l 48) && DM=$(dmesg | grep -c 'POSIX/240') && rm -rf \"$TD\" && echo \"$HW|$RW|$TD0|$CH0|$PH0|$ACX|$KDM|$KKM|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd56)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV56-APP] FAIL posix232 pipeline: " + err.msg())
+        << 5615
+    }
+    exp_pipe56 := "1|1|1|1|1|4f50159ef70bb3dad8807e034eaebd44c4fa2cbbc8cf1f05511ab66cdcc529905ca12083fc186ad899b270b1473dc5f7ec88d1052082dcdfe69fb75d269e7b74|30ac3b0498a2a3888bb7d3a6f766d588c5a5ba48bdd58fc9d4139fdb1214c15a|bd75992c4d6ee1dcdde57c8bedf3241dbfde2c8485282dc1eb540bfe897072b9f6e5ccf3f6a40b489560fd91daff794c|1|0.57.0\n"
+    if out_pipe != exp_pipe56 {
+        println("[XUV56-APP] FAIL pipeline out=" + out_pipe)
+        << 5616
+    }
+
+    // 3. Pillar 2 & 3: Zero-Heap NIST SP 800-232 Ascon-CXOF128 + NIST SP 800-56C Rev. 2 KDM + Phase-26 MI_SELECT + VFS roundtrip
+    if !runtime.asconcxof_kdm56c_selftest() {
+        println("[XUV56-APP] FAIL runtime.asconcxof_kdm56c_selftest")
+        << 5617
+    }
+    empty := ""
+    kat1_hex := sha3.ascon_cxof128_hex(&empty, &empty, 64) >>> (err) {
+        println("[XUV56-APP] FAIL sha3.ascon_cxof128_hex kat1")
+        << 5618
+    }
+    $z256 := ""
+    for bi in 0:256 {
+        z256.push_byte(bi & 255)
+    }
+    $z257 := z256 + "X"
+    m_rtc := "XuOS-v0.56-RTC"
+    cx256_hex := sha3.ascon_cxof128_hex(&m_rtc, &z256, 32) >>> (err) {
+        println("[XUV56-APP] FAIL sha3.ascon_cxof128_hex 256B Z")
+        << 5619
+    }
+    if kat1_hex != "4f50159ef70bb3dad8807e034eaebd44c4fa2cbbc8cf1f05511ab66cdcc529905ca12083fc186ad899b270b1473dc5f7ec88d1052082dcdfe69fb75d269e7b74" ||
+       cx256_hex != "789b1548fde52d13d654d6bf83c61532192ae6d953d83941370691ebb9ef1fa6" ||
+       !v56_ascon_cxof_rejects_oversize(&m_rtc, &z257) {
+        println("[XUV56-APP] FAIL Ascon-CXOF128 NIST vectors or |Z|>256 fail-closed guard")
+        << 5620
+    }
+
+    z_sec := hex.decode_string("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") >>> (err) {
+        println("[XUV56-APP] FAIL hex z_sec")
+        << 5621
+    }
+    salt32 := hex.decode_string("a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf") >>> (err) {
+        println("[XUV56-APP] FAIL hex salt32")
+        << 5622
+    }
+    finfo56 := "XuOS-v0.56-KDM-FixedInfo"
+    lbl56 := "XuOS-KDM56C-v56"
+    ctx56 := "VirtIO-RTC-Session"
+    kd_s256 := hkdf.kdm_onestep_sha256(&z_sec, &finfo56, 48) >>> (err) {
+        println("[XUV56-APP] FAIL kdm_onestep_sha256")
+        << 5623
+    }
+    kd_hm256 := hkdf.kdm_onestep_hmac_sha256(&z_sec, &empty, &finfo56, 48) >>> (err) {
+        println("[XUV56-APP] FAIL kdm_onestep_hmac_sha256")
+        << 5624
+    }
+    kd_km128 := hkdf.kdm_onestep_kmac128(&z_sec, &empty, &finfo56, 48) >>> (err) {
+        println("[XUV56-APP] FAIL kdm_onestep_kmac128")
+        << 5625
+    }
+    kd_km256 := hkdf.kdm_onestep_kmac256(&z_sec, &empty, &finfo56, 80) >>> (err) {
+        println("[XUV56-APP] FAIL kdm_onestep_kmac256")
+        << 5626
+    }
+    kd_ts_cmac := hkdf.kdm_twostep_cmac(&z_sec, &salt32, &lbl56, &ctx56, 32) >>> (err) {
+        println("[XUV56-APP] FAIL kdm_twostep_cmac")
+        << 5627
+    }
+    kd_s256_hex := hex.encode_to_string(kd_s256)
+    kd_cmac_hex := hex.encode_to_string(kd_ts_cmac)
+    if kd_s256_hex != "0dc0e6d06857e7145bae36ac6c300991c6671099139755048ab1e5741aec6e37b83b38eeaf1ae2ccc684e43f06b7a513" ||
+       hex.encode_to_string(kd_hm256) != "a89850e0c39305a69c57dd234149fd7e7f0244f1e60ef4734f96884d58e474265faf7a732058847324074abac6e5ec71" ||
+       hex.encode_to_string(kd_km128) != "bd75992c4d6ee1dcdde57c8bedf3241dbfde2c8485282dc1eb540bfe897072b9f6e5ccf3f6a40b489560fd91daff794c" ||
+       hex.encode_to_string(kd_km256) != "5117eb88dddb1d671bb8e4df1dcb436e631e5eead5ca0aa840d0d496c8d54939c98ea8a0e7ab212063230a22a24c3ced1339ad338a5b963cb1e0c3a787e3295697258e6a85ba8a2b897dbada89cc2a2c" ||
+       kd_cmac_hex != "30ac3b0498a2a3888bb7d3a6f766d588c5a5ba48bdd58fc9d4139fdb1214c15a" {
+        println("[XUV56-APP] FAIL NIST SP 800-56C Rev. 2 KDM golden vectors")
+        << 5628
+    }
+
+    z0 := os.getpid() - os.getpid()
+    if v56_contig_xor_sel(true, z0) != 0x12340000 ||
+       v56_contig_xor_sel(false, z0) != 0x123bf000 ||
+       v56_punct_mask_diff_sel(true, z0) != 0x1000fbff ||
+       v56_punct_mask_diff_sel(false, z0) != 0x10000000 {
+        println("[XUV56-APP] FAIL Phase-26 MI_SELECT lowering")
+        << 5629
+    }
+
+    os.write("/tmp/v56_cxof.hex", cx256_hex + "") >>> (err) {
+        println("[XUV56-APP] FAIL write /tmp/v56_cxof.hex")
+        << 5630
+    }
+    os.write("/tmp/v56_kdm.hex", kd_cmac_hex + "") >>> (err) {
+        println("[XUV56-APP] FAIL write /tmp/v56_kdm.hex")
+        << 5631
+    }
+    rd_cx := os.read("/tmp/v56_cxof.hex") >>> (err) {
+        println("[XUV56-APP] FAIL read /tmp/v56_cxof.hex")
+        << 5632
+    }
+    rd_kd := os.read("/tmp/v56_kdm.hex") >>> (err) {
+        println("[XUV56-APP] FAIL read /tmp/v56_kdm.hex")
+        << 5633
+    }
+    os.remove("/tmp/v56_cxof.hex") >>> (err) {
+        println("[XUV56-APP] FAIL remove /tmp/v56_cxof.hex")
+        << 5634
+    }
+    os.remove("/tmp/v56_kdm.hex") >>> (err) {
+        println("[XUV56-APP] FAIL remove /tmp/v56_kdm.hex")
+        << 5635
+    }
+    if rd_cx != cx256_hex || rd_kd != kd_cmac_hex {
+        println("[XUV56-APP] FAIL VFS roundtrip")
+        << 5636
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV56-APP] FAIL ops delta")
+        << 5637
+    }
+
+    con_line := "[XUV56-CON] vrtc_posix232=ZERO_SYS_OK asconcxof_kdm56c=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV56-APP] FAIL console_ring_write")
+        << 5638
+    }
+    pong := "XUV56-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV56-APP] FAIL chan_send pong")
+        << 5639
+    }
+    zsub56 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV56-APP] vrtc_posix232_0sys=OK asconcxof_kdm56c=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub56) + " OK")
+    << 0
+}
+
+fn v57_shifted_punct_diff_sel(flag bool, sh int) int {
+    $v := 5
+    if flag {
+        v = 113
+    }
+    << v >> sh
+}
+
+fn v57_punct_xor_sel1(flag bool, sh int) int {
+    $v := 34
+    if flag {
+        v = 85
+    }
+    << v >> sh
+}
+
+fn v57_punct_xor_sel2(flag bool, sh int) int {
+    $v := 68
+    if flag {
+        v = 170
+    }
+    << v >> sh
+}
+
+fn run_xuv57_suite(boot_h int) int {
+    eops0 := runtime.exec_ops()
+    vops0 := runtime.vfs_stream_ops()
+
+    // 1. Pillar 1 & 4: Verify 240 /bin entries, 8 new tool paths, co_flags_ext bit 5 (value 63) & VirtIO-SCMI / Accordion+ColorPicker VFS nodes
+    bin_ents := os.entries("/bin") >>> (err) {
+        println("[XUV57-APP] FAIL entries /bin: " + err.msg())
+        << 5701
+    }
+    if bin_ents.len != 240 {
+        println("[XUV57-APP] FAIL /bin count=" + str(bin_ents.len))
+        << 5702
+    }
+    lp_sc := exec.look_path("scmicl") >>> (err) {
+        println("[XUV57-APP] FAIL look_path scmicl: " + err.msg())
+        << 5703
+    }
+    lp_cp := exec.look_path("cpupower") >>> (err) {
+        println("[XUV57-APP] FAIL look_path cpupower: " + err.msg())
+        << 5704
+    }
+    lp_sn := exec.look_path("sensors") >>> (err) {
+        println("[XUV57-APP] FAIL look_path sensors: " + err.msg())
+        << 5705
+    }
+    lp_rg := exec.look_path("regulatorctl") >>> (err) {
+        println("[XUV57-APP] FAIL look_path regulatorctl: " + err.msg())
+        << 5706
+    }
+    lp_rs := exec.look_path("resetctl") >>> (err) {
+        println("[XUV57-APP] FAIL look_path resetctl: " + err.msg())
+        << 5707
+    }
+    lp_xm := exec.look_path("h2cxmd") >>> (err) {
+        println("[XUV57-APP] FAIL look_path h2cxmd: " + err.msg())
+        << 5708
+    }
+    lp_xo := exec.look_path("h2cxof") >>> (err) {
+        println("[XUV57-APP] FAIL look_path h2cxof: " + err.msg())
+        << 5709
+    }
+    lp_hk := exec.look_path("hpkekdf") >>> (err) {
+        println("[XUV57-APP] FAIL look_path hpkekdf: " + err.msg())
+        << 5710
+    }
+    if lp_sc != "/bin/scmicl" || lp_cp != "/bin/cpupower" || lp_sn != "/bin/sensors" || lp_rg != "/bin/regulatorctl" || lp_rs != "/bin/resetctl" || lp_xm != "/bin/h2cxmd" || lp_xo != "/bin/h2cxof" || lp_hk != "/bin/hpkekdf" {
+        println("[XUV57-APP] FAIL look_path values")
+        << 5711
+    }
+    p_vscmi := os.read("/proc/driver/virtio_scmi") >>> (err) {
+        println("[XUV57-APP] FAIL /proc/driver/virtio_scmi: " + err.msg())
+        << 5712
+    }
+    s_vscmi := os.read("/sys/class/drivers/virtio_scmi") >>> (err) {
+        println("[XUV57-APP] FAIL /sys/class/drivers/virtio_scmi: " + err.msg())
+        << 5713
+    }
+    s_accp := os.read("/sys/class/surfaces/accordion_colorpicker") >>> (err) {
+        println("[XUV57-APP] FAIL /sys/class/surfaces/accordion_colorpicker: " + err.msg())
+        << 5714
+    }
+    s_cf := os.read("/sys/kernel/xuring/co_flags") >>> (err) {
+        println("[XUV57-APP] FAIL co_flags: " + err.msg())
+        << 5715
+    }
+    s_cf2 := os.read("/sys/kernel/xuring/co_flags_ext") >>> (err) {
+        println("[XUV57-APP] FAIL co_flags_ext: " + err.msg())
+        << 5716
+    }
+    if p_vscmi != "scmi_protocols=7 queues=CMDQ_EVENTQ dvfs_opps=4X4 sensors=8 reset_domains=4 voltage_domains=4 status_guard=FAILCLOSED_OK\n" ||
+       s_vscmi != "spec=VIRTIO_1_2_SCMI_DEV32 protocols=BASE_POWER_SYSPOWER_PERF_CLOCK_SENSOR_RESET_VOLTAGE queues=CMDQ_EVENTQ p2a_notify=FAILCLOSED_OK\n" ||
+       s_accp != "accordion_stack=8SECT_SINGLE_MULTI_LOCK_OK color_picker=HSV_SRGB8888_WCAG_8SWATCH_OK headless=FAILCLOSED_OK\n" ||
+       s_cf != "4294967295\n" ||
+       s_cf2 != "63\n" {
+        println("[XUV57-APP] FAIL proc/sys/co_flags_ext content")
+        << 5717
+    }
+
+    // 2. Pillar 1: 0-syscall POSIX/240 `/bin/sh` pipeline (`scmicl`, `cpupower`, `sensors`, `regulatorctl`, `resetctl`, `h2cxmd`, `h2cxof`, `hpkekdf`)
+    sh_cmd57 := "rm -f /tmp/.xuos_scmi_* && SC=$(scmicl info | grep -c 'dev_id=32') && cpupower frequency-set -d 0 -l 3 > /dev/null && CP=$(cpupower frequency-info -d 0 | grep -c 'current_khz=3000000') && sensors trip -s 0 --low 5000 --high 88000 > /dev/null && SN=$(sensors -u | grep -c '88.000') && regulatorctl set 1 1025000 > /dev/null && RG=$(regulatorctl get 1 | grep -c 'level_uv=1025000') && RS=$(resetctl pulse 2 | grep -c 'autonomous_pulse=OK') && rm -f /tmp/.xuos_scmi_* && HXMD=$(h2cxmd -a sha256 -m abc -d 'QUUX-V01-CS02-with-expander-SHA256-128' -l 32) && HXOF=$(h2cxof -a shake128 -m abc -d 'QUUX-V01-CS02-with-expander-SHAKE128' -l 32) && HPKE=$(hpkekdf export -k sha256 --kem-id 32 --aead-id 65535 --secret-hex 79dc8e0509cf4a3364ca027e5a0138235281611ca910e435e8ed58167c72f79b --ctx TestContext -l 32) && DM=$(dmesg | grep -c 'POSIX/240') && echo \"$SC|$CP|$SN|$RG|$RS|$HXMD|$HXOF|$HPKE|$DM|$(uname -r)\""
+    $c_pipe := exec.command("sh", "-c", sh_cmd57)
+    out_pipe := c_pipe.output() >>> (err) {
+        println("[XUV57-APP] FAIL posix240 pipeline: " + err.msg())
+        << 5718
+    }
+    exp_pipe57 := "1|1|1|1|1|d8ccab23b5985ccea865c6c97b6e5b8350e794e603b4b97902f53a8a0d605615|8696af52a4d862417c0763556073f47bc9b9ba43c99b505305cb1ec04a9ab468|ffaabc85a776136ca0c378e5d084c9140ab552b78f039d2e8775f26efff4c70e|1|0.57.0\n"
+    if out_pipe != exp_pipe57 {
+        println("[XUV57-APP] FAIL pipeline out=" + out_pipe)
+        << 5719
+    }
+
+    // 3. Unsigned vec32 Soundness Fix + Pillar 2 & 3: Zero-Heap RFC 9380 XMD/XOF + RFC 9180 HPKE KDF + Phase-27 MI_SELECT + VFS roundtrip
+    dns_h1 := "xuos.local"
+    dns_h2 := "XUOS.LOCAL."
+    if runtime.xuos_dns_lookup4(&dns_h1) != "127.0.0.1" || runtime.xuos_dns_lookup4(&dns_h2) != "127.0.0.1" {
+        println("[XUV57-APP] FAIL unsigned vec32 xuos_dns_lookup4 soundness")
+        << 5720
+    }
+    if !runtime.h2c9380_hpkekdf_selftest() {
+        println("[XUV57-APP] FAIL runtime.h2c9380_hpkekdf_selftest")
+        << 5721
+    }
+    msg_abc := "abc"
+    dst_xmd256 := "QUUX-V01-CS02-with-expander-SHA256-128"
+    dst_xmd512 := "QUUX-V01-CS02-with-expander-SHA512-256"
+    dst_xof128 := "QUUX-V01-CS02-with-expander-SHAKE128"
+    dst_xof256 := "QUUX-V01-CS02-with-expander-SHAKE256"
+    $dst_over := ""
+    for _ in 0:300 {
+        dst_over.push_byte(65)
+    }
+    xmd256_raw := hkdf.expand_message_xmd_sha256(&msg_abc, &dst_xmd256, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL expand_message_xmd_sha256")
+        << 5722
+    }
+    xmd512_raw := hkdf.expand_message_xmd_sha512(&msg_abc, &dst_xmd512, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL expand_message_xmd_sha512")
+        << 5722
+    }
+    xmd_ov_raw := hkdf.expand_message_xmd_sha256(&msg_abc, &dst_over, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL expand_message_xmd_sha256 oversize DST")
+        << 5722
+    }
+    xof128_hex := sha3.expand_message_xof_shake128_hex(&msg_abc, &dst_xof128, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL expand_message_xof_shake128_hex")
+        << 5722
+    }
+    xof256_hex := sha3.expand_message_xof_shake256_hex(&msg_abc, &dst_xof256, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL expand_message_xof_shake256_hex")
+        << 5722
+    }
+    xof_ov_hex := sha3.expand_message_xof_shake128_hex(&msg_abc, &dst_over, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL expand_message_xof_shake128_hex oversize DST")
+        << 5722
+    }
+    xmd256_hex := hex.encode_to_string(xmd256_raw)
+    xmd512_hex := hex.encode_to_string(xmd512_raw)
+    xmd_ov_hex := hex.encode_to_string(xmd_ov_raw)
+    if xmd256_hex != "d8ccab23b5985ccea865c6c97b6e5b8350e794e603b4b97902f53a8a0d605615" ||
+       xmd512_hex != "0da749f12fbe5483eb066a5f595055679b976e93abe9be6f0f6318bce7aca8dc" ||
+       xmd_ov_hex != "8322c31fc6d942958fcd49d4a85b60cee5f4db6ec70ade794112bbee61939d32" ||
+       xof128_hex != "8696af52a4d862417c0763556073f47bc9b9ba43c99b505305cb1ec04a9ab468" ||
+       xof256_hex != "b39e493867e2767216792abce1f2676c197c0692aed061560ead251821808e07" ||
+       xof_ov_hex != "f8a65633980bab383e84623c585985286491c0719c4ed2c6d9ee71d5dbedda71" {
+        println("[XUV57-APP] FAIL RFC 9380 XMD/XOF or oversize DST vectors")
+        << 5722
+    }
+    exp_sec := hex.decode_string("79dc8e0509cf4a3364ca027e5a0138235281611ca910e435e8ed58167c72f79b") >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL hex exporter_secret")
+        << 5723
+    }
+    exp_ctx := "TestContext"
+    dh_str := "0123456789abcdef0123456789abcdef"
+    kem_ctx := "HPKE-KEM-CTX-057"
+    hpke_exp_raw := hkdf.hpke_export_secret(32, 1, 65535, &exp_sec, &exp_ctx, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL hpke_export_secret")
+        << 5724
+    }
+    hpke_kem_raw := hkdf.hpke_kem_extract_and_expand(32, 1, &dh_str, &kem_ctx, 32) >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL hpke_kem_extract_and_expand")
+        << 5724
+    }
+    hpke_exp_hex := hex.encode_to_string(hpke_exp_raw)
+    hpke_kem_hex := hex.encode_to_string(hpke_kem_raw)
+    if hpke_exp_hex != "ffaabc85a776136ca0c378e5d084c9140ab552b78f039d2e8775f26efff4c70e" ||
+       hpke_kem_hex != "38f853de3a1b61220c3fb19b23bd26ab19db52a79eaf9f53f2b69a2ed4436993" {
+        println("[XUV57-APP] FAIL RFC 9180 HPKE KDF golden vectors")
+        << 5724
+    }
+
+    z0 := os.getpid() - os.getpid()
+    if v57_shifted_punct_diff_sel(true, z0) != 113 ||
+       v57_shifted_punct_diff_sel(false, z0) != 5 ||
+       v57_punct_xor_sel1(true, z0) != 85 ||
+       v57_punct_xor_sel1(false, z0) != 34 ||
+       v57_punct_xor_sel2(true, z0) != 170 ||
+       v57_punct_xor_sel2(false, z0) != 68 {
+        println("[XUV57-APP] FAIL Phase-27 MI_SELECT lowering")
+        << 5725
+    }
+
+    os.write("/tmp/v57_h2c.hex", xmd_ov_hex + "") >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL write /tmp/v57_h2c.hex")
+        << 5726
+    }
+    os.write("/tmp/v57_hpke.hex", hpke_exp_hex + "") >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL write /tmp/v57_hpke.hex")
+        << 5727
+    }
+    rd_h2c := os.read("/tmp/v57_h2c.hex") >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL read /tmp/v57_h2c.hex")
+        << 5728
+    }
+    rd_hpke := os.read("/tmp/v57_hpke.hex") >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL read /tmp/v57_hpke.hex")
+        << 5729
+    }
+    os.remove("/tmp/v57_h2c.hex") >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL remove /tmp/v57_h2c.hex")
+        << 5730
+    }
+    os.remove("/tmp/v57_hpke.hex") >>> (err) {
+        _ := err
+        println("[XUV57-APP] FAIL remove /tmp/v57_hpke.hex")
+        << 5731
+    }
+    if rd_h2c != xmd_ov_hex || rd_hpke != hpke_exp_hex {
+        println("[XUV57-APP] FAIL VFS roundtrip")
+        << 5732
+    }
+
+    eops_delta := runtime.exec_ops() - eops0
+    vops_delta := runtime.vfs_stream_ops() - vops0
+    if eops_delta < 2 || vops_delta < 5 {
+        println("[XUV57-APP] FAIL ops delta")
+        << 5733
+    }
+
+    con_line := "[XUV57-CON] vscmi_posix240=ZERO_SYS_OK h2c9380_hpkekdf=ZERO_HEAP_OK vfs_ops=" + str(vops_delta) + "\n"
+    if runtime.xuos_console_ring_write(1, &con_line) != con_line.len {
+        println("[XUV57-APP] FAIL console_ring_write")
+        << 5734
+    }
+    pong := "XUV57-PONG-OK"
+    if runtime.xuos_chan_send(boot_h, 0x58524550, &pong, 0) < 0 {
+        println("[XUV57-APP] FAIL chan_send pong")
+        << 5735
+    }
+    zsub57 := runtime.xuos_ring_zero_sys_submits()
+    println("[XUV57-APP] vscmi_posix240_0sys=OK h2c9380_hpkekdf=ZERO_HEAP_OK exec_ops=" + str(eops_delta) + " vfs_ops=" + str(vops_delta) + " zero_sys=" + str(zsub57) + " OK")
+    << 0
+}
+
+

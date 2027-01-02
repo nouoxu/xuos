@@ -1266,6 +1266,23 @@ pub fn xucore_dispatch_native_sys(nr u64, a0 u64, a1 u64, a2 u64, a3 u64, a4 u64
         if a0 == u64(xkernel.NET_CTL_RX_FRAME) {
             << xucore_sys_net_ctl_rx(ht_id, a1, a2)
         }
+        if a0 == u64(xkernel.NET_CTL_SYNC_IPV4) {
+            if (xkernel.syscall_session_is_sandboxed() && !xkernel.syscall_session_has_cap(xkernel.XAPP_CAP_NET_ADMIN)) ||
+               !xkernel.net_master_is_owner_ht(ht_id) {
+                << xucore_kerr_u64(xkernel.KERR_ACCESS_DENIED)
+            }
+            if a1 == u64(0) || !hal.arch_user_read_range_ok(a1, u64(sizeof(xkernel.XuNetIpv4Sync)), u64(32)) {
+                << xucore_kerr_u64(xkernel.KERR_INVALID_ARG)
+            }
+            $icfg := xkernel.XuNetIpv4Sync{guest_ip: u32(0), mask: u32(0), gw_ip: u32(0), dns_ip: u32(0), dhcp_ok: u32(0)}
+            unsafe {
+                if !hal.arch_copy_from_user(($&icfg) as *raw u8, a1, usize(sizeof(xkernel.XuNetIpv4Sync))) {
+                    << xucore_kerr_u64(xkernel.KERR_BAD_ADDRESS)
+                }
+            }
+            vnet.net_set_ipv4_cfg(icfg.guest_ip, icfg.mask, icfg.gw_ip, icfg.dns_ip, icfg.dhcp_ok != u32(0))
+            << u64(0)
+        }
         << xucore_kerr_u64(xkernel.KERR_INVALID_ARG)
     }
     if nr == xkernel.XU_SYS_AUD_CTL {

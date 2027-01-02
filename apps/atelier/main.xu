@@ -19,96 +19,62 @@
 // Least-privilege capabilities:
 //   caps = ["xuos.display.fb0", "xuos.input.events", "xuos.vfs.ro"]
 
-fn xu_cyber_dark_styles() widgets.Styles {
-    $st := widgets.dark_styles()
+fn xu_apply_rgb_accent(st $&widgets.Styles, rgb int, is_dark bool) {
+    ar := (rgb >> 16) & 255
+    ag := (rgb >> 8) & 255
+    ab := rgb & 255
+    on_rgb := xdf.xu_on_color(rgb)
     $p := st.button.palette
-    p.normal = draw.rgb(22, 20, 32)
-    p.hovered = draw.rgb(34, 30, 48)
-    p.pressed = draw.rgb(14, 13, 21)
-    p.disabled = draw.rgb(18, 17, 25)
-    p.foreground = draw.rgb(248, 250, 252)
-    p.muted = draw.rgb(148, 163, 184)
-    p.accent = draw.rgb(255, 56, 92)
-    p.on_accent = draw.rgb(255, 255, 255)
-    p.selection = draw.rgb(225, 29, 72)
-    p.selection_text = draw.rgb(255, 255, 255)
+    p.accent = draw.rgb(ar, ag, ab)
+    p.on_accent = draw.rgb((on_rgb >> 16) & 255, (on_rgb >> 8) & 255, on_rgb & 255)
+    p.selection = draw.rgb(ar, ag, ab)
+    p.selection_text = p.on_accent
     p.focus = draw.rgb(56, 189, 248)
-    p.border = draw.rgb(66, 60, 92)
-    p.invalid = draw.rgb(251, 113, 133)
-    p.invalid_fill = draw.rgb(64, 18, 32)
-    p.read_only = draw.rgb(28, 25, 40)
-    p.placeholder = draw.rgb(148, 163, 184)
-
-    st.background = draw.rgb(10, 9, 13)
+    if !is_dark { p.focus = draw.rgb(3, 105, 161) }
     st.button.palette = p
     st.checkbox.palette = p
     st.input.palette = p
     st.text_area.palette = p
     st.progress.palette = p
     st.scroll.palette = p
+}
+
+fn xu_neutral_dark_styles(accent_hex &string) widgets.Styles {
+    $st := widgets.dark_styles()
+    acc_rgb := xdf.xu_parse_hex_rgb(accent_hex, xdf.XU_BRAND_500)
+    xu_apply_rgb_accent($&st, acc_rgb, true)
     << st
 }
 
-fn xu_stone_light_styles() widgets.Styles {
+fn xu_neutral_light_styles(accent_hex &string) widgets.Styles {
     $st := widgets.light_styles()
-    $p := st.button.palette
-    p.normal = draw.rgb(255, 255, 255)
-    p.hovered = draw.rgb(241, 245, 249)
-    p.pressed = draw.rgb(226, 232, 240)
-    p.disabled = draw.rgb(248, 250, 252)
-    p.foreground = draw.rgb(17, 24, 39)
-    p.muted = draw.rgb(100, 116, 139)
-    p.accent = draw.rgb(225, 29, 72)
-    p.on_accent = draw.rgb(255, 255, 255)
-    p.selection = draw.rgb(190, 18, 60)
-    p.selection_text = draw.rgb(255, 255, 255)
-    p.focus = draw.rgb(2, 132, 199)
-    p.border = draw.rgb(203, 213, 225)
-    p.read_only = draw.rgb(241, 245, 249)
-    p.placeholder = draw.rgb(100, 116, 139)
-
-    st.background = draw.rgb(241, 243, 246)
-    st.button.palette = p
-    st.checkbox.palette = p
-    st.input.palette = p
-    st.text_area.palette = p
-    st.progress.palette = p
-    st.scroll.palette = p
+    acc_rgb := xdf.xu_parse_hex_rgb(accent_hex, xdf.XU_BRAND_600)
+    xu_apply_rgb_accent($&st, acc_rgb, false)
     << st
 }
 
-fn xu_build_styles(is_dark bool, preset int, radius f64, density f64) widgets.Styles {
-    $st := xu_stone_light_styles()
+fn xu_build_styles(is_dark bool, preset int, accent_hex &string, radius f64, density f64) widgets.Styles {
+    $st := xu_neutral_light_styles(accent_hex)
     if is_dark {
         if preset == 2 {
             st = widgets.contrast_styles()
         } else {
-            st = xu_cyber_dark_styles()
+            st = xu_neutral_dark_styles(accent_hex)
         }
     }
     if preset == 1 {
-        $p := st.button.palette
         if is_dark {
-            p.accent = draw.rgb(56, 189, 248)
-            p.selection = draw.rgb(14, 165, 233)
-            p.focus = draw.rgb(255, 56, 92)
+            xu_apply_rgb_accent($&st, xdf.XU_SKY, true)
         } else {
-            p.accent = draw.rgb(2, 132, 199)
-            p.selection = draw.rgb(3, 105, 161)
-            p.focus = draw.rgb(225, 29, 72)
+            xu_apply_rgb_accent($&st, 0x0369A1, false)
         }
-        st.button.palette = p
-        st.checkbox.palette = p
-        st.input.palette = p
-        st.text_area.palette = p
-        st.progress.palette = p
-        st.scroll.palette = p
     } else if preset == 2 && !is_dark {
         $p := st.button.palette
         p.normal = draw.rgb(255, 255, 255)
         p.foreground = draw.rgb(0, 0, 0)
-        p.border = draw.rgb(15, 23, 42)
+        p.border = draw.rgb(9, 9, 11)
         p.accent = draw.rgb(180, 83, 9)
+        p.on_accent = draw.rgb(255, 255, 255)
         p.selection = draw.rgb(180, 83, 9)
         st.button.palette = p
         st.checkbox.palette = p
@@ -130,6 +96,11 @@ fn xu_build_styles(is_dark bool, preset int, radius f64, density f64) widgets.St
     st.progress.radius = rad
     st.checkbox.radius = rad * 0.5
     << st
+}
+
+fn max_i(a int, b int) int {
+    if a > b { << a }
+    << b
 }
 
 fn sel_i(cond bool, a int, b int) int { << xdf.sel_i(cond, a, b) }
@@ -191,13 +162,56 @@ fn try_show_toast(s $&widgets.Screen, id int, msg string, dur time.Duration) {
     _ := s.show_toast(id, msg, dur) >>> (err) { << }
 }
 
-fn make_ptr_ev(kind int, x f64, y f64, btn int, btns int, clicks int) ui.InputEvent {
+fn make_ptr_ev(kind int, x f64, y f64, btn int, btns int, clicks int, now_ns int) ui.InputEvent {
     << ui.InputEvent{
         kind: kind, window_id: 1, canvas_id: 1, generation: 1,
         x: x, y: y, dx: 0.0, dy: 0.0,
         button: btn, buttons: btns, modifiers: 0,
-        key: 0, scan: 0, repeat: 0, click_count: clicks, time_ns: 0
+        key: 0, scan: 0, repeat: 0, click_count: clicks, time_ns: now_ns
     }
+}
+
+fn atelier_apply_xun_wc_prefs(path string, out_pol $&widgets.WindowControlPolicy, out_im $&int) {
+    raw := try_read_ro(path, "")
+    if raw.len == 0 { << }
+    lines := strings.split(&raw, "\n")
+    for ln in lines {
+        tr := strings.trim_space(&ln)
+        if tr.len == 0 || (tr[0] & 255) == 35 { -> }
+        col := strings.index_of(&tr, ":")
+        if col <= 0 || col + 1 >= tr.len { -> }
+        k := strings.trim_space(&tr[0:col])
+        $v := strings.trim_space(&tr[col + 1 : tr.len])
+        if strings.has_prefix(&v, "!b ") { v = strings.trim_space(&v[3:v.len]) }
+        if v.len >= 2 && (v[0] & 255) == 34 && (v[v.len - 1] & 255) == 34 { v = v[1 : v.len - 1] }
+        if k == "window_controls_min" { out_pol.show_min = v == "true" || v == "1" }
+        else if k == "window_controls_max" { out_pol.show_max = v == "true" || v == "1" }
+        else if k == "window_controls_pin" { out_pol.show_pin = v == "true" || v == "1" }
+        else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+    }
+}
+
+fn atelier_load_wc_prefs(out_pol $&widgets.WindowControlPolicy, out_im $&int) {
+    atelier_apply_xun_wc_prefs("/etc/defaults/system.xun", out_pol, out_im)
+    atelier_apply_xun_wc_prefs("/etc/xu/system.xun", out_pol, out_im)
+    atelier_apply_xun_wc_prefs("/tmp/xu/system.xun", out_pol, out_im)
+    raw := try_read_ro("/tmp/desktop.conf", "")
+    if raw.len > 0 {
+        lines := strings.split(&raw, "\n")
+        for ln in lines {
+            eq := strings.index_of(&ln, "=")
+            if eq > 0 && eq + 1 < ln.len {
+                k := ln[0:eq]
+                v := ln[eq + 1 : ln.len]
+                if k == "winctrl_min" { out_pol.show_min = v == "1" }
+                else if k == "winctrl_max" { out_pol.show_max = v == "1" }
+                else if k == "winctrl_pin" { out_pol.show_pin = v == "1" }
+                else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+            }
+        }
+    }
+    e_im := os.getenv("XU_INPUT_MODE")
+    if e_im.len > 0 { *out_im = widgets.parse_window_input_mode(&e_im) }
 }
 
 fn build_telemetry_series(ticks int, free_fr int, tot_fr int) []chart.ChartSeries {
@@ -289,8 +303,24 @@ fn main() int {
 
     $disp_w := 1280
     $disp_h := 800
-    _ := sys.disp_query_screen_size($&disp_w, $&disp_h)
-    $raster := xdf.sw_raster_new(disp_w, disp_h)
+    $disp_x := 0
+    $disp_y := 0
+    $fb_va := u64(0)
+    if !is_smoke && compositor.comp_query_work_area($&disp_x, $&disp_y, $&disp_w, $&disp_h) {
+        $fw := disp_w
+        if fw > 1060 { fw = 1060 }
+        $fh := disp_h
+        if fh > 680 { fh = 680 }
+        fx := disp_x + max_i(0, (disp_w - fw) / 2)
+        fy := disp_y + max_i(0, (disp_h - fh) / 2)
+        disp_w = fw
+        disp_h = fh
+        fb_va = compositor.comp_app_fb_map_at(u32(790), compositor.ROLE_DESKTOP_WINDOW, fx, fy, fw, fh)
+    } else {
+        _ := sys.disp_query_screen_size($&disp_w, $&disp_h)
+        fb_va = compositor.comp_app_fb_map(u32(790), compositor.ROLE_DESKTOP_WINDOW, disp_w, disp_h)
+    }
+    $raster := xdf.sw_raster_new_with_fb(disp_w, disp_h, fb_va)
     if raster.fb_va == u64(0) {
         println("[XUATELIER] failed to map zero-copy framebuffer")
         << 1
@@ -305,116 +335,127 @@ fn main() int {
     fstack.ensure_builtin_fallback(2) >>> (err) { << 2 }
     $fatlas := font.new_glyph_atlas(1024, 1024, 2048, 2048) >>> (err) { << 2 }
 
-    $is_dark := true
+    prefs := xdf.xu_load_system_prefs()
+    $is_dark := prefs.dark
     $cur_tab := 0
     boot_ipc_ok := apply_bootstrap_ipc($&is_dark, $&cur_tab)
     cur_loc := sys.locale_native_get()
+    accent_hex := prefs.accent
+    th0 := xdf.xu_theme_resolve(is_dark, &accent_hex, prefs.corner_radius)
+    $init_radius := f64(th0.radius_md)
+    $init_density := 1.0
+    if prefs.density == "compact" { init_density = 0.9 }
+    else if prefs.density == "spacious" { init_density = 1.15 }
 
     $s := widgets.hostless_screen(f64(disp_w), f64(disp_h)) >>> (err) { << 3 }
     s.set_reduced_motion(true)
-    if is_dark {
-        dst := xu_cyber_dark_styles()
-        try_set_styles($&s, &dst)
-    } else {
-        lst := xu_stone_light_styles()
-        try_set_styles($&s, &lst)
-    }
+    init_st := xu_build_styles(is_dark, 0, &accent_hex, init_radius, init_density)
+    try_set_styles($&s, &init_st)
     if atelier_lang_idx(&cur_loc) == 1 {
         wloc := widgets.locale_zh_cn()
         _ := s.set_locale(&wloc) >>> (err) { << 3 }
     }
 
-    // Header Card
+    full_w := f64(max_i(600, disp_w - 28))
+    col_w := f64(max_i(280, (disp_w - 44) / 2))
+    rx := 14.0 + col_w + 16.0
+    in_w := col_w - 36.0
+    ctrl_w := col_w - 58.0
+    sw_x := f64(max_i(600, disp_w - 176))
+
+    // Unified flush 46px Header Bar (no redundant top-right close/back button)
     hdr_card := s.card() >>> (err) { << 4 }
-    s.place(hdr_card, 14.0, 14.0, 1252.0, 56.0) >>> (err) { << 4 }
+    s.place(hdr_card, 0.0, 0.0, f64(disp_w), 46.0) >>> (err) { << 4 }
+
+    $wc_pol := widgets.WindowControlPolicy{show_min: prefs.show_min, show_max: prefs.show_max, show_pin: prefs.show_pin}
+    wc_id := s.window_controls() >>> (err) { << 4 }
+    s.place(wc_id, 7.0, 7.0, 32.0, 32.0) >>> (err) { << 4 }
+    _ := s.set_window_controls_policy(wc_id, &wc_pol) >>> (err) { << 4 }
+    _ := s.set_window_controls_input_mode(wc_id, prefs.input_mode) >>> (err) { << 4 }
 
     $ic_pal := ""
     ic_pal.push_byte(0xEE)
     ic_pal.push_byte(0xA7)
     ic_pal.push_byte(0xB6)
-    $ic_ret := ""
-    ic_ret.push_byte(0xEE)
-    ic_ret.push_byte(0xA8)
-    ic_ret.push_byte(0x9B)
     title_lbl := s.label(ic_pal + "  " + atelier_tr(&cur_loc, "atelier.title"), 15.0, false) >>> (err) { << 4 }
-    s.place(title_lbl, 32.0, 28.0, 420.0, 28.0) >>> (err) { << 4 }
+    s.place(title_lbl, 52.0, 10.0, 360.0, 26.0) >>> (err) { << 4 }
 
     abi_badge := s.badge("XUCORE · #ui/widgets") >>> (err) { << 4 }
-    s.place(abi_badge, 464.0, 28.0, 196.0, 28.0) >>> (err) { << 4 }
+    badge_w := f64(xdf.clamp_i(int(sw_x) - 436, 110, 188))
+    s.place(abi_badge, 420.0, 10.0, badge_w, 26.0) >>> (err) { << 4 }
 
     theme_sw := s.switch_control(atelier_tr(&cur_loc, "atelier.theme"), is_dark) >>> (err) { << 4 }
-    s.place(theme_sw, 860.0, 26.0, 160.0, 32.0) >>> (err) { << 4 }
-
-    back_btn := s.button(ic_ret + "  " + atelier_tr(&cur_loc, "atelier.btn_back")) >>> (err) { << 4 }
-    s.place(back_btn, 1054.0, 24.0, 196.0, 36.0) >>> (err) { << 4 }
+    s.place(theme_sw, sw_x, 7.0, 160.0, 32.0) >>> (err) { << 4 }
 
     tabs_id := s.tabs(&[
         atelier_tr(&cur_loc, "atelier.tab.overview"),
         atelier_tr(&cur_loc, "atelier.tab.controls"),
         atelier_tr(&cur_loc, "atelier.tab.about")
     ], cur_tab) >>> (err) { << 4 }
-    s.place(tabs_id, 14.0, 82.0, 1252.0, 40.0) >>> (err) { << 4 }
+    s.place(tabs_id, 14.0, 58.0, full_w, 40.0) >>> (err) { << 4 }
+
+    card_h := f64(max_i(320, disp_h - 124))
 
     // Tab 0: System Overview
     ov_left := s.card() >>> (err) { << 4 }
-    s.place(ov_left, 14.0, 134.0, 618.0, 652.0) >>> (err) { << 4 }
+    s.place(ov_left, 14.0, 110.0, col_w, card_h) >>> (err) { << 4 }
     ov_hdr := s.label("XUCORE Live Telemetry (XU_SYS_TELEMETRY_READ)", 15.0, false) >>> (err) { << 4 }
-    s.place(ov_hdr, 32.0, 152.0, 582.0, 28.0) >>> (err) { << 4 }
+    s.place(ov_hdr, 32.0, 128.0, in_w, 28.0) >>> (err) { << 4 }
     lbl_ticks := s.label("Ticks: 0", 13.5, false) >>> (err) { << 4 }
-    s.place(lbl_ticks, 32.0, 196.0, 582.0, 26.0) >>> (err) { << 4 }
+    s.place(lbl_ticks, 32.0, 172.0, in_w, 26.0) >>> (err) { << 4 }
     lbl_mem := s.label("Physical RAM Free:", 13.5, true) >>> (err) { << 4 }
-    s.place(lbl_mem, 32.0, 236.0, 582.0, 24.0) >>> (err) { << 4 }
+    s.place(lbl_mem, 32.0, 212.0, in_w, 24.0) >>> (err) { << 4 }
     prog_mem := s.progress(0.85) >>> (err) { << 4 }
-    s.place(prog_mem, 32.0, 268.0, 582.0, 18.0) >>> (err) { << 4 }
+    s.place(prog_mem, 32.0, 244.0, in_w, 18.0) >>> (err) { << 4 }
     lbl_heap := s.label("Kernel Heap Used:", 13.5, true) >>> (err) { << 4 }
-    s.place(lbl_heap, 32.0, 308.0, 582.0, 24.0) >>> (err) { << 4 }
+    s.place(lbl_heap, 32.0, 284.0, in_w, 24.0) >>> (err) { << 4 }
     prog_heap := s.progress(0.12) >>> (err) { << 4 }
-    s.place(prog_heap, 32.0, 340.0, 582.0, 18.0) >>> (err) { << 4 }
+    s.place(prog_heap, 32.0, 316.0, in_w, 18.0) >>> (err) { << 4 }
     lbl_caps := s.label("Sandbox Caps: xuos.display.fb0, xuos.input.events, xuos.vfs.ro", 13.0, true) >>> (err) { << 4 }
-    s.place(lbl_caps, 32.0, 390.0, 582.0, 26.0) >>> (err) { << 4 }
+    s.place(lbl_caps, 32.0, 366.0, in_w, 26.0) >>> (err) { << 4 }
 
     ov_right := s.card() >>> (err) { << 4 }
-    s.place(ov_right, 648.0, 134.0, 618.0, 652.0) >>> (err) { << 4 }
+    s.place(ov_right, rx, 110.0, col_w, card_h) >>> (err) { << 4 }
     ch_hdr := s.label("Live Memory & Tick Chart (#ui/chart)", 15.0, false) >>> (err) { << 4 }
-    s.place(ch_hdr, 666.0, 152.0, 582.0, 28.0) >>> (err) { << 4 }
+    s.place(ch_hdr, rx + 18.0, 128.0, in_w, 28.0) >>> (err) { << 4 }
     chart_id := s.chart() >>> (err) { << 4 }
-    s.place(chart_id, 666.0, 194.0, 582.0, 320.0) >>> (err) { << 4 }
+    s.place(chart_id, rx + 18.0, 170.0, in_w, 320.0) >>> (err) { << 4 }
 
     // Tab 1: XUUI Controls
     wg_left := s.card() >>> (err) { << 4 }
-    s.place(wg_left, 14.0, 134.0, 618.0, 652.0) >>> (err) { << 4 }
+    s.place(wg_left, 14.0, 110.0, col_w, card_h) >>> (err) { << 4 }
     wg_h1 := s.label("Toggle & Choice Controls", 15.0, false) >>> (err) { << 4 }
-    s.place(wg_h1, 32.0, 152.0, 582.0, 28.0) >>> (err) { << 4 }
+    s.place(wg_h1, 32.0, 128.0, in_w, 28.0) >>> (err) { << 4 }
     chk_a := s.checkbox("Zero-Copy Framebuffer (XU_SYS_FB_MAP)", true) >>> (err) { << 4 }
-    s.place(chk_a, 32.0, 198.0, 560.0, 36.0) >>> (err) { << 4 }
+    s.place(chk_a, 32.0, 174.0, ctrl_w, 36.0) >>> (err) { << 4 }
     chk_b := s.checkbox("Bidirectional Bootstrap Channel IPC", true) >>> (err) { << 4 }
-    s.place(chk_b, 32.0, 246.0, 560.0, 36.0) >>> (err) { << 4 }
+    s.place(chk_b, 32.0, 222.0, ctrl_w, 36.0) >>> (err) { << 4 }
     iso_lbl := sel_s(xu_target_arch() == 0, "Isolated TTBR0_EL1 + Least-Privilege Sandbox", "Isolated CR3 + Least-Privilege Sandbox")
     sw_iso := s.switch_control(iso_lbl, true) >>> (err) { << 4 }
-    s.place(sw_iso, 32.0, 298.0, 560.0, 38.0) >>> (err) { << 4 }
+    s.place(sw_iso, 32.0, 274.0, ctrl_w, 38.0) >>> (err) { << 4 }
     rad_grp := s.radio_group(&["Obsidian Cinnabar", "Ice Sky Accent", "High Contrast"], 0) >>> (err) { << 4 }
-    s.place(rad_grp, 32.0, 358.0, 560.0, 138.0) >>> (err) { << 4 }
+    s.place(rad_grp, 32.0, 334.0, ctrl_w, 138.0) >>> (err) { << 4 }
 
     wg_right := s.card() >>> (err) { << 4 }
-    s.place(wg_right, 648.0, 134.0, 618.0, 652.0) >>> (err) { << 4 }
+    s.place(wg_right, rx, 110.0, col_w, card_h) >>> (err) { << 4 }
     wg_h2 := s.label("Sliders, Live Property Tuning & Export", 15.0, false) >>> (err) { << 4 }
-    s.place(wg_h2, 666.0, 152.0, 582.0, 28.0) >>> (err) { << 4 }
+    s.place(wg_h2, rx + 18.0, 128.0, in_w, 28.0) >>> (err) { << 4 }
     lbl_sld := s.label("Interactive Value: 65%", 14.0, false) >>> (err) { << 4 }
-    s.place(lbl_sld, 666.0, 192.0, 582.0, 26.0) >>> (err) { << 4 }
+    s.place(lbl_sld, rx + 18.0, 168.0, in_w, 26.0) >>> (err) { << 4 }
     sld_demo := s.slider(0.0, 100.0, 65.0) >>> (err) { << 4 }
-    s.place(sld_demo, 666.0, 224.0, 560.0, 34.0) >>> (err) { << 4 }
+    s.place(sld_demo, rx + 18.0, 200.0, ctrl_w, 34.0) >>> (err) { << 4 }
     stp_demo := s.stepper(0.0, 100.0, 5.0, 65.0) >>> (err) { << 4 }
-    s.place(stp_demo, 666.0, 268.0, 200.0, 38.0) >>> (err) { << 4 }
+    s.place(stp_demo, rx + 18.0, 244.0, 200.0, 38.0) >>> (err) { << 4 }
     prog_demo := s.progress(0.65) >>> (err) { << 4 }
-    s.place(prog_demo, 666.0, 320.0, 560.0, 18.0) >>> (err) { << 4 }
-    lbl_radius := s.label(atelier_tr(&cur_loc, "atelier.lbl_radius") + ": 8 px", 13.5, false) >>> (err) { << 4 }
-    s.place(lbl_radius, 666.0, 356.0, 560.0, 24.0) >>> (err) { << 4 }
-    sld_radius := s.slider(0.0, 20.0, 8.0) >>> (err) { << 4 }
-    s.place(sld_radius, 666.0, 386.0, 560.0, 34.0) >>> (err) { << 4 }
-    lbl_spacing := s.label(atelier_tr(&cur_loc, "atelier.lbl_spacing") + ": 100%", 13.5, false) >>> (err) { << 4 }
-    s.place(lbl_spacing, 666.0, 432.0, 560.0, 24.0) >>> (err) { << 4 }
-    sld_spacing := s.slider(80.0, 130.0, 100.0) >>> (err) { << 4 }
-    s.place(sld_spacing, 666.0, 462.0, 560.0, 34.0) >>> (err) { << 4 }
+    s.place(prog_demo, rx + 18.0, 296.0, ctrl_w, 18.0) >>> (err) { << 4 }
+    lbl_radius := s.label(atelier_tr(&cur_loc, "atelier.lbl_radius") + ": " + str(int(init_radius)) + " px", 13.5, false) >>> (err) { << 4 }
+    s.place(lbl_radius, rx + 18.0, 332.0, ctrl_w, 24.0) >>> (err) { << 4 }
+    sld_radius := s.slider(0.0, 20.0, init_radius) >>> (err) { << 4 }
+    s.place(sld_radius, rx + 18.0, 362.0, ctrl_w, 34.0) >>> (err) { << 4 }
+    lbl_spacing := s.label(atelier_tr(&cur_loc, "atelier.lbl_spacing") + ": " + str(int(init_density * 100.0)) + "%", 13.5, false) >>> (err) { << 4 }
+    s.place(lbl_spacing, rx + 18.0, 408.0, ctrl_w, 24.0) >>> (err) { << 4 }
+    sld_spacing := s.slider(80.0, 130.0, init_density * 100.0) >>> (err) { << 4 }
+    s.place(sld_spacing, rx + 18.0, 438.0, ctrl_w, 34.0) >>> (err) { << 4 }
     $ic_spk := ""
     ic_spk.push_byte(0xEE)
     ic_spk.push_byte(0xA7)
@@ -424,20 +465,20 @@ fn main() int {
     ic_exp.push_byte(0xA8)
     ic_exp.push_byte(0xBD)
     btn_toast := s.button(ic_spk + "  Trigger XUUI Toast") >>> (err) { << 4 }
-    s.place(btn_toast, 666.0, 520.0, 248.0, 44.0) >>> (err) { << 4 }
+    s.place(btn_toast, rx + 18.0, 496.0, 232.0, 44.0) >>> (err) { << 4 }
     btn_export := s.button(ic_exp + "  " + atelier_tr(&cur_loc, "atelier.btn_export")) >>> (err) { << 4 }
-    s.place(btn_export, 932.0, 520.0, 294.0, 44.0) >>> (err) { << 4 }
+    s.place(btn_export, rx + 262.0, 496.0, f64(max_i(180, int(col_w) - 280)), 44.0) >>> (err) { << 4 }
     toast_id := s.toast("Atelier running natively in Ring 3!") >>> (err) { << 4 }
 
     // Tab 2: About Atelier
     ab_card := s.card() >>> (err) { << 4 }
-    s.place(ab_card, 14.0, 134.0, 1252.0, 652.0) >>> (err) { << 4 }
+    s.place(ab_card, 14.0, 110.0, full_w, card_h) >>> (err) { << 4 }
     ab_h := s.label("营造 · Atelier (org.xulang.atelier)", 16.0, false) >>> (err) { << 4 }
-    s.place(ab_h, 36.0, 156.0, 800.0, 32.0) >>> (err) { << 4 }
+    s.place(ab_h, 36.0, 132.0, 800.0, 32.0) >>> (err) { << 4 }
     ab_1 := s.label("Standalone #ui/widgets Component Studio running on XUCORE native .xex ABI.", 14.0, true) >>> (err) { << 4 }
-    s.place(ab_1, 36.0, 206.0, 960.0, 28.0) >>> (err) { << 4 }
+    s.place(ab_1, 36.0, 182.0, 960.0, 28.0) >>> (err) { << 4 }
     ab_2 := s.label("Zero-copy framebuffer (XU_SYS_FB_MAP) · Native input (XU_SYS_INPUT_POLL) · No /dev or /proc access.", 14.0, false) >>> (err) { << 4 }
-    s.place(ab_2, 36.0, 246.0, 960.0, 28.0) >>> (err) { << 4 }
+    s.place(ab_2, 36.0, 222.0, 960.0, 28.0) >>> (err) { << 4 }
 
     t0_ids := [ov_left, ov_hdr, lbl_ticks, lbl_mem, prog_mem, lbl_heap, prog_heap, lbl_caps, ov_right, ch_hdr, chart_id]
     t1_ids := [wg_left, wg_h1, chk_a, chk_b, sw_iso, rad_grp, wg_right, wg_h2, lbl_sld, sld_demo, stp_demo, prog_demo, lbl_radius, sld_radius, lbl_spacing, sld_spacing, btn_toast, btn_export]
@@ -471,13 +512,8 @@ fn main() int {
         h1 := raster.pixel_sample_hash()
 
         is_dark = !is_dark
-        if is_dark {
-            dst := xu_cyber_dark_styles()
-            try_set_styles($&s, &dst)
-        } else {
-            lst := xu_stone_light_styles()
-            try_set_styles($&s, &lst)
-        }
+        sm_st := xu_build_styles(is_dark, 0, &accent_hex, init_radius, init_density)
+        try_set_styles($&s, &sm_st)
         xdf2 := try_export_xdf($&s)
         raster.render_xdf(&xdf2, &fstack, $&fatlas)
         raster.present_rows_native(0, disp_h)
@@ -538,11 +574,17 @@ fn main() int {
     $req_exit := false
     $first_frame := true
     $accent_preset := 0
-    $cur_radius := 8.0
-    $cur_density := 1.0
+    $cur_radius := init_radius
+    $cur_density := init_density
     $export_req := ""
+    $wc_pinned := false
+    $wc_maximized := false
+    $frame := 0
 
     while !req_exit {
+        frame += 1
+        $now_ns := time.now()
+        if now_ns <= 0 { now_ns = frame * 16000000 }
         ev_batch := drain_input()
         $acts := []widgets.Action{}
         $eoff := 0
@@ -556,31 +598,42 @@ fn main() int {
                 mx = ex
                 my = ey
                 btns = ev & 7
-                iev := make_ptr_ev(ui.EV_POINTER_MOVE, f64(mx), f64(my), 0, btns, 0)
+                iev := make_ptr_ev(ui.EV_POINTER_MOVE, f64(mx), f64(my), 0, btns, 0, now_ns)
                 for a in try_handle_input($&s, &iev) { acts.push(a) }
             } else if ek == 2 {
                 mx = ex
                 my = ey
                 btns = ev & 7
-                iev := make_ptr_ev(ui.EV_POINTER_DOWN, f64(mx), f64(my), ui.BUTTON_LEFT, btns, 1)
+                iev := make_ptr_ev(ui.EV_POINTER_DOWN, f64(mx), f64(my), ui.BUTTON_LEFT, btns, 1, now_ns)
                 for a in try_handle_input($&s, &iev) { acts.push(a) }
+                if !wc_maximized && !s.window_controls_popover_open(wc_id) && ey >= 0 && ey < 46 && ex >= 48 && ex < int(sw_x) - 8 && (btns == 0 || (btns & 1) != 0) {
+                    _ := compositor.comp_app_begin_drag()
+                }
             } else if ek == 3 {
                 mx = ex
                 my = ey
                 btns = ev & 7
-                iev := make_ptr_ev(ui.EV_POINTER_UP, f64(mx), f64(my), ui.BUTTON_LEFT, btns, 1)
+                iev := make_ptr_ev(ui.EV_POINTER_UP, f64(mx), f64(my), ui.BUTTON_LEFT, btns, 1, now_ns)
                 for a in try_handle_input($&s, &iev) { acts.push(a) }
             } else if ek == 6 {
                 code := ev & 0xFFFF
                 mods := (ev >> 16) & 0xFF
                 has_cmd := (mods & (xdf.MOD_CMD | xdf.MOD_CTRL)) != 0
-                if code == 27 || (has_cmd && (code == 113 || code == 81 || code == 119 || code == 87)) {
+                if code == 27 {
+                    if s.window_controls_popover_open(wc_id) {
+                        _ := s.dismiss_window_controls_popover(wc_id) >>> (err) { -> }
+                        ->
+                    }
+                    req_exit = true
+                    <-
+                }
+                if has_cmd && (code == 113 || code == 81 || code == 119 || code == 87) {
                     req_exit = true
                     <-
                 }
                 if has_cmd && (code == 100 || code == 68) {
                     is_dark = !is_dark
-                    nst := xu_build_styles(is_dark, accent_preset, cur_radius, cur_density)
+                    nst := xu_build_styles(is_dark, accent_preset, &accent_hex, cur_radius, cur_density)
                     try_set_styles($&s, &nst)
                 }
                 if has_cmd && (code == 115 || code == 83 || code == 101 || code == 69) {
@@ -599,7 +652,7 @@ fn main() int {
                     cur_radius = 8.0
                     cur_density = 1.0
                     accent_preset = 0
-                    nst := xu_build_styles(is_dark, accent_preset, cur_radius, cur_density)
+                    nst := xu_build_styles(is_dark, accent_preset, &accent_hex, cur_radius, cur_density)
                     try_set_styles($&s, &nst)
                 }
             }
@@ -610,15 +663,27 @@ fn main() int {
         for a in s.take_actions() { acts.push(a) }
 
         for a in acts {
-            if a.id == back_btn && a.kind == widgets.ACTION_ACTIVATE {
-                req_exit = true
+            if a.id == wc_id && a.kind == widgets.ACTION_ACTIVATE {
+                wbtn := int(a.value)
+                if wbtn == widgets.WIN_BTN_CLOSE {
+                    req_exit = true
+                } else if wbtn == widgets.WIN_BTN_MIN {
+                    _ := compositor.comp_app_minimize()
+                } else if wbtn == widgets.WIN_BTN_MAX {
+                    wc_maximized = !wc_maximized
+                    _ := s.set_window_controls_maximized(wc_id, wc_maximized) >>> (err) { -> }
+                } else if wbtn == widgets.WIN_BTN_PIN {
+                    wc_pinned = !wc_pinned
+                    _ := compositor.comp_app_set_pin(wc_pinned)
+                    _ := s.set_window_controls_pinned(wc_id, wc_pinned) >>> (err) { -> }
+                }
             } else if a.id == theme_sw && a.kind == widgets.ACTION_CHANGE {
                 is_dark = try_toggle($&s, theme_sw)
-                nst := xu_build_styles(is_dark, accent_preset, cur_radius, cur_density)
+                nst := xu_build_styles(is_dark, accent_preset, &accent_hex, cur_radius, cur_density)
                 try_set_styles($&s, &nst)
             } else if a.id == rad_grp && a.kind == widgets.ACTION_CHANGE {
                 accent_preset = try_selected($&s, rad_grp)
-                nst := xu_build_styles(is_dark, accent_preset, cur_radius, cur_density)
+                nst := xu_build_styles(is_dark, accent_preset, &accent_hex, cur_radius, cur_density)
                 try_set_styles($&s, &nst)
             } else if a.id == tabs_id && a.kind == widgets.ACTION_CHANGE {
                 nt := try_selected($&s, tabs_id)
@@ -639,13 +704,13 @@ fn main() int {
             } else if a.id == sld_radius && (a.kind == widgets.ACTION_CHANGE || a.kind == widgets.ACTION_COMMIT) {
                 cur_radius = try_number($&s, sld_radius, 8.0)
                 try_set_text($&s, lbl_radius, atelier_tr(&cur_loc, "atelier.lbl_radius") + ": " + str(int(cur_radius)) + " px")
-                nst := xu_build_styles(is_dark, accent_preset, cur_radius, cur_density)
+                nst := xu_build_styles(is_dark, accent_preset, &accent_hex, cur_radius, cur_density)
                 try_set_styles($&s, &nst)
             } else if a.id == sld_spacing && (a.kind == widgets.ACTION_CHANGE || a.kind == widgets.ACTION_COMMIT) {
                 pct := try_number($&s, sld_spacing, 100.0)
                 cur_density = pct / 100.0
                 try_set_text($&s, lbl_spacing, atelier_tr(&cur_loc, "atelier.lbl_spacing") + ": " + str(int(pct)) + "%")
-                nst := xu_build_styles(is_dark, accent_preset, cur_radius, cur_density)
+                nst := xu_build_styles(is_dark, accent_preset, &accent_hex, cur_radius, cur_density)
                 try_set_styles($&s, &nst)
             } else if a.id == btn_toast && a.kind == widgets.ACTION_ACTIVATE {
                 try_show_toast($&s, toast_id, "Atelier (#ui/widgets) running in least-privilege sandbox!", time.duration(3 * time.second()))

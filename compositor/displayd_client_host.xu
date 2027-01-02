@@ -3,8 +3,21 @@ $!xuos
 
 // Host Target Stubs for Stateful XuDisplayD Client Adapter.
 
+pub const DESKTOP_SAFE_TOP = 28
+pub const DESKTOP_SAFE_LEFT = 88
+
 pub fn comp_client_is_active() bool { << false }
 pub fn comp_client_close() {}
+pub fn comp_client_try_connect_at(surface_id u32, role u32, x int, y int, w int, h int, out_va $&u64) bool {
+    _ := surface_id
+    _ := role
+    _ := x
+    _ := y
+    _ := w
+    _ := h
+    *out_va = u64(0)
+    << false
+}
 pub fn comp_client_try_connect(surface_id u32, role u32, w int, h int, out_va $&u64) bool {
     _ := surface_id
     _ := role
@@ -18,6 +31,30 @@ pub fn comp_client_present(y0 int, y1 int) bool {
     _ := y1
     << false
 }
+pub fn comp_client_begin_drag() bool { << false }
+pub fn comp_app_begin_drag() bool { << false }
+pub fn comp_client_minimize() bool { << false }
+pub fn comp_app_minimize() bool { << false }
+pub fn comp_client_set_pin(on bool) bool {
+    _ := on
+    << false
+}
+pub fn comp_app_set_pin(on bool) bool {
+    _ := on
+    << false
+}
+pub fn comp_client_shell_wm(target_sid u32, mode u32, x0 int, y0 int, x1 int, y1 int, out_packed $&u32, out_top_sid $&u32) u32 {
+    _ := target_sid
+    _ := mode
+    _ := x0
+    _ := y0
+    _ := x1
+    _ := y1
+    *out_packed = u32(0)
+    *out_top_sid = u32(0)
+    << u32(0)
+}
+pub fn comp_client_take_focus_lost() bool { << false }
 pub fn comp_client_poll_input(buf_ptr u64, max_bytes int) int {
     _ := buf_ptr
     _ := max_bytes
@@ -27,6 +64,22 @@ pub fn comp_client_poll_hw_input(buf_ptr u64, max_bytes int) int {
     _ := buf_ptr
     _ := max_bytes
     << 0
+}
+pub fn comp_query_work_area(out_x $&int, out_y $&int, out_w $&int, out_h $&int) bool {
+    *out_x = 0
+    *out_y = 0
+    *out_w = 1280
+    *out_h = 800
+    << false
+}
+pub fn comp_app_fb_map_at(surface_id u32, role u32, x int, y int, w int, h int) u64 {
+    _ := surface_id
+    _ := role
+    _ := x
+    _ := y
+    _ := w
+    _ := h
+    << u64(0)
 }
 pub fn comp_app_fb_map(surface_id u32, role u32, w int, h int) u64 {
     _ := surface_id

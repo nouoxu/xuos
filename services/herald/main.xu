@@ -498,16 +498,74 @@ fn herald_run_live_compositor() int {
                     }
                     if com3_ok {
                         expect_rgb := compositor.fb_blend_argb32_over(u32(0xFFE11D48), u32(0xFF38BDF8), u8(128)) & u32(0x00FFFFFF)
-                        a_set := compositor.commit_msg_new(compositor.COMP_OP_SET_ALPHA, u32(303), compositor.ROLE_MOBILE_OVERLAY, u32(1), i32(164), i32(144), i32(196), i32(176), u32(128), u32(1))
-                        if compositor.display_commit_send(qch, 61, &a_set) {
+                        $m_deny_ok := false
+                        m_deny_msg := compositor.commit_msg_new(compositor.COMP_OP_MOVE, u32(1), compositor.ROLE_DESKTOP_WINDOW, u32(1), i32(200), i32(200), i32(328), i32(328), u32(0), u32(1))
+                        if compositor.display_commit_send(qch, 61, &m_deny_msg) {
+                            $mtag0 := 0
+                            $mrep0 := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            m_deny_ok = compositor.display_commit_recv(qch, $&mtag0, $&mrep0, 300) && mrep0.op == compositor.COMP_OP_MOVE && mrep0.vmo_gen == u32(0)
+                        }
+                        $m_own_ok := false
+                        m_own_msg := compositor.commit_msg_new(compositor.COMP_OP_MOVE, u32(303), compositor.ROLE_MOBILE_OVERLAY, u32(1), i32(220), i32(180), i32(252), i32(212), u32(0), u32(2))
+                        if compositor.display_commit_send(qch, 62, &m_own_msg) {
+                            $mtag1 := 0
+                            $mrep1 := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            m_own_ok = compositor.display_commit_recv(qch, $&mtag1, $&mrep1, 300) && mrep1.op == compositor.COMP_OP_MOVE && mrep1.vmo_gen == u32(1) && mrep1.dirty_x0 == i32(220) && mrep1.dirty_y0 == i32(180)
+                        }
+                        $a_set_ok := false
+                        a_set := compositor.commit_msg_new(compositor.COMP_OP_SET_ALPHA, u32(303), compositor.ROLE_MOBILE_OVERLAY, u32(1), i32(220), i32(180), i32(252), i32(212), u32(128), u32(1))
+                        if compositor.display_commit_send(qch, 63, &a_set) {
                             $atag3 := 0
                             $arep3 := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
-                            a_pix_ok = compositor.display_commit_recv(qch, $&atag3, $&arep3, 300) && arep3.op == compositor.COMP_OP_SET_ALPHA && arep3.vmo_gen == u32(1) && arep3.fence_seq == expect_rgb
+                            a_set_ok = compositor.display_commit_recv(qch, $&atag3, $&arep3, 300) && arep3.op == compositor.COMP_OP_SET_ALPHA && arep3.vmo_gen == u32(1) && arep3.dirty_x0 == i32(220) && arep3.dirty_y0 == i32(180) && arep3.fence_seq == expect_rgb
                         }
+                        $min_deny_ok := false
+                        min_d := compositor.commit_msg_new(compositor.COMP_OP_MINIMIZE, u32(1), compositor.ROLE_DESKTOP_WINDOW, u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(1))
+                        if compositor.display_commit_send(qch, 65, &min_d) {
+                            $md_tag := 0
+                            $md_rep := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            min_deny_ok = compositor.display_commit_recv(qch, $&md_tag, $&md_rep, 300) && md_rep.op == compositor.COMP_OP_MINIMIZE && md_rep.vmo_gen == u32(0)
+                        }
+                        $wm_deny_ok := false
+                        wm_d := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, u32(1), compositor.ROLE_DESKTOP_WINDOW, compositor.WM_MODE_ACTIVATE, i32(0), i32(0), i32(0), i32(0), u32(0), u32(1))
+                        if compositor.display_commit_send(qch, 66, &wm_d) {
+                            $wd_tag := 0
+                            $wd_rep := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            wm_deny_ok = compositor.display_commit_recv(qch, $&wd_tag, $&wd_rep, 300) && wd_rep.op == compositor.COMP_OP_SHELL_WM && wd_rep.vmo_gen == u32(0)
+                        }
+                        $min_own_ok := false
+                        min_o := compositor.commit_msg_new(compositor.COMP_OP_MINIMIZE, u32(303), compositor.ROLE_MOBILE_OVERLAY, u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(2))
+                        if compositor.display_commit_send(qch, 67, &min_o) {
+                            $mo_tag := 0
+                            $mo_rep := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            min_own_ok = compositor.display_commit_recv(qch, $&mo_tag, $&mo_rep, 300) && mo_rep.op == compositor.COMP_OP_MINIMIZE && mo_rep.vmo_gen == u32(1)
+                        }
+                        $wm_rest_ok := false
+                        wm_r := compositor.commit_msg_new(compositor.COMP_OP_SHELL_WM, u32(303), compositor.ROLE_MOBILE_OVERLAY, compositor.WM_MODE_ACTIVATE, i32(0), i32(0), i32(0), i32(0), u32(0), u32(3))
+                        if compositor.display_commit_send(qch, 68, &wm_r) {
+                            $wr_tag := 0
+                            $wr_rep := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            wm_rest_ok = compositor.display_commit_recv(qch, $&wr_tag, $&wr_rep, 300) && wr_rep.op == compositor.COMP_OP_SHELL_WM && wr_rep.vmo_gen == u32(1)
+                        }
+                        $pin_ok := false
+                        pin_m := compositor.commit_msg_new(compositor.COMP_OP_SET_PIN, u32(303), compositor.ROLE_MOBILE_OVERLAY, u32(1), i32(0), i32(0), i32(0), i32(0), u32(0), u32(4))
+                        if compositor.display_commit_send(qch, 69, &pin_m) {
+                            $ptag := 0
+                            $prep := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            pin_ok = compositor.display_commit_recv(qch, $&ptag, $&prep, 300) && prep.op == compositor.COMP_OP_SET_PIN && prep.vmo_gen == u32(1) && prep.dirty_x0 >= i32(1000)
+                        }
+                        $unpin_ok := false
+                        unpin_m := compositor.commit_msg_new(compositor.COMP_OP_SET_PIN, u32(303), compositor.ROLE_MOBILE_OVERLAY, u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(5))
+                        if compositor.display_commit_send(qch, 70, &unpin_m) {
+                            $utag := 0
+                            $urep := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
+                            unpin_ok = compositor.display_commit_recv(qch, $&utag, $&urep, 300) && urep.op == compositor.COMP_OP_SET_PIN && urep.vmo_gen == u32(1) && urep.dirty_x0 < i32(1000)
+                        }
+                        a_pix_ok = m_deny_ok && m_own_ok && a_set_ok && min_deny_ok && wm_deny_ok && min_own_ok && wm_rest_ok && pin_ok && unpin_ok
                     }
                     if att3_ok {
-                        dst3 := compositor.commit_msg_new(compositor.COMP_OP_DESTROY, u32(303), compositor.ROLE_MOBILE_OVERLAY, compositor.SCANOUT_DIRTY_RECT, i32(164), i32(144), i32(196), i32(176), u32(0), u32(0))
-                        if compositor.display_commit_send(qch, 62, &dst3) {
+                        dst3 := compositor.commit_msg_new(compositor.COMP_OP_DESTROY, u32(303), compositor.ROLE_MOBILE_OVERLAY, compositor.SCANOUT_DIRTY_RECT, i32(220), i32(180), i32(252), i32(212), u32(0), u32(0))
+                        if compositor.display_commit_send(qch, 64, &dst3) {
                             $atag4 := 0
                             $arep4 := compositor.commit_msg_new(u32(0), u32(0), u32(0), u32(0), i32(0), i32(0), i32(0), i32(0), u32(0), u32(0))
                             _ := compositor.display_commit_recv(qch, $&atag4, $&arep4, 300)

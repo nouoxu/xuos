@@ -1,0 +1,2025 @@
+@xuos/surfaces
+$freestanding
+
+// ===== v0.39.0 Pillar 4B: Cross-Surface Haptic Waveform Bus & Secure Screen-Capture DRM Blackout Contract =====
+
+pub struct SurfaceHapticEnvelope {
+    pub actuator u8
+    pub kind u8
+    pub duty_pct u8
+    pub pad0 u8
+    pub freq_hz u16
+    pub duration_ms u16
+    pub drive_mv u16
+    pub pad1 u16
+}
+
+pub struct SurfaceProtectedRegion {
+    pub active bool
+    pub policy u8
+    pub pad0 u16
+    pub surface_id u32
+    pub x i32
+    pub y i32
+    pub w i32
+    pub h i32
+}
+
+pub struct SurfaceCaptureGuard {
+    pub profile u8
+    pub count u8
+    pub pad0 u16
+    pub screen_w u16
+    pub screen_h u16
+    pub regions [8]SurfaceProtectedRegion
+}
+
+pub fn synthesize_haptic_envelope(profile u8, kind u8, gain_pct u8) SurfaceHapticEnvelope {
+    if profile == PROFILE_SERVER || kind == HAPTIC_KIND_NONE || gain_pct == u8(0) {
+        << SurfaceHapticEnvelope{
+            actuator: HAPTIC_ACTUATOR_NONE, kind: HAPTIC_KIND_NONE, duty_pct: u8(0), pad0: u8(0),
+            freq_hz: u16(0), duration_ms: u16(0), drive_mv: u16(0), pad1: u16(0)
+        }
+    }
+    $g := u32(gain_pct)
+    if g > u32(100) { g = u32(100) }
+    if profile == PROFILE_EMBEDDED {
+        $dur := u16(18)
+        if kind == HAPTIC_KIND_ALERT_BUZZ { dur = u16(90) }
+        else if kind == HAPTIC_KIND_HEAVY { dur = u16(35) }
+        << SurfaceHapticEnvelope{
+            actuator: HAPTIC_ACTUATOR_PWM_PIEZO, kind: kind, duty_pct: u8(g), pad0: u8(0),
+            freq_hz: u16(2400), duration_ms: dur, drive_mv: u16((u32(3300) * g) / u32(100)), pad1: u16(0)
+        }
+    }
+    if profile == PROFILE_MOBILE {
+        $base_mv := u32(1350)
+        $dur := u16(10)
+        if kind == HAPTIC_KIND_TICK {
+            base_mv = u32(850)
+            dur = u16(6)
+        } else if kind == HAPTIC_KIND_HEAVY {
+            base_mv = u32(1800)
+            dur = u16(16)
+        } else if kind == HAPTIC_KIND_ALERT_BUZZ {
+            base_mv = u32(1650)
+            dur = u16(48)
+        }
+        << SurfaceHapticEnvelope{
+            actuator: HAPTIC_ACTUATOR_LRA_LINEAR, kind: kind, duty_pct: u8(g), pad0: u8(0),
+            freq_hz: u16(175), duration_ms: dur, drive_mv: u16((base_mv * g) / u32(100)), pad1: u16(0)
+        }
+    }
+    $tdur := u16(8)
+    if kind == HAPTIC_KIND_HEAVY { tdur = u16(14) }
+    else if kind == HAPTIC_KIND_ALERT_BUZZ { tdur = u16(28) }
+    << SurfaceHapticEnvelope{
+        actuator: HAPTIC_ACTUATOR_TRACKPAD_TAPTIC, kind: kind, duty_pct: u8(g), pad0: u8(0),
+        freq_hz: u16(160), duration_ms: tdur, drive_mv: u16((u32(1200) * g) / u32(100)), pad1: u16(0)
+    }
+}
+
+fn empty_protected_region() SurfaceProtectedRegion {
+    << SurfaceProtectedRegion{
+        active: false, policy: CAPTURE_POLICY_ALLOW, pad0: u16(0),
+        surface_id: u32(0), x: i32(0), y: i32(0), w: i32(0), h: i32(0)
+    }
+}
+
+pub fn capture_guard_new(profile u8, screen_w u16, screen_h u16) SurfaceCaptureGuard {
+    << SurfaceCaptureGuard{
+        profile: profile,
+        count: u8(0),
+        pad0: u16(0),
+        screen_w: screen_w,
+        screen_h: screen_h,
+        regions: [8]SurfaceProtectedRegion{
+            empty_protected_region(), empty_protected_region(), empty_protected_region(), empty_protected_region(),
+            empty_protected_region(), empty_protected_region(), empty_protected_region(), empty_protected_region()
+        }
+    }
+}
+
+pub fn capture_guard_add_region(gd $&SurfaceCaptureGuard, surface_id u32, policy u8, x i32, y i32, w i32, h i32) bool {
+    if gd.profile == PROFILE_SERVER || gd.screen_w == u16(0) || gd.screen_h == u16(0) ||
+       surface_id == u32(0) || policy == CAPTURE_POLICY_ALLOW || policy > CAPTURE_POLICY_DENY_ALL ||
+       w <= i32(0) || h <= i32(0) || int(gd.count) >= CAPTURE_MAX_REGIONS {
+        << false
+    }
+    slot := int(gd.count)
+    gd.regions[slot] = SurfaceProtectedRegion{
+        active: true, policy: policy, pad0: u16(0),
+        surface_id: surface_id, x: x, y: y, w: w, h: h
+    }
+    gd.count = u8(slot + 1)
+    << true
+}
+
+pub fn capture_guard_evaluate(gd &SurfaceCaptureGuard, cap_x i32, cap_y i32, cap_w i32, cap_h i32, out_blackout_px $&u32) bool {
+    *out_blackout_px = u32(0)
+    if gd.profile == PROFILE_SERVER || gd.screen_w == u16(0) || gd.screen_h == u16(0) || cap_w <= i32(0) || cap_h <= i32(0) {
+        << false
+    }
+    $scrub := u32(0)
+    for i in 0:int(gd.count) {
+        if gd.regions[i].active {
+            if gd.regions[i].policy == CAPTURE_POLICY_DENY_ALL {
+                *out_blackout_px = u32(cap_w) * u32(cap_h)
+                << false
+            }
+            $ix0 := cap_x
+            if gd.regions[i].x > ix0 { ix0 = gd.regions[i].x }
+            $iy0 := cap_y
+            if gd.regions[i].y > iy0 { iy0 = gd.regions[i].y }
+            $ix1 := cap_x + cap_w
+            rx1 := gd.regions[i].x + gd.regions[i].w
+            if rx1 < ix1 { ix1 = rx1 }
+            $iy1 := cap_y + cap_h
+            ry1 := gd.regions[i].y + gd.regions[i].h
+            if ry1 < iy1 { iy1 = ry1 }
+            if ix1 > ix0 && iy1 > iy0 {
+                scrub += u32(ix1 - ix0) * u32(iy1 - iy0)
+            }
+        }
+    }
+    *out_blackout_px = scrub
+    << true
+}
+
+// ===== v0.40.0 Pillar 4B: Cross-Surface Audio Focus / Ducking Bus & Front-to-Back Opaque Occlusion Culler =====
+
+pub struct SurfaceAudioStream {
+    pub active bool
+    pub role u8
+    pub effective_gain_q8 u16
+    pub app_id u32
+}
+
+pub struct SurfaceAudioFocus {
+    pub profile u8
+    pub count u8
+    pub dominant_role u8
+    pub ducked_count u8
+    pub streams [4]SurfaceAudioStream
+}
+
+pub struct SurfaceOcclusionEntry {
+    pub active bool
+    pub opaque bool
+    pub skip_scanout bool
+    pub z_order u8
+    pub surface_id u32
+    pub x i32
+    pub y i32
+    pub w i32
+    pub h i32
+}
+
+pub struct SurfaceOcclusionCuller {
+    pub screen_w u16
+    pub screen_h u16
+    pub count u8
+    pub culled_count u8
+    pub saved_overdraw_px u32
+    pub entries [8]SurfaceOcclusionEntry
+}
+
+fn empty_audio_stream() SurfaceAudioStream {
+    << SurfaceAudioStream{
+        active: false,
+        role: AUDIO_ROLE_NONE,
+        effective_gain_q8: u16(0),
+        app_id: u32(0)
+    }
+}
+
+pub fn audio_focus_new(profile u8) SurfaceAudioFocus {
+    << SurfaceAudioFocus{
+        profile: profile,
+        count: u8(0),
+        dominant_role: AUDIO_ROLE_NONE,
+        ducked_count: u8(0),
+        streams: [4]SurfaceAudioStream{
+            empty_audio_stream(), empty_audio_stream(), empty_audio_stream(), empty_audio_stream()
+        }
+    }
+}
+
+fn audio_focus_recompute(af $&SurfaceAudioFocus) {
+    $dom := AUDIO_ROLE_NONE
+    $active_cnt := u8(0)
+    for i in 0:AUDIO_MAX_STREAMS {
+        if af.streams[i].active {
+            active_cnt += u8(1)
+            if af.streams[i].role > dom {
+                dom = af.streams[i].role
+            }
+        }
+    }
+    af.count = active_cnt
+    af.dominant_role = dom
+    $ducked := u8(0)
+    for i in 0:AUDIO_MAX_STREAMS {
+        if af.streams[i].active {
+            r := af.streams[i].role
+            if af.profile == PROFILE_SERVER {
+                af.streams[i].effective_gain_q8 = u16(0)
+            } else if dom >= AUDIO_ROLE_VOICE_CALL {
+                if r == dom {
+                    af.streams[i].effective_gain_q8 = AUDIO_GAIN_Q8_FULL
+                } else {
+                    af.streams[i].effective_gain_q8 = u16(0)
+                    ducked += u8(1)
+                }
+            } else if dom == AUDIO_ROLE_NAV_PROMPT {
+                if r == AUDIO_ROLE_NAV_PROMPT {
+                    af.streams[i].effective_gain_q8 = AUDIO_GAIN_Q8_FULL
+                } else if r == AUDIO_ROLE_MEDIA {
+                    af.streams[i].effective_gain_q8 = AUDIO_GAIN_Q8_DUCKED
+                    ducked += u8(1)
+                } else {
+                    af.streams[i].effective_gain_q8 = AUDIO_GAIN_Q8_AMBIENT_DUCK
+                    ducked += u8(1)
+                }
+            } else if dom == AUDIO_ROLE_MEDIA {
+                if r == AUDIO_ROLE_MEDIA {
+                    af.streams[i].effective_gain_q8 = AUDIO_GAIN_Q8_FULL
+                } else {
+                    af.streams[i].effective_gain_q8 = AUDIO_GAIN_Q8_DUCKED
+                    ducked += u8(1)
+                }
+            } else {
+                af.streams[i].effective_gain_q8 = AUDIO_GAIN_Q8_FULL
+            }
+        }
+    }
+    af.ducked_count = ducked
+}
+
+pub fn audio_focus_request(af $&SurfaceAudioFocus, app_id u32, role u8) bool {
+    if af.profile == PROFILE_SERVER || app_id == u32(0) || role < AUDIO_ROLE_AMBIENT || role > AUDIO_ROLE_EMERGENCY {
+        << false
+    }
+    for i in 0:AUDIO_MAX_STREAMS {
+        if af.streams[i].active && af.streams[i].app_id == app_id {
+            af.streams[i].role = role
+            audio_focus_recompute(af)
+            << true
+        }
+    }
+    for i in 0:AUDIO_MAX_STREAMS {
+        if !af.streams[i].active {
+            af.streams[i] = SurfaceAudioStream{
+                active: true,
+                role: role,
+                effective_gain_q8: AUDIO_GAIN_Q8_FULL,
+                app_id: app_id
+            }
+            audio_focus_recompute(af)
+            << true
+        }
+    }
+    << false
+}
+
+pub fn audio_focus_abandon(af $&SurfaceAudioFocus, app_id u32) bool {
+    if app_id == u32(0) {
+        << false
+    }
+    for i in 0:AUDIO_MAX_STREAMS {
+        if af.streams[i].active && af.streams[i].app_id == app_id {
+            af.streams[i] = empty_audio_stream()
+            audio_focus_recompute(af)
+            << true
+        }
+    }
+    << false
+}
+
+pub fn audio_focus_stream_gain_q8(af &SurfaceAudioFocus, app_id u32) u16 {
+    if af.profile == PROFILE_SERVER || app_id == u32(0) {
+        << u16(0)
+    }
+    for i in 0:AUDIO_MAX_STREAMS {
+        if af.streams[i].active && af.streams[i].app_id == app_id {
+            << af.streams[i].effective_gain_q8
+        }
+    }
+    << u16(0)
+}
+
+fn empty_occlusion_entry() SurfaceOcclusionEntry {
+    << SurfaceOcclusionEntry{
+        active: false, opaque: false, skip_scanout: false, z_order: u8(0),
+        surface_id: u32(0), x: i32(0), y: i32(0), w: i32(0), h: i32(0)
+    }
+}
+
+pub fn occlusion_culler_new(screen_w u16, screen_h u16) SurfaceOcclusionCuller {
+    << SurfaceOcclusionCuller{
+        screen_w: screen_w,
+        screen_h: screen_h,
+        count: u8(0),
+        culled_count: u8(0),
+        saved_overdraw_px: u32(0),
+        entries: [8]SurfaceOcclusionEntry{
+            empty_occlusion_entry(), empty_occlusion_entry(), empty_occlusion_entry(), empty_occlusion_entry(),
+            empty_occlusion_entry(), empty_occlusion_entry(), empty_occlusion_entry(), empty_occlusion_entry()
+        }
+    }
+}
+
+pub fn occlusion_culler_add_window(oc $&SurfaceOcclusionCuller, surface_id u32, z_order u8, opaque bool, x i32, y i32, w i32, h i32) bool {
+    if oc.screen_w == u16(0) || oc.screen_h == u16(0) || surface_id == u32(0) || w <= i32(0) || h <= i32(0) || int(oc.count) >= OCCLUSION_MAX_WINDOWS {
+        << false
+    }
+    for i in 0:int(oc.count) {
+        if oc.entries[i].surface_id == surface_id {
+            << false
+        }
+    }
+    $x0 := x
+    $y0 := y
+    $x1 := x + w
+    $y1 := y + h
+    sw := i32(oc.screen_w)
+    sh := i32(oc.screen_h)
+    if x0 < i32(0) { x0 = i32(0) }
+    if y0 < i32(0) { y0 = i32(0) }
+    if x1 > sw { x1 = sw }
+    if y1 > sh { y1 = sh }
+    if x1 <= x0 || y1 <= y0 {
+        << false
+    }
+    slot := int(oc.count)
+    oc.entries[slot] = SurfaceOcclusionEntry{
+        active: true, opaque: opaque, skip_scanout: false, z_order: z_order,
+        surface_id: surface_id, x: x0, y: y0, w: x1 - x0, h: y1 - y0
+    }
+    oc.count = u8(slot + 1)
+    << true
+}
+
+pub fn occlusion_culler_evaluate(oc $&SurfaceOcclusionCuller, out_visible_cnt $&u8, out_saved_px $&u32) bool {
+    *out_visible_cnt = u8(0)
+    *out_saved_px = u32(0)
+    if oc.screen_w == u16(0) || oc.screen_h == u16(0) || oc.count == u8(0) {
+        << false
+    }
+    n := int(oc.count)
+    $vis := u8(0)
+    $culled := u8(0)
+    $saved := u32(0)
+    for i in 0:n {
+        $occluded := false
+        bx0 := oc.entries[i].x
+        by0 := oc.entries[i].y
+        bx1 := bx0 + oc.entries[i].w
+        by1 := by0 + oc.entries[i].h
+        for j in 0:n {
+            if j != i && oc.entries[j].active && oc.entries[j].opaque {
+                front := oc.entries[j].z_order > oc.entries[i].z_order || (oc.entries[j].z_order == oc.entries[i].z_order && j > i)
+                if front {
+                    fx0 := oc.entries[j].x
+                    fy0 := oc.entries[j].y
+                    fx1 := fx0 + oc.entries[j].w
+                    fy1 := fy0 + oc.entries[j].h
+                    if fx0 <= bx0 && fy0 <= by0 && fx1 >= bx1 && fy1 >= by1 {
+                        occluded = true
+                        <-
+                    }
+                }
+            }
+        }
+        oc.entries[i].skip_scanout = occluded
+        if occluded {
+            culled += u8(1)
+            saved += u32(oc.entries[i].w) * u32(oc.entries[i].h)
+        } else {
+            vis += u8(1)
+        }
+    }
+    oc.culled_count = culled
+    oc.saved_overdraw_px = saved
+    *out_visible_cnt = vis
+    *out_saved_px = saved
+    << true
+}
+
+// ===== v0.41.0 Pillar 4B: MIME-Typed Capability Clipboard Guard & Hardware Cursor Sprite Plane =====
+
+pub struct SurfaceClipboardSlot {
+    pub active bool
+    pub mime u8
+    pub trust_zone u8
+    pub ttl_ticks u16
+    pub owner_app u32
+    pub payload_bytes u32
+    pub vmo_tag u32
+}
+
+pub struct SurfaceClipboardGuard {
+    pub profile u8
+    pub active_idx i32
+    pub quota_bytes u32
+    pub redacted_pastes u32
+    pub expired_entries u32
+    pub slots [4]SurfaceClipboardSlot
+}
+
+pub struct SurfaceCursorPlane {
+    pub profile u8
+    pub shape u8
+    pub visible bool
+    pub sprite_w u8
+    pub sprite_h u8
+    pub hot_x u8
+    pub hot_y u8
+    pub screen_w u16
+    pub screen_h u16
+    pub auto_hide_ticks u16
+    pub idle_ticks u16
+    pub pos_x_q8 i32
+    pub pos_y_q8 i32
+}
+
+fn empty_clipboard_slot() SurfaceClipboardSlot {
+    << SurfaceClipboardSlot{
+        active: false, mime: CLIP_MIME_NONE, trust_zone: CLIP_TRUST_PUBLIC,
+        ttl_ticks: u16(0), owner_app: u32(0), payload_bytes: u32(0), vmo_tag: u32(0)
+    }
+}
+
+pub fn clipboard_quota_for_profile(profile u8) u32 {
+    if profile == PROFILE_EMBEDDED { << CLIP_QUOTA_EMBEDDED }
+    if profile == PROFILE_MOBILE { << CLIP_QUOTA_MOBILE }
+    if profile == PROFILE_DESKTOP { << CLIP_QUOTA_DESKTOP }
+    if profile == PROFILE_SERVER { << CLIP_QUOTA_SERVER }
+    << u32(0)
+}
+
+pub fn clipboard_guard_new(profile u8) SurfaceClipboardGuard {
+    << SurfaceClipboardGuard{
+        profile: profile,
+        active_idx: i32(-1),
+        quota_bytes: clipboard_quota_for_profile(profile),
+        redacted_pastes: u32(0),
+        expired_entries: u32(0),
+        slots: [4]SurfaceClipboardSlot{
+            empty_clipboard_slot(), empty_clipboard_slot(), empty_clipboard_slot(), empty_clipboard_slot()
+        }
+    }
+}
+
+pub fn clipboard_guard_copy(
+    cg $&SurfaceClipboardGuard,
+    owner_app u32,
+    mime u8,
+    trust_zone u8,
+    payload_bytes u32,
+    ttl_ticks u16,
+    vmo_tag u32
+) bool {
+    if owner_app == u32(0) || mime == CLIP_MIME_NONE || mime > CLIP_MIME_SECRET_TOKEN ||
+       trust_zone > CLIP_TRUST_SECURE_ENCLAVE || payload_bytes == u32(0) ||
+       payload_bytes > cg.quota_bytes || ttl_ticks == u16(0) {
+        << false
+    }
+    if cg.profile == PROFILE_SERVER && mime == CLIP_MIME_IMAGE_VMO {
+        << false
+    }
+    $slot := 0
+    if cg.active_idx >= i32(0) {
+        slot = (int(cg.active_idx) + 1) & 3
+    }
+    cg.slots[slot] = SurfaceClipboardSlot{
+        active: true, mime: mime, trust_zone: trust_zone, ttl_ticks: ttl_ticks,
+        owner_app: owner_app, payload_bytes: payload_bytes, vmo_tag: vmo_tag
+    }
+    cg.active_idx = i32(slot)
+    << true
+}
+
+pub fn clipboard_guard_tick_ttl(cg $&SurfaceClipboardGuard, elapsed_ticks u16) u8 {
+    if elapsed_ticks == u16(0) {
+        << u8(0)
+    }
+    $exp := u8(0)
+    for i in 0:CLIP_MAX_SLOTS {
+        if cg.slots[i].active {
+            if cg.slots[i].ttl_ticks <= elapsed_ticks {
+                cg.slots[i] = empty_clipboard_slot()
+                if cg.active_idx == i32(i) {
+                    cg.active_idx = i32(-1)
+                }
+                cg.expired_entries += u32(1)
+                exp += u8(1)
+            } else {
+                cg.slots[i].ttl_ticks = cg.slots[i].ttl_ticks - elapsed_ticks
+            }
+        }
+    }
+    << exp
+}
+
+pub fn clipboard_guard_paste(
+    cg $&SurfaceClipboardGuard,
+    reader_app u32,
+    reader_trust u8,
+    out_mime $&u8,
+    out_bytes $&u32,
+    out_vmo_tag $&u32
+) bool {
+    *out_mime = CLIP_MIME_NONE
+    *out_bytes = u32(0)
+    *out_vmo_tag = u32(0)
+    if reader_app == u32(0) || cg.active_idx < i32(0) || cg.active_idx >= i32(CLIP_MAX_SLOTS) {
+        << false
+    }
+    idx := int(cg.active_idx)
+    if !cg.slots[idx].active {
+        << false
+    }
+    if reader_trust < cg.slots[idx].trust_zone ||
+       (cg.slots[idx].mime == CLIP_MIME_SECRET_TOKEN && reader_trust < CLIP_TRUST_SECURE_ENCLAVE && reader_app != cg.slots[idx].owner_app) {
+        cg.redacted_pastes += u32(1)
+        << false
+    }
+    *out_mime = cg.slots[idx].mime
+    *out_bytes = cg.slots[idx].payload_bytes
+    *out_vmo_tag = cg.slots[idx].vmo_tag
+    << true
+}
+
+pub fn cursor_plane_new(profile u8, screen_w u16, screen_h u16, auto_hide_ticks u16) SurfaceCursorPlane {
+    << SurfaceCursorPlane{
+        profile: profile, shape: CURSOR_SHAPE_HIDDEN, visible: false,
+        sprite_w: u8(0), sprite_h: u8(0), hot_x: u8(0), hot_y: u8(0),
+        screen_w: screen_w, screen_h: screen_h, auto_hide_ticks: auto_hide_ticks,
+        idle_ticks: u16(0), pos_x_q8: i32(0), pos_y_q8: i32(0)
+    }
+}
+
+pub fn cursor_plane_configure_sprite(
+    cp $&SurfaceCursorPlane,
+    shape u8,
+    sprite_w u8,
+    sprite_h u8,
+    hot_x u8,
+    hot_y u8
+) bool {
+    if cp.profile == PROFILE_SERVER || cp.screen_w == u16(0) || cp.screen_h == u16(0) ||
+       shape > CURSOR_SHAPE_RESIZE || sprite_w == u8(0) || sprite_w > u8(64) ||
+       sprite_h == u8(0) || sprite_h > u8(64) {
+        cp.visible = false
+        << false
+    }
+    $hx := hot_x
+    if hx >= sprite_w { hx = sprite_w - u8(1) }
+    $hy := hot_y
+    if hy >= sprite_h { hy = sprite_h - u8(1) }
+    cp.shape = shape
+    cp.sprite_w = sprite_w
+    cp.sprite_h = sprite_h
+    cp.hot_x = hx
+    cp.hot_y = hy
+    cp.visible = shape != CURSOR_SHAPE_HIDDEN
+    cp.idle_ticks = u16(0)
+    << true
+}
+
+pub fn cursor_plane_move_q8(
+    cp $&SurfaceCursorPlane,
+    dx_q8 i32,
+    dy_q8 i32,
+    out_px_x $&i32,
+    out_px_y $&i32
+) bool {
+    *out_px_x = i32(0)
+    *out_px_y = i32(0)
+    if cp.profile == PROFILE_SERVER || cp.screen_w == u16(0) || cp.screen_h == u16(0) || cp.sprite_w == u8(0) {
+        << false
+    }
+    max_x_q8 := (i32(cp.screen_w) - i32(1)) * i32(256)
+    max_y_q8 := (i32(cp.screen_h) - i32(1)) * i32(256)
+    $nx := cp.pos_x_q8 + dx_q8
+    if nx < i32(0) { nx = i32(0) }
+    if nx > max_x_q8 { nx = max_x_q8 }
+    $ny := cp.pos_y_q8 + dy_q8
+    if ny < i32(0) { ny = i32(0) }
+    if ny > max_y_q8 { ny = max_y_q8 }
+    cp.pos_x_q8 = nx
+    cp.pos_y_q8 = ny
+    cp.idle_ticks = u16(0)
+    if cp.shape != CURSOR_SHAPE_HIDDEN {
+        cp.visible = true
+    }
+    *out_px_x = nx / i32(256)
+    *out_px_y = ny / i32(256)
+    << true
+}
+
+pub fn cursor_plane_step_idle(cp $&SurfaceCursorPlane, elapsed_ticks u16) bool {
+    if cp.profile == PROFILE_SERVER || !cp.visible {
+        << false
+    }
+    cp.idle_ticks = cp.idle_ticks + elapsed_ticks
+    if cp.auto_hide_ticks > u16(0) && cp.idle_ticks >= cp.auto_hide_ticks {
+        cp.visible = false
+        << true
+    }
+    << false
+}
+
+// ===== v0.42.0 Pillar 4B: Palm-Guarded Multi-Touch/Trackpad Gesture Recognizer & Paged IME Candidate Bar =====
+
+pub struct SurfaceGestureTracker {
+    pub profile u8
+    pub max_palm_radius_px u8
+    pub last_kind u8
+    pub active_fingers u8
+    pub zoom_q8 u16
+    pub palm_rejected u32
+    pub recognized_ops u32
+}
+
+pub struct SurfaceImeCandidateBar {
+    pub profile u8
+    pub visible bool
+    pub password_suppressed bool
+    pub total_candidates u8
+    pub page_index u8
+    pub page_visible u8
+    pub selected_slot u8
+    pub screen_w u16
+    pub screen_h u16
+    pub bar_w u16
+    pub bar_h u16
+    pub anchor_x i32
+    pub anchor_y i32
+    pub candidate_tags [8]u32
+}
+
+pub fn gesture_tracker_new(profile u8, max_palm_radius_px u8) SurfaceGestureTracker {
+    << SurfaceGestureTracker{
+        profile: profile, max_palm_radius_px: max_palm_radius_px,
+        last_kind: GESTURE_KIND_NONE, active_fingers: u8(0),
+        zoom_q8: u16(256), palm_rejected: u32(0), recognized_ops: u32(0)
+    }
+}
+
+pub fn gesture_tracker_eval(
+    gt $&SurfaceGestureTracker,
+    fingers u8,
+    dx i32,
+    dy i32,
+    contact_radius_px u8,
+    pinch_scale_q8 u16,
+    out_kind $&u8,
+    out_zoom_q8 $&u16
+) bool {
+    *out_kind = GESTURE_KIND_NONE
+    *out_zoom_q8 = u16(0)
+    if gt.profile == PROFILE_SERVER || fingers == u8(0) || fingers > u8(4) {
+        << false
+    }
+    if gt.max_palm_radius_px > u8(0) && contact_radius_px > gt.max_palm_radius_px {
+        gt.palm_rejected += u32(1)
+        << false
+    }
+    $adx := dx
+    if adx < i32(0) { adx = i32(0) - adx }
+    $ady := dy
+    if ady < i32(0) { ady = i32(0) - ady }
+    $kind := GESTURE_KIND_TAP
+    $zq8 := gt.zoom_q8
+    if fingers == u8(2) && pinch_scale_q8 != u16(256) && adx < i32(24) && ady < i32(24) {
+        kind = GESTURE_KIND_PINCH_ZOOM
+        $clamped := pinch_scale_q8
+        if clamped < u16(64) { clamped = u16(64) }
+        if clamped > u16(1024) { clamped = u16(1024) }
+        zq8 = clamped
+    } else if adx >= i32(24) || ady >= i32(24) {
+        if adx >= ady {
+            if dx < i32(0) { kind = GESTURE_KIND_SWIPE_LEFT } else { kind = GESTURE_KIND_SWIPE_RIGHT }
+        } else {
+            if dy < i32(0) { kind = GESTURE_KIND_SWIPE_UP } else { kind = GESTURE_KIND_SWIPE_DOWN }
+        }
+    } else if fingers == u8(2) {
+        kind = GESTURE_KIND_TWO_FINGER_TAP
+    }
+    gt.active_fingers = fingers
+    gt.last_kind = kind
+    gt.zoom_q8 = zq8
+    gt.recognized_ops += u32(1)
+    *out_kind = kind
+    *out_zoom_q8 = zq8
+    << true
+}
+
+pub fn ime_candidate_bar_new(profile u8, screen_w u16, screen_h u16) SurfaceImeCandidateBar {
+    << SurfaceImeCandidateBar{
+        profile: profile, visible: false, password_suppressed: false,
+        total_candidates: u8(0), page_index: u8(0), page_visible: u8(0), selected_slot: u8(0),
+        screen_w: screen_w, screen_h: screen_h, bar_w: u16(0), bar_h: u16(0),
+        anchor_x: i32(0), anchor_y: i32(0), candidate_tags: [8]u32{}
+    }
+}
+
+pub fn ime_candidate_bar_load(
+    cb $&SurfaceImeCandidateBar,
+    total_candidates u8,
+    password_field bool,
+    caret_x i32,
+    caret_y i32,
+    bar_w u16,
+    bar_h u16
+) bool {
+    if cb.profile == PROFILE_SERVER || cb.screen_w == u16(0) || cb.screen_h == u16(0) ||
+       bar_w == u16(0) || bar_h == u16(0) || bar_w > cb.screen_w || bar_h > cb.screen_h {
+        cb.visible = false
+        << false
+    }
+    cb.password_suppressed = password_field
+    if password_field || total_candidates == u8(0) {
+        cb.visible = false
+        cb.total_candidates = u8(0)
+        cb.page_index = u8(0)
+        cb.page_visible = u8(0)
+        cb.selected_slot = u8(0)
+        << true
+    }
+    $ax := caret_x
+    if ax < i32(0) { ax = i32(0) }
+    max_x := i32(cb.screen_w) - i32(bar_w)
+    if ax > max_x { ax = max_x }
+    $ay := caret_y
+    if ay < i32(0) { ay = i32(0) }
+    max_y := i32(cb.screen_h) - i32(bar_h)
+    if ay > max_y { ay = max_y }
+    $pvis := total_candidates
+    if pvis > u8(IME_CAND_MAX_SLOTS) { pvis = u8(IME_CAND_MAX_SLOTS) }
+    cb.visible = true
+    cb.total_candidates = total_candidates
+    cb.page_index = u8(0)
+    cb.page_visible = pvis
+    cb.selected_slot = u8(0)
+    cb.bar_w = bar_w
+    cb.bar_h = bar_h
+    cb.anchor_x = ax
+    cb.anchor_y = ay
+    for i in 0:IME_CAND_MAX_SLOTS {
+        if i < int(pvis) {
+            cb.candidate_tags[i] = u32(0xCA00 + i)
+        } else {
+            cb.candidate_tags[i] = u32(0)
+        }
+    }
+    << true
+}
+
+pub fn ime_candidate_bar_step_page(cb $&SurfaceImeCandidateBar, delta_pages int) bool {
+    if cb.profile == PROFILE_SERVER || !cb.visible || cb.password_suppressed || cb.total_candidates == u8(0) {
+        << false
+    }
+    max_pg := (int(cb.total_candidates) - 1) / IME_CAND_MAX_SLOTS
+    $np := int(cb.page_index) + delta_pages
+    if np < 0 || np > max_pg {
+        << false
+    }
+    rem := int(cb.total_candidates) - np * IME_CAND_MAX_SLOTS
+    $pvis := rem
+    if pvis > IME_CAND_MAX_SLOTS { pvis = IME_CAND_MAX_SLOTS }
+    cb.page_index = u8(np)
+    cb.page_visible = u8(pvis)
+    cb.selected_slot = u8(0)
+    base_idx := np * IME_CAND_MAX_SLOTS
+    for i in 0:IME_CAND_MAX_SLOTS {
+        if i < pvis {
+            cb.candidate_tags[i] = u32(0xCA00 + base_idx + i)
+        } else {
+            cb.candidate_tags[i] = u32(0)
+        }
+    }
+    << true
+}
+
+// ===== v0.43.0 Pillar 4B: Capability-Scoped Drag-and-Drop Broker & Magnetic Picture-in-Picture Viewport =====
+
+pub struct SurfaceDragDropBroker {
+    pub profile u8
+    pub state u8
+    pub src_trusted bool
+    pub offered_mime u8
+    pub src_app_id u32
+    pub dst_app_id u32
+    pub payload_bytes u32
+    pub max_bytes u32
+    pub completed_drops u32
+    pub vmo_redactions u32
+}
+
+pub struct SurfacePipViewport {
+    pub profile u8
+    pub active bool
+    pub stashed bool
+    pub corner u8
+    pub screen_w u16
+    pub screen_h u16
+    pub margin u16
+    pub w u16
+    pub h u16
+    pub x i32
+    pub y i32
+}
+
+pub fn dnd_broker_new(profile u8, max_bytes u32) SurfaceDragDropBroker {
+    << SurfaceDragDropBroker{
+        profile: profile,
+        state: DND_STATE_IDLE,
+        src_trusted: false,
+        offered_mime: u8(0),
+        src_app_id: u32(0),
+        dst_app_id: u32(0),
+        payload_bytes: u32(0),
+        max_bytes: max_bytes,
+        completed_drops: u32(0),
+        vmo_redactions: u32(0)
+    }
+}
+
+pub fn dnd_broker_begin(db $&SurfaceDragDropBroker, src_app_id u32, src_trusted bool, mime_mask u8, payload_bytes u32) bool {
+    if db.profile == PROFILE_SERVER || src_app_id == u32(0) || mime_mask == u8(0) ||
+       payload_bytes == u32(0) || payload_bytes > db.max_bytes {
+        db.state = DND_STATE_CANCELLED
+        << false
+    }
+    db.state = DND_STATE_DRAGGING
+    db.src_app_id = src_app_id
+    db.dst_app_id = u32(0)
+    db.src_trusted = src_trusted
+    db.offered_mime = mime_mask
+    db.payload_bytes = payload_bytes
+    << true
+}
+
+pub fn dnd_broker_drop(db $&SurfaceDragDropBroker, dst_app_id u32, dst_trusted bool, accept_mask u8, out_effective_mime $&u8) bool {
+    *out_effective_mime = u8(0)
+    if db.profile == PROFILE_SERVER || db.state != DND_STATE_DRAGGING || dst_app_id == u32(0) {
+        db.state = DND_STATE_CANCELLED
+        << false
+    }
+    $avail := db.offered_mime
+    if db.src_trusted && !dst_trusted && (avail & DND_MIME_RAW_VMO) != u8(0) {
+        avail = avail & (u8(255) ^ DND_MIME_RAW_VMO)
+        db.vmo_redactions += u32(1)
+    }
+    eff := avail & accept_mask
+    if eff == u8(0) {
+        db.state = DND_STATE_CANCELLED
+        << false
+    }
+    db.dst_app_id = dst_app_id
+    db.state = DND_STATE_DROPPED
+    db.completed_drops += u32(1)
+    *out_effective_mime = eff
+    << true
+}
+
+pub fn pip_viewport_new(profile u8, screen_w u16, screen_h u16, margin u16) SurfacePipViewport {
+    << SurfacePipViewport{
+        profile: profile,
+        active: false,
+        stashed: false,
+        corner: PIP_CORNER_BOTTOM_RIGHT,
+        screen_w: screen_w,
+        screen_h: screen_h,
+        margin: margin,
+        w: u16(0),
+        h: u16(0),
+        x: i32(0),
+        y: i32(0)
+    }
+}
+
+pub fn pip_viewport_attach_and_snap(pv $&SurfacePipViewport, req_w u16, aspect_w u8, aspect_h u8, release_x i32, release_y i32, stashed bool) bool {
+    if pv.profile == PROFILE_SERVER || pv.screen_w < u16(96) || pv.screen_h < u16(96) ||
+       req_w == u16(0) || aspect_w == u8(0) || aspect_h == u8(0) {
+        pv.active = false
+        << false
+    }
+    $min_w := pv.screen_w / u16(6)
+    if min_w < u16(48) { min_w = u16(48) }
+    max_w := pv.screen_w / u16(2)
+    $pw := req_w
+    if pw < min_w { pw = min_w }
+    if pw > max_w { pw = max_w }
+    $aw := int(aspect_w)
+    if aw <= 0 { aw = 1 }
+    $ph := u16((int(pw) * int(aspect_h)) / aw)
+    if ph < u16(36) { ph = u16(36) }
+    if ph + pv.margin * u16(2) > pv.screen_h {
+        ph = pv.screen_h - pv.margin * u16(2)
+    }
+    right_half := release_x >= (i32(pv.screen_w) / i32(2))
+    bottom_half := release_y >= (i32(pv.screen_h) / i32(2))
+    $corner := PIP_CORNER_TOP_LEFT
+    if right_half && bottom_half { corner = PIP_CORNER_BOTTOM_RIGHT }
+    else if right_half { corner = PIP_CORNER_TOP_RIGHT }
+    else if bottom_half { corner = PIP_CORNER_BOTTOM_LEFT }
+    $px := i32(pv.margin)
+    if right_half {
+        px = i32(pv.screen_w) - i32(pw) - i32(pv.margin)
+    }
+    $py := i32(pv.margin)
+    if bottom_half {
+        py = i32(pv.screen_h) - i32(ph) - i32(pv.margin)
+    }
+    if stashed {
+        if right_half {
+            px = i32(pv.screen_w) - i32(24)
+        } else {
+            px = i32(24) - i32(pw)
+        }
+    }
+    pv.active = true
+    pv.stashed = stashed
+    pv.corner = corner
+    pv.w = pw
+    pv.h = ph
+    pv.x = px
+    pv.y = py
+    << true
+}
+
+// ===== v0.44.0 Pillar 4B: Priority/DND/Lockscreen-Redacted Notification Toast Queue & Magnetic Dual-Pane Split Layout =====
+
+pub struct SurfaceNotifSlot {
+    pub active bool
+    pub prio u8
+    pub sensitive bool
+    pub preview_bytes u16
+    pub notif_id u32
+    pub rem_ttl_ms u32
+}
+
+pub struct SurfaceNotificationToast {
+    pub profile u8
+    pub dnd_active bool
+    pub screen_locked bool
+    pub count u8
+    pub dnd_suppressed u32
+    pub redacted_previews u32
+    pub slots [8]SurfaceNotifSlot
+}
+
+fn notif_zero_slot() SurfaceNotifSlot {
+    << SurfaceNotifSlot{
+        active: false,
+        prio: u8(0),
+        sensitive: false,
+        preview_bytes: u16(0),
+        notif_id: u32(0),
+        rem_ttl_ms: u32(0)
+    }
+}
+
+pub fn notif_toast_queue_new(profile u8, dnd_active bool, screen_locked bool) SurfaceNotificationToast {
+    $q := SurfaceNotificationToast{
+        profile: profile,
+        dnd_active: dnd_active,
+        screen_locked: screen_locked,
+        count: u8(0),
+        dnd_suppressed: u32(0),
+        redacted_previews: u32(0),
+        slots: [8]SurfaceNotifSlot{}
+    }
+    for i in 0:8 {
+        q.slots[i] = notif_zero_slot()
+    }
+    << q
+}
+
+pub fn notif_toast_enqueue(q $&SurfaceNotificationToast, notif_id u32, prio u8, sensitive bool, preview_bytes u16, ttl_ms u32) bool {
+    if q.profile == PROFILE_SERVER || notif_id == u32(0) || prio < NOTIF_PRIO_LOW || prio > NOTIF_PRIO_CRITICAL || ttl_ms == u32(0) {
+        << false
+    }
+    if q.dnd_active && prio < NOTIF_PRIO_CRITICAL {
+        q.dnd_suppressed += u32(1)
+        << false
+    }
+    $eff_prev := preview_bytes
+    if q.screen_locked && sensitive {
+        eff_prev = u16(0)
+        q.redacted_previews += u32(1)
+    }
+    $target := -1
+    for i in 0:8 {
+        if target < 0 && !q.slots[i].active {
+            target = i
+        }
+    }
+    if target < 0 {
+        // Evict lowest-priority slot only if incoming priority strictly exceeds it
+        $min_idx := 0
+        $min_p := q.slots[0].prio
+        for i in 1:8 {
+            if q.slots[i].prio < min_p {
+                min_p = q.slots[i].prio
+                min_idx = i
+            }
+        }
+        if prio <= min_p {
+            << false
+        }
+        target = min_idx
+    } else {
+        q.count += u8(1)
+    }
+    q.slots[target] = SurfaceNotifSlot{
+        active: true,
+        prio: prio,
+        sensitive: sensitive,
+        preview_bytes: eff_prev,
+        notif_id: notif_id,
+        rem_ttl_ms: ttl_ms
+    }
+    << true
+}
+
+pub fn notif_toast_top_preview_bytes(q &SurfaceNotificationToast) u16 {
+    $best_p := u8(0)
+    $best_prev := u16(0)
+    for i in 0:8 {
+        if q.slots[i].active && q.slots[i].prio >= best_p {
+            best_p = q.slots[i].prio
+            best_prev = q.slots[i].preview_bytes
+        }
+    }
+    << best_prev
+}
+
+pub fn notif_toast_tick_ms(q $&SurfaceNotificationToast, elapsed_ms u32) u8 {
+    if q.profile == PROFILE_SERVER || elapsed_ms == u32(0) {
+        << u8(0)
+    }
+    $expired := u8(0)
+    for i in 0:8 {
+        if q.slots[i].active {
+            if elapsed_ms >= q.slots[i].rem_ttl_ms {
+                q.slots[i] = notif_zero_slot()
+                if q.count > u8(0) { q.count -= u8(1) }
+                expired += u8(1)
+            } else {
+                q.slots[i].rem_ttl_ms -= elapsed_ms
+            }
+        }
+    }
+    << expired
+}
+
+pub struct SurfaceSplitLayout {
+    pub profile u8
+    pub active bool
+    pub vertical_stack bool
+    pub snapped_permille u16
+    pub total_w u16
+    pub total_h u16
+    pub gutter_px u16
+    pub min_pane_px u16
+    pub primary_span u16
+    pub secondary_span u16
+}
+
+pub fn split_layout_new(profile u8, total_w u16, total_h u16, gutter_px u16, min_pane_px u16) SurfaceSplitLayout {
+    << SurfaceSplitLayout{
+        profile: profile,
+        active: false,
+        vertical_stack: false,
+        snapped_permille: u16(500),
+        total_w: total_w,
+        total_h: total_h,
+        gutter_px: gutter_px,
+        min_pane_px: min_pane_px,
+        primary_span: u16(0),
+        secondary_span: u16(0)
+    }
+}
+
+pub fn split_snap_permille(req u16) u16 {
+    snaps := [5]int{250, 333, 500, 667, 750}
+    rv := int(req)
+    $best := 500
+    $best_d := 10000
+    for i in 0:5 {
+        $d := rv - snaps[i]
+        if d < 0 { d = 0 - d }
+        if d < best_d {
+            best_d = d
+            best = snaps[i]
+        }
+    }
+    << u16(best)
+}
+
+pub fn split_layout_apply_snap(sp $&SurfaceSplitLayout, req_permille u16, vertical_stack bool) bool {
+    if sp.profile == PROFILE_SERVER || sp.min_pane_px < u16(32) {
+        sp.active = false
+        << false
+    }
+    $axis_total := sp.total_w
+    if vertical_stack { axis_total = sp.total_h }
+    min_needed := int(sp.min_pane_px) * 2 + int(sp.gutter_px)
+    if int(axis_total) < min_needed {
+        sp.active = false
+        << false
+    }
+    usable := int(axis_total) - int(sp.gutter_px)
+    snapped := split_snap_permille(req_permille)
+    $p1 := (usable * int(snapped)) / 1000
+    $p2 := usable - p1
+    if p1 < int(sp.min_pane_px) || p2 < int(sp.min_pane_px) {
+        sp.active = false
+        << false
+    }
+    sp.active = true
+    sp.vertical_stack = vertical_stack
+    sp.snapped_permille = snapped
+    sp.primary_span = u16(p1)
+    sp.secondary_span = u16(p2)
+    << true
+}
+
+// ===== v0.45.0 Pillar 4B: Global Chord Accelerator Shortcut Map & Cutout/Corner/IME Safe-Area Inset Solver =====
+
+pub struct SurfaceShortcutSlot {
+    pub active bool
+    pub system_global bool
+    pub mods u8
+    pub key_code u16
+    pub action_id u16
+}
+
+pub struct SurfaceShortcutMap {
+    pub profile u8
+    pub modal_locked bool
+    pub count u8
+    pub conflict_rejections u32
+    pub modal_suppressed u32
+    pub dispatched_count u32
+    pub slots [8]SurfaceShortcutSlot
+}
+
+fn shortcut_zero_slot() SurfaceShortcutSlot {
+    << SurfaceShortcutSlot{
+        active: false,
+        system_global: false,
+        mods: u8(0),
+        key_code: u16(0),
+        action_id: u16(0)
+    }
+}
+
+pub fn shortcut_map_new(profile u8, modal_locked bool) SurfaceShortcutMap {
+    $m := SurfaceShortcutMap{
+        profile: profile,
+        modal_locked: modal_locked,
+        count: u8(0),
+        conflict_rejections: u32(0),
+        modal_suppressed: u32(0),
+        dispatched_count: u32(0),
+        slots: [8]SurfaceShortcutSlot{}
+    }
+    for i in 0:SHORTCUT_MAX_SLOTS {
+        m.slots[i] = shortcut_zero_slot()
+    }
+    << m
+}
+
+pub fn shortcut_map_bind(m $&SurfaceShortcutMap, mods u8, key_code u16, action_id u16, system_global bool) bool {
+    if m.profile == PROFILE_SERVER || mods == u8(0) || mods > u8(15) || key_code == u16(0) || action_id == u16(0) {
+        << false
+    }
+    for i in 0:SHORTCUT_MAX_SLOTS {
+        if m.slots[i].active && m.slots[i].mods == mods && m.slots[i].key_code == key_code {
+            m.conflict_rejections += u32(1)
+            << false
+        }
+    }
+    for i in 0:SHORTCUT_MAX_SLOTS {
+        if !m.slots[i].active {
+            m.slots[i] = SurfaceShortcutSlot{
+                active: true,
+                system_global: system_global,
+                mods: mods,
+                key_code: key_code,
+                action_id: action_id
+            }
+            m.count += u8(1)
+            << true
+        }
+    }
+    << false
+}
+
+pub fn shortcut_map_dispatch(m $&SurfaceShortcutMap, mods u8, key_code u16, out_action_id $&u16) bool {
+    *out_action_id = u16(0)
+    if m.profile == PROFILE_SERVER || mods == u8(0) || key_code == u16(0) {
+        << false
+    }
+    for i in 0:SHORTCUT_MAX_SLOTS {
+        if m.slots[i].active && m.slots[i].mods == mods && m.slots[i].key_code == key_code {
+            if m.modal_locked && !m.slots[i].system_global {
+                m.modal_suppressed += u32(1)
+                << false
+            }
+            *out_action_id = m.slots[i].action_id
+            m.dispatched_count += u32(1)
+            << true
+        }
+    }
+    << false
+}
+
+pub struct SurfaceSafeInset {
+    pub profile u8
+    pub valid bool
+    pub screen_w u16
+    pub screen_h u16
+    pub min_span_px u16
+    pub safe_x u16
+    pub safe_y u16
+    pub safe_w u16
+    pub safe_h u16
+}
+
+pub fn safe_inset_new(profile u8, screen_w u16, screen_h u16, min_span_px u16) SurfaceSafeInset {
+    << SurfaceSafeInset{
+        profile: profile,
+        valid: false,
+        screen_w: screen_w,
+        screen_h: screen_h,
+        min_span_px: min_span_px,
+        safe_x: u16(0),
+        safe_y: u16(0),
+        safe_w: u16(0),
+        safe_h: u16(0)
+    }
+}
+
+pub fn safe_inset_solve(si $&SurfaceSafeInset, cutout_top u16, nav_bottom u16, cutout_left u16, cutout_right u16, corner_radius_px u16, ime_overlap_px u16) bool {
+    si.valid = false
+    si.safe_x = u16(0)
+    si.safe_y = u16(0)
+    si.safe_w = u16(0)
+    si.safe_h = u16(0)
+    if si.profile == PROFILE_SERVER || si.min_span_px < u16(32) || si.screen_w < si.min_span_px || si.screen_h < si.min_span_px {
+        << false
+    }
+    corner_pad := int(corner_radius_px) >> 1
+    $left := int(cutout_left)
+    if corner_pad > left { left = corner_pad }
+    $right := int(cutout_right)
+    if corner_pad > right { right = corner_pad }
+    $top := int(cutout_top)
+    if corner_pad > top { top = corner_pad }
+    $bottom := int(nav_bottom)
+    if corner_pad > bottom { bottom = corner_pad }
+    if int(ime_overlap_px) > bottom { bottom = int(ime_overlap_px) }
+    sw := int(si.screen_w) - left - right
+    sh := int(si.screen_h) - top - bottom
+    if sw < int(si.min_span_px) || sh < int(si.min_span_px) {
+        << false
+    }
+    si.valid = true
+    si.safe_x = u16(left)
+    si.safe_y = u16(top)
+    si.safe_w = u16(sw)
+    si.safe_h = u16(sh)
+    << true
+}
+
+// ===== v0.46.0 Pillar 4B: 16-Node Tab/Spatial Focus-Ring Traversal & Hover-Delay Tooltip Overlay =====
+
+pub struct SurfaceFocusNode {
+    pub active bool
+    pub enabled bool
+    pub tab_order u8
+    pub trap_group u8
+    pub node_id u16
+    pub x u16
+    pub y u16
+    pub w u16
+    pub h u16
+}
+
+pub struct SurfaceFocusRing {
+    pub profile u8
+    pub count u8
+    pub current_slot i8
+    pub active_trap_group u8
+    pub wrap_events u32
+    pub trap_blocks u32
+    pub nodes [16]SurfaceFocusNode
+}
+
+fn focus_zero_node() SurfaceFocusNode {
+    << SurfaceFocusNode{
+        active: false,
+        enabled: false,
+        tab_order: u8(0),
+        trap_group: u8(0),
+        node_id: u16(0),
+        x: u16(0),
+        y: u16(0),
+        w: u16(0),
+        h: u16(0)
+    }
+}
+
+pub fn focus_ring_new(profile u8) SurfaceFocusRing {
+    << SurfaceFocusRing{
+        profile: profile,
+        count: u8(0),
+        current_slot: i8(-1),
+        active_trap_group: u8(0),
+        wrap_events: u32(0),
+        trap_blocks: u32(0),
+        nodes: [16]SurfaceFocusNode{}
+    }
+}
+
+pub fn focus_ring_add_node(fr $&SurfaceFocusRing, node_id u16, tab_order u8, trap_group u8, enabled bool, x u16, y u16, w u16, h u16) bool {
+    if fr.profile == PROFILE_SERVER || node_id == u16(0) || w == u16(0) || h == u16(0) {
+        << false
+    }
+    for i in 0:FOCUS_RING_MAX_NODES {
+        if fr.nodes[i].active && fr.nodes[i].node_id == node_id {
+            << false
+        }
+    }
+    for i in 0:FOCUS_RING_MAX_NODES {
+        if !fr.nodes[i].active {
+            fr.nodes[i] = SurfaceFocusNode{
+                active: true,
+                enabled: enabled,
+                tab_order: tab_order,
+                trap_group: trap_group,
+                node_id: node_id,
+                x: x,
+                y: y,
+                w: w,
+                h: h
+            }
+            fr.count += u8(1)
+            << true
+        }
+    }
+    << false
+}
+
+pub fn focus_ring_set_trap_group(fr $&SurfaceFocusRing, trap_group u8) {
+    fr.active_trap_group = trap_group
+    if trap_group != u8(0) && fr.current_slot >= i8(0) {
+        cs := int(fr.current_slot)
+        if !fr.nodes[cs].active || fr.nodes[cs].trap_group != trap_group {
+            fr.current_slot = i8(-1)
+        }
+    }
+}
+
+fn focus_node_eligible(n &SurfaceFocusNode, trap_group u8) bool {
+    if !n.active || !n.enabled {
+        << false
+    }
+    if trap_group != u8(0) && n.trap_group != trap_group {
+        << false
+    }
+    << true
+}
+
+pub fn focus_ring_step(fr $&SurfaceFocusRing, dir u8, out_node_id $&u16) bool {
+    *out_node_id = u16(0)
+    if fr.profile == PROFILE_SERVER || fr.count == u8(0) || dir < FOCUS_DIR_NEXT || dir > FOCUS_DIR_RIGHT {
+        << false
+    }
+    tg := fr.active_trap_group
+    if dir == FOCUS_DIR_NEXT || dir == FOCUS_DIR_PREV {
+        $cur_ord := -1
+        if fr.current_slot >= i8(0) {
+            cs := int(fr.current_slot)
+            if focus_node_eligible(&fr.nodes[cs], tg) {
+                cur_ord = int(fr.nodes[cs].tab_order)
+            }
+        }
+        $best_idx := -1
+        $best_ord := 999999
+        $wrap_idx := -1
+        $wrap_ord := 999999
+        if dir == FOCUS_DIR_PREV {
+            best_ord = -1
+            wrap_ord = -1
+        }
+        for i in 0:FOCUS_RING_MAX_NODES {
+            if focus_node_eligible(&fr.nodes[i], tg) {
+                ord := int(fr.nodes[i].tab_order)
+                if dir == FOCUS_DIR_NEXT {
+                    if ord < wrap_ord {
+                        wrap_ord = ord
+                        wrap_idx = i
+                    }
+                    if ord > cur_ord && ord < best_ord {
+                        best_ord = ord
+                        best_idx = i
+                    }
+                } else {
+                    if ord > wrap_ord {
+                        wrap_ord = ord
+                        wrap_idx = i
+                    }
+                    if (cur_ord < 0 || ord < cur_ord) && ord > best_ord {
+                        best_ord = ord
+                        best_idx = i
+                    }
+                }
+            } else if fr.nodes[i].active && tg != u8(0) && fr.nodes[i].trap_group != tg {
+                fr.trap_blocks += u32(1)
+            }
+        }
+        if best_idx < 0 {
+            if wrap_idx < 0 {
+                << false
+            }
+            best_idx = wrap_idx
+            fr.wrap_events += u32(1)
+        }
+        fr.current_slot = i8(best_idx)
+        *out_node_id = fr.nodes[best_idx].node_id
+        << true
+    }
+    // 2D Spatial D-Pad / Arrow traversal (UP / DOWN / LEFT / RIGHT)
+    if fr.current_slot < i8(0) {
+        << focus_ring_step(fr, FOCUS_DIR_NEXT, out_node_id)
+    }
+    cs := int(fr.current_slot)
+    if !focus_node_eligible(&fr.nodes[cs], tg) {
+        << focus_ring_step(fr, FOCUS_DIR_NEXT, out_node_id)
+    }
+    cx := int(fr.nodes[cs].x) + (int(fr.nodes[cs].w) >> 1)
+    cy := int(fr.nodes[cs].y) + (int(fr.nodes[cs].h) >> 1)
+    $best_s := -1
+    $best_dist := 1073741823
+    for i in 0:FOCUS_RING_MAX_NODES {
+        if i != cs && focus_node_eligible(&fr.nodes[i], tg) {
+            nx := int(fr.nodes[i].x) + (int(fr.nodes[i].w) >> 1)
+            ny := int(fr.nodes[i].y) + (int(fr.nodes[i].h) >> 1)
+            dx := nx - cx
+            dy := ny - cy
+            $in_cone := false
+            $pri := 0
+            $sec := 0
+            if dir == FOCUS_DIR_DOWN && dy > 0 {
+                in_cone = true
+                pri = dy
+                sec = dx
+            } else if dir == FOCUS_DIR_UP && dy < 0 {
+                in_cone = true
+                pri = 0 - dy
+                sec = dx
+            } else if dir == FOCUS_DIR_RIGHT && dx > 0 {
+                in_cone = true
+                pri = dx
+                sec = dy
+            } else if dir == FOCUS_DIR_LEFT && dx < 0 {
+                in_cone = true
+                pri = 0 - dx
+                sec = dy
+            }
+            if in_cone {
+                if sec < 0 { sec = 0 - sec }
+                score := pri * 4 + sec
+                if score < best_dist {
+                    best_dist = score
+                    best_s = i
+                }
+            }
+        }
+    }
+    if best_s < 0 {
+        << false
+    }
+    fr.current_slot = i8(best_s)
+    *out_node_id = fr.nodes[best_s].node_id
+    << true
+}
+
+pub struct SurfaceTooltipOverlay {
+    pub profile u8
+    pub visible bool
+    pub flipped_above bool
+    pub delay_ms u32
+    pub tip_x u16
+    pub tip_y u16
+    pub tip_w u16
+    pub tip_h u16
+}
+
+pub fn tooltip_overlay_new(profile u8, delay_ms u32) SurfaceTooltipOverlay {
+    << SurfaceTooltipOverlay{
+        profile: profile,
+        visible: false,
+        flipped_above: false,
+        delay_ms: delay_ms,
+        tip_x: u16(0),
+        tip_y: u16(0),
+        tip_w: u16(0),
+        tip_h: u16(0)
+    }
+}
+
+pub fn tooltip_overlay_place(tt $&SurfaceTooltipOverlay, hover_ms u32, kbd_triggered bool, anchor_x u16, anchor_y u16, anchor_w u16, anchor_h u16, tip_w u16, tip_h u16, safe_x u16, safe_y u16, safe_w u16, safe_h u16) bool {
+    tt.visible = false
+    tt.flipped_above = false
+    if tt.profile == PROFILE_SERVER || tip_w == u16(0) || tip_h == u16(0) || tip_w > safe_w || tip_h > safe_h {
+        << false
+    }
+    if !kbd_triggered && hover_ms < tt.delay_ms {
+        << false
+    }
+    gap := 6
+    $tx := int(anchor_x) + ((int(anchor_w) - int(tip_w)) >> 1)
+    min_x := int(safe_x)
+    max_x := int(safe_x) + int(safe_w) - int(tip_w)
+    if tx < min_x { tx = min_x }
+    if tx > max_x { tx = max_x }
+    $ty := int(anchor_y) + int(anchor_h) + gap
+    max_y := int(safe_y) + int(safe_h) - int(tip_h)
+    if ty > max_y {
+        above_y := int(anchor_y) - int(tip_h) - gap
+        if above_y >= int(safe_y) {
+            ty = above_y
+            tt.flipped_above = true
+        } else {
+            ty = max_y
+        }
+    }
+    if ty < int(safe_y) {
+        ty = int(safe_y)
+    }
+    tt.visible = true
+    tt.tip_x = u16(tx)
+    tt.tip_y = u16(ty)
+    tt.tip_w = tip_w
+    tt.tip_h = tip_h
+    << true
+}
+
+
+// ===== v0.47.0 Pillar 4B: 8-Item Cascading Context Menu & Q8.8 Inertial Scroll Momentum =====
+
+pub struct SurfaceContextMenuItem {
+    pub active bool
+    pub enabled bool
+    pub has_submenu bool
+    pub danger bool
+    pub accel_key u8
+    pub pad0 u8
+    pub item_id u16
+}
+
+pub struct SurfaceContextMenu {
+    pub profile u8
+    pub count u8
+    pub selected_slot i8
+    pub open bool
+    pub flipped_up bool
+    pub submenu_left bool
+    pub popup_x u16
+    pub popup_y u16
+    pub popup_w u16
+    pub popup_h u16
+    pub submenu_x u16
+    pub items [8]SurfaceContextMenuItem
+}
+
+pub struct SurfaceScrollMomentum {
+    pub profile u8
+    pub friction_q8 u8
+    pub max_overscroll u16
+    pub pos_px i32
+    pub max_pos_px i32
+    pub vel_q8 i32
+    pub overscroll_px i32
+}
+
+pub fn context_menu_new(profile u8) SurfaceContextMenu {
+    << SurfaceContextMenu{
+        profile: profile,
+        count: u8(0),
+        selected_slot: i8(-1),
+        open: false,
+        flipped_up: false,
+        submenu_left: false,
+        popup_x: u16(0),
+        popup_y: u16(0),
+        popup_w: u16(0),
+        popup_h: u16(0),
+        submenu_x: u16(0),
+        items: [8]SurfaceContextMenuItem{}
+    }
+}
+
+pub fn context_menu_add_item(cm $&SurfaceContextMenu, item_id u16, accel_key u8, enabled bool, has_submenu bool, danger bool) bool {
+    if cm.profile == PROFILE_SERVER || item_id == u16(0) || int(cm.count) >= CTX_MENU_MAX_ITEMS {
+        << false
+    }
+    for i in 0:CTX_MENU_MAX_ITEMS {
+        if cm.items[i].active && cm.items[i].item_id == item_id {
+            << false
+        }
+    }
+    slot := int(cm.count)
+    cm.items[slot] = SurfaceContextMenuItem{
+        active: true,
+        enabled: enabled,
+        has_submenu: has_submenu,
+        danger: danger,
+        accel_key: accel_key,
+        pad0: u8(0),
+        item_id: item_id
+    }
+    cm.count += u8(1)
+    << true
+}
+
+pub fn context_menu_open_clamped(cm $&SurfaceContextMenu, click_x u16, click_y u16, menu_w u16, menu_h u16, submenu_w u16, safe_x u16, safe_y u16, safe_w u16, safe_h u16) bool {
+    cm.open = false
+    cm.flipped_up = false
+    cm.submenu_left = false
+    if cm.profile == PROFILE_SERVER || cm.count == u8(0) || menu_w == u16(0) || menu_h == u16(0) ||
+       menu_w > safe_w || menu_h > safe_h {
+        << false
+    }
+    min_x := int(safe_x)
+    max_x := int(safe_x) + int(safe_w) - int(menu_w)
+    min_y := int(safe_y)
+    max_y := int(safe_y) + int(safe_h) - int(menu_h)
+    $px := int(click_x)
+    if px > max_x { px = max_x }
+    if px < min_x { px = min_x }
+    $py := int(click_y)
+    if py > max_y {
+        up_y := int(click_y) - int(menu_h)
+        if up_y >= min_y {
+            py = up_y
+            cm.flipped_up = true
+        } else {
+            py = max_y
+        }
+    }
+    if py < min_y { py = min_y }
+    $sub_x := px + int(menu_w)
+    if submenu_w > u16(0) && sub_x + int(submenu_w) > int(safe_x) + int(safe_w) {
+        left_x := px - int(submenu_w)
+        if left_x >= min_x {
+            sub_x = left_x
+            cm.submenu_left = true
+        } else {
+            sub_x = int(safe_x) + int(safe_w) - int(submenu_w)
+            cm.submenu_left = true
+        }
+    }
+    cm.open = true
+    cm.selected_slot = i8(-1)
+    cm.popup_x = u16(px)
+    cm.popup_y = u16(py)
+    cm.popup_w = menu_w
+    cm.popup_h = menu_h
+    cm.submenu_x = u16(sub_x)
+    << true
+}
+
+pub fn context_menu_step_key(cm $&SurfaceContextMenu, step_dir int) u16 {
+    if !cm.open || cm.profile == PROFILE_SERVER || cm.count == u8(0) || (step_dir != 1 && step_dir != -1) {
+        << u16(0)
+    }
+    n := int(cm.count)
+    $idx := int(cm.selected_slot)
+    for tries in 0:n {
+        _ := tries
+        if idx < 0 {
+            if step_dir > 0 { idx = 0 } else { idx = n - 1 }
+        } else {
+            if n <= 0 { << -1 }
+            idx = (idx + step_dir + n) % n
+        }
+        if cm.items[idx].active && cm.items[idx].enabled {
+            cm.selected_slot = i8(idx)
+            << cm.items[idx].item_id
+        }
+    }
+    << u16(0)
+}
+
+pub fn scroll_momentum_new(profile u8, max_pos_px i32, friction_q8 u8, max_overscroll u16) SurfaceScrollMomentum {
+    $mp := max_pos_px
+    if mp < i32(0) { mp = i32(0) }
+    $ov := max_overscroll
+    if int(ov) > SCROLL_MAX_OVERSCROLL_PX { ov = u16(SCROLL_MAX_OVERSCROLL_PX) }
+    if profile == PROFILE_EMBEDDED || profile == PROFILE_SERVER {
+        ov = u16(0)
+    }
+    << SurfaceScrollMomentum{
+        profile: profile,
+        friction_q8: friction_q8,
+        max_overscroll: ov,
+        pos_px: i32(0),
+        max_pos_px: mp,
+        vel_q8: i32(0),
+        overscroll_px: i32(0)
+    }
+}
+
+pub fn scroll_momentum_fling(sc $&SurfaceScrollMomentum, vel_q8 i32) bool {
+    if sc.profile == PROFILE_SERVER || sc.friction_q8 == u8(0) || vel_q8 == i32(0) {
+        sc.vel_q8 = i32(0)
+        << false
+    }
+    sc.vel_q8 = vel_q8
+    << true
+}
+
+pub fn scroll_momentum_step(sc $&SurfaceScrollMomentum) bool {
+    if sc.profile == PROFILE_SERVER {
+        sc.vel_q8 = i32(0)
+        sc.overscroll_px = i32(0)
+        << false
+    }
+    if sc.vel_q8 == i32(0) && sc.overscroll_px == i32(0) {
+        << false
+    }
+    delta := sc.vel_q8 / i32(256)
+    $np := sc.pos_px + delta
+    min_ov := i32(0) - i32(sc.max_overscroll)
+    max_ov := sc.max_pos_px + i32(sc.max_overscroll)
+    if np < min_ov {
+        np = min_ov
+        sc.vel_q8 = i32(0)
+    } else if np > max_ov {
+        np = max_ov
+        sc.vel_q8 = i32(0)
+    } else {
+        sc.vel_q8 = (sc.vel_q8 * i32(sc.friction_q8)) / i32(256)
+        if sc.vel_q8 > i32(-64) && sc.vel_q8 < i32(64) {
+            sc.vel_q8 = i32(0)
+        }
+    }
+    if np < i32(0) {
+        sc.overscroll_px = np
+        if sc.vel_q8 == i32(0) {
+            np = np / i32(2)
+            sc.overscroll_px = np
+        }
+    } else if np > sc.max_pos_px {
+        sc.overscroll_px = np - sc.max_pos_px
+        if sc.vel_q8 == i32(0) {
+            sc.overscroll_px = sc.overscroll_px / i32(2)
+            np = sc.max_pos_px + sc.overscroll_px
+        }
+    } else {
+        sc.overscroll_px = i32(0)
+    }
+    sc.pos_px = np
+    << sc.vel_q8 != i32(0) || sc.overscroll_px != i32(0) || delta != i32(0)
+}
+
+pub fn scroll_momentum_cancel_touch(sc $&SurfaceScrollMomentum) {
+    sc.vel_q8 = i32(0)
+    if sc.pos_px < i32(0) {
+        sc.pos_px = i32(0)
+    } else if sc.pos_px > sc.max_pos_px {
+        sc.pos_px = sc.max_pos_px
+    }
+    sc.overscroll_px = i32(0)
+}
+
+// ===== v0.48.0 Pillar 4B: 16-Command Fuzzy/MRU Command Palette & 4-Side Flipping Anchor Popover =====
+
+pub struct SurfaceCommandEntry {
+    pub cmd_id u16
+    pub enabled bool
+    pub active bool
+    pub tag4 u32
+    pub mru_seq u32
+}
+
+pub struct SurfaceCommandPalette {
+    pub profile u8
+    pub count u8
+    pub match_count u8
+    pub open bool
+    pub top_cmd_id u16
+    pub pad0 u16
+    pub mru_clock u32
+    pub entries [16]SurfaceCommandEntry
+}
+
+pub fn command_palette_new(profile u8) SurfaceCommandPalette {
+    << SurfaceCommandPalette{
+        profile: profile, count: u8(0), match_count: u8(0), open: false,
+        top_cmd_id: u16(0), pad0: u16(0), mru_clock: u32(0),
+        entries: [16]SurfaceCommandEntry{}
+    }
+}
+
+pub fn command_palette_register(cp $&SurfaceCommandPalette, cmd_id u16, tag4 u32, enabled bool) bool {
+    if cp.profile == PROFILE_SERVER || cmd_id == u16(0) || tag4 == u32(0) || int(cp.count) >= CMD_PALETTE_MAX_ENTRIES {
+        << false
+    }
+    n := int(cp.count)
+    for i in 0:n {
+        if cp.entries[i].active && cp.entries[i].cmd_id == cmd_id {
+            << false
+        }
+    }
+    cp.entries[n] = SurfaceCommandEntry{
+        cmd_id: cmd_id, enabled: enabled, active: true, tag4: tag4, mru_seq: u32(0)
+    }
+    cp.count = u8(n + 1)
+    << true
+}
+
+pub fn command_palette_bump_mru(cp $&SurfaceCommandPalette, cmd_id u16) bool {
+    if cp.profile == PROFILE_SERVER || cmd_id == u16(0) {
+        << false
+    }
+    for i in 0:int(cp.count) {
+        if cp.entries[i].active && cp.entries[i].enabled && cp.entries[i].cmd_id == cmd_id {
+            cp.mru_clock = cp.mru_clock + u32(1)
+            cp.entries[i].mru_seq = cp.mru_clock
+            << true
+        }
+    }
+    << false
+}
+
+fn cmd_tag_byte(tag4 u32, idx int) u8 {
+    sh := u32((3 - idx) * 8)
+    b := u8((tag4 >> sh) & u32(255))
+    if b >= u8(97) && b <= u8(122) {
+        << b - u8(32)
+    }
+    << b
+}
+
+fn cmd_fuzzy_score(tag4 u32, query4 u32, qlen int) int {
+    if qlen <= 0 {
+        << 10
+    }
+    $ti := 0
+    $score := 0
+    for qi in 0:qlen {
+        qb := cmd_tag_byte(query4, qi)
+        $found := false
+        while ti < 4 {
+            tb := cmd_tag_byte(tag4, ti)
+            if tb == qb {
+                if ti == qi {
+                    score = score + 20
+                } else {
+                    score = score + 8
+                }
+                ti += 1
+                found = true
+                <-
+            }
+            ti += 1
+        }
+        if !found {
+            << 0
+        }
+    }
+    << score
+}
+
+pub fn command_palette_filter_and_rank(cp $&SurfaceCommandPalette, query4 u32, qlen u8) int {
+    cp.match_count = u8(0)
+    cp.top_cmd_id = u16(0)
+    if cp.profile == PROFILE_SERVER || qlen > u8(4) {
+        cp.open = false
+        << 0
+    }
+    cp.open = true
+    $matches := 0
+    $best_score := -1
+    $best_mru := u32(0)
+    $best_id := u16(0)
+    for i in 0:int(cp.count) {
+        if cp.entries[i].active && cp.entries[i].enabled {
+            sc := cmd_fuzzy_score(cp.entries[i].tag4, query4, int(qlen))
+            if sc > 0 {
+                matches += 1
+                mru := cp.entries[i].mru_seq
+                if sc > best_score || (sc == best_score && mru > best_mru) {
+                    best_score = sc
+                    best_mru = mru
+                    best_id = cp.entries[i].cmd_id
+                }
+            }
+        }
+    }
+    cp.match_count = u8(matches)
+    cp.top_cmd_id = best_id
+    << matches
+}
+
+pub struct SurfaceAnchorPopover {
+    pub profile u8
+    pub resolved_side u8
+    pub visible bool
+    pub flipped bool
+    pub pop_x u16
+    pub pop_y u16
+    pub arrow_x u16
+    pub arrow_y u16
+}
+
+pub fn anchor_popover_new(profile u8) SurfaceAnchorPopover {
+    << SurfaceAnchorPopover{
+        profile: profile, resolved_side: POPOVER_SIDE_BOTTOM, visible: false, flipped: false,
+        pop_x: u16(0), pop_y: u16(0), arrow_x: u16(0), arrow_y: u16(0)
+    }
+}
+
+pub fn anchor_popover_place(ap $&SurfaceAnchorPopover, pref_side u8, ax u16, ay u16, aw u16, ah u16, pw u16, ph u16, arrow_gap u16, safe_min_x u16, safe_min_y u16, safe_max_x u16, safe_max_y u16) bool {
+    ap.visible = false
+    ap.flipped = false
+    if ap.profile == PROFILE_SERVER || pref_side > POPOVER_SIDE_LEFT || pw < u16(24) || ph < u16(24) {
+        << false
+    }
+    if safe_max_x <= safe_min_x || safe_max_y <= safe_min_y ||
+       int(pw) > (int(safe_max_x) - int(safe_min_x)) || int(ph) > (int(safe_max_y) - int(safe_min_y)) {
+        << false
+    }
+    cx := int(ax) + (int(aw) / 2)
+    cy := int(ay) + (int(ah) / 2)
+    $side := pref_side
+    $px := 0
+    $py := 0
+    if pref_side == POPOVER_SIDE_BOTTOM {
+        py = int(ay) + int(ah) + int(arrow_gap)
+        if py + int(ph) > int(safe_max_y) && int(ay) - int(arrow_gap) - int(ph) >= int(safe_min_y) {
+            py = int(ay) - int(arrow_gap) - int(ph)
+            side = POPOVER_SIDE_TOP
+            ap.flipped = true
+        }
+        px = cx - (int(pw) / 2)
+    } else if pref_side == POPOVER_SIDE_TOP {
+        py = int(ay) - int(arrow_gap) - int(ph)
+        if py < int(safe_min_y) && int(ay) + int(ah) + int(arrow_gap) + int(ph) <= int(safe_max_y) {
+            py = int(ay) + int(ah) + int(arrow_gap)
+            side = POPOVER_SIDE_BOTTOM
+            ap.flipped = true
+        }
+        px = cx - (int(pw) / 2)
+    } else if pref_side == POPOVER_SIDE_RIGHT {
+        px = int(ax) + int(aw) + int(arrow_gap)
+        if px + int(pw) > int(safe_max_x) && int(ax) - int(arrow_gap) - int(pw) >= int(safe_min_x) {
+            px = int(ax) - int(arrow_gap) - int(pw)
+            side = POPOVER_SIDE_LEFT
+            ap.flipped = true
+        }
+        py = cy - (int(ph) / 2)
+    } else {
+        px = int(ax) - int(arrow_gap) - int(pw)
+        if px < int(safe_min_x) && int(ax) + int(aw) + int(arrow_gap) + int(pw) <= int(safe_max_x) {
+            px = int(ax) + int(aw) + int(arrow_gap)
+            side = POPOVER_SIDE_RIGHT
+            ap.flipped = true
+        }
+        py = cy - (int(ph) / 2)
+    }
+    if px < int(safe_min_x) { px = int(safe_min_x) }
+    if px + int(pw) > int(safe_max_x) { px = int(safe_max_x) - int(pw) }
+    if py < int(safe_min_y) { py = int(safe_min_y) }
+    if py + int(ph) > int(safe_max_y) { py = int(safe_max_y) - int(ph) }
+    $arx := cx
+    if arx < px + 8 { arx = px + 8 }
+    if arx > px + int(pw) - 8 { arx = px + int(pw) - 8 }
+    $ary := cy
+    if ary < py + 8 { ary = py + 8 }
+    if ary > py + int(ph) - 8 { ary = py + int(ph) - 8 }
+    if side == POPOVER_SIDE_BOTTOM { ary = py }
+    else if side == POPOVER_SIDE_TOP { ary = py + int(ph) }
+    else if side == POPOVER_SIDE_RIGHT { arx = px }
+    else { arx = px + int(pw) }
+    ap.resolved_side = side
+    ap.visible = true
+    ap.pop_x = u16(px)
+    ap.pop_y = u16(py)
+    ap.arrow_x = u16(arx)
+    ap.arrow_y = u16(ary)
+    << true
+}
+
+

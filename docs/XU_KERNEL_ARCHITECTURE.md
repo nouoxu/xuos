@@ -776,6 +776,20 @@ P11.2 将 `displayd` 从单进程原型烟雾测试升级为真实的多进程�
    - `shell/shell.xu`、`arch/arm64/shell/shell_arm64.xu` 与 `arch/riscv64/shell/shell_rv64.xu` 新增 `fsck.xufs` 与 `snap.xufs` 命令；
    - 通过全量验证：`make WITH_HORIZON=0 verify`（122/122）、`verify-release`、`verify-initrd`、`verify-arm64`、`verify-arm64-release`、`verify-arm64-mobile`、`verify-riscv64`、`verify-riscv64-release`、`verify-scale`（三架构 8 TiB / `65,536` AG）、`verify-installer`（双架构 Phase 1..6 含 6 GiB UEFI 冷启动）、`verify-embedded` 与默认 `make check-all`。
 
+## 49. Wave 24：`v0.83.3` 安全原语收敛、`XuNetD` v3 数据面、三架构 `DriverHost` 收口与巨石文件拆分
+
+1. **`@xuos/xkernel` 安全底层原语收敛（`xkernel/safe_raw.xu`）**：
+   - 将零拷贝/裸指针清零、拷贝、字节比较与 HHDM KVA 读写集中收口至经空指针与边界守卫的 `xkernel/safe_raw.xu`，重构 `xuring`、`vfs`、`auth`、`exec_guard`、`perm`、`futex`、`service`、`process`、`owned`、`channel` 共 10 个核心模块并移除多余 `#core/mem` 导入；`xkernel/` 全包 `unsafe` 块由 `1,133` 降至 `982`（净减 `151` 处），零 ABI 与锁序变更。
+2. **用户态 `XuNetD` v3 数据面扩容与被动监听（`netstack/{protocol,runtime}.xu`、`services/netd/main.xu`）**：
+   - TCP 流表 `8 -> 16`、UDP 接收队列 `4 -> 16`（修复 `netd_udp_q_push` 硬编码 `& 3` 掩码），新增 4 槽被动 TCP 监听器与 `NETD_OP_SOCK_TCP_{LISTEN,ACCEPT,POLL}`（opcodes `20..22`），支持入站线缆 `TCP_SYN` 握手、零线缆 `127.0.0.1` 环回双流配对与 VMO 大块读写，并纳入 `netd_smoke_check()`。
+3. **三架构 `XU_SYS_DRV_*` `DriverHost` 主干统一与 `XuDrvRng.xapp` 三架构对齐（`xucore/xucore_drvhost.xu`）**：
+   - 提取 `xucore_drv_resolve_handle`、`pci_cfg`、`irq_ack`、`irq_bind`、`heartbeat`（修复 RV64 误用 `RIGHT_READ`，统一强制 `RIGHT_WRITE`）、`info` 与 `proxy_reg` 至 `@xuos/xucore`（`x86_64`/`arm64`/`riscv64` 共净减 `334` 行），在 `scripts/check_layering.py` 增加 5 个防分叉符号门禁，并将 `XuDrvRng.xapp` 完整纳入 `arm64` 与 `riscv64` 磁盘镜像。
+4. **Top 3 巨石文件模块化拆分（10 个聚焦模块，全文件 `< 5,300` 行）**：
+   - `shell/user_selftest.xu` -> `user_selftest.xu` + `user_selftest_waves.xu` + `user_selftest_sec_sysd.xu`；
+   - `surfaces/mod.xu` -> `mod.xu` + `interaction.xu` + `widgets_contract.xu`；
+   - `apps/hosted/main.xu` -> `main.xu` + `suites_v09_v26.xu` + `suites_v27_v44.xu` + `suites_v45_v57.xu`。
+   - 同步刷新 `README*.md` 为实时 `358` 个 `.xu` 源文件 / `56` 个物理包。
+
 
 
 

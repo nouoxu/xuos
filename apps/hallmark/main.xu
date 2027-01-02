@@ -5,6 +5,7 @@
 #strings
 #time
 #ui/font
+#ui/widgets
 #unicode/utf8
 #xuos/compositor
 #xuos/sys
@@ -65,9 +66,27 @@ struct HallmarkState {
     copied_msg string
     show_sponsor bool
     sponsor SponsorQr
+    show_min bool
+    show_max bool
+    show_pin bool
+    pinned bool
+    maximized bool
+    accent string
+    corner_radius int
+    wc_touch widgets.WindowControlTouchState
 }
 
 fn clamp_i(v int, lo int, hi int) int { << xdf.clamp_i(v, lo, hi) }
+
+fn max_i(a int, b int) int {
+    if a > b { << a }
+    << b
+}
+
+fn min_i(a int, b int) int {
+    if a < b { << a }
+    << b
+}
 
 fn sel_i(cond bool, a int, b int) int { << xdf.sel_i(cond, a, b) }
 
@@ -187,50 +206,155 @@ fn draw_tooltip(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, ax
     draw_text(base, fstack, atl, f64(tx + 8), f64(ty + 5), 11.4, 0xF8FAFC, 255, false, txt, tx + 2, ty, tx + tw - 2, ty + th)
 }
 
+fn hmk_now_ms(frame int) i64 {
+    t := i64(time.now() / 1000000)
+    if t > i64(0) { << t }
+    << i64(frame + 1) * i64(16)
+}
+
+fn hmk_clamp_popover(st $&widgets.WindowControlTouchState, max_w int, max_h int) {
+    if st.popover_x + widgets.WIN_CTRL_POP_SIZE > max_w { st.popover_x = max_w - widgets.WIN_CTRL_POP_SIZE }
+    if st.popover_y + widgets.WIN_CTRL_POP_SIZE > max_h { st.popover_y = max_h - widgets.WIN_CTRL_POP_SIZE }
+    if st.popover_x < 0 { st.popover_x = 0 }
+    if st.popover_y < 0 { st.popover_y = 0 }
+}
+
+fn hmk_apply_xun_wc_prefs(path string, out_min $&bool, out_max $&bool, out_pin $&bool, out_im $&int) {
+    raw := try_read_ro(path, "")
+    if raw.len == 0 { << }
+    lines := strings.split(&raw, "\n")
+    for ln in lines {
+        tr := strings.trim_space(&ln)
+        if tr.len == 0 || (tr[0] & 255) == 35 { -> }
+        col := strings.index_of(&tr, ":")
+        if col <= 0 || col + 1 >= tr.len { -> }
+        k := strings.trim_space(&tr[0:col])
+        $v := strings.trim_space(&tr[col + 1 : tr.len])
+        if strings.has_prefix(&v, "!b ") { v = strings.trim_space(&v[3:v.len]) }
+        if v.len >= 2 && (v[0] & 255) == 34 && (v[v.len - 1] & 255) == 34 { v = v[1 : v.len - 1] }
+        if k == "window_controls_min" { *out_min = v == "true" || v == "1" }
+        else if k == "window_controls_max" { *out_max = v == "true" || v == "1" }
+        else if k == "window_controls_pin" { *out_pin = v == "true" || v == "1" }
+        else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+    }
+}
+
+fn hmk_load_wc_prefs(out_min $&bool, out_max $&bool, out_pin $&bool, out_im $&int) {
+    hmk_apply_xun_wc_prefs("/etc/defaults/system.xun", out_min, out_max, out_pin, out_im)
+    hmk_apply_xun_wc_prefs("/etc/xu/system.xun", out_min, out_max, out_pin, out_im)
+    hmk_apply_xun_wc_prefs("/tmp/xu/system.xun", out_min, out_max, out_pin, out_im)
+    raw := try_read_ro("/tmp/desktop.conf", "")
+    if raw.len > 0 {
+        lines := strings.split(&raw, "\n")
+        for ln in lines {
+            eq := strings.index_of(&ln, "=")
+            if eq > 0 && eq + 1 < ln.len {
+                k := ln[0:eq]
+                v := ln[eq + 1 : ln.len]
+                if k == "winctrl_min" { *out_min = v == "1" }
+                else if k == "winctrl_max" { *out_max = v == "1" }
+                else if k == "winctrl_pin" { *out_pin = v == "1" }
+                else if k == "input_mode" { *out_im = widgets.parse_window_input_mode(&v) }
+            }
+        }
+    }
+    e_im := os.getenv("XU_INPUT_MODE")
+    if e_im.len > 0 { *out_im = widgets.parse_window_input_mode(&e_im) }
+}
+
+fn hmk_fill_rrect(base *raw u32, x int, y int, w int, h int, r int, rgb int) {
+    sw := hmk_w()
+    sh := hmk_h()
+    rr := r * r
+    for py in y:(y + h) {
+        if py < 0 || py >= sh { -> }
+        row := py * sw
+        for px in x:(x + w) {
+            if px < 0 || px >= sw { -> }
+            $dx := 0
+            $dy := 0
+            if px < x + r { dx = (x + r) - px }
+            else if px >= x + w - r { dx = px - (x + w - r - 1) }
+            if py < y + r { dy = (y + r) - py }
+            else if py >= y + h - r { dy = py - (y + h - r - 1) }
+            if dx * dx + dy * dy <= rr {
+                unsafe {
+                    p := ((base as usize) + usize((row + px) * 4)) as *raw u32
+                    *p = u32(0xFF000000 | rgb)
+                }
+            }
+        }
+    }
+}
+
+fn hmk_fill_circle(base *raw u32, cx int, cy int, r int, rgb int) {
+    sw := hmk_w()
+    sh := hmk_h()
+    rr := r * r
+    for py in (cy - r):(cy + r + 1) {
+        if py < 0 || py >= sh { -> }
+        dy := py - cy
+        row := py * sw
+        for px in (cx - r):(cx + r + 1) {
+            if px < 0 || px >= sw { -> }
+            dx := px - cx
+            if dx * dx + dy * dy <= rr {
+                unsafe {
+                    p := ((base as usize) + usize((row + px) * 4)) as *raw u32
+                    *p = u32(0xFF000000 | rgb)
+                }
+            }
+        }
+    }
+}
+
 fn render_hallmark(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
-    bg := sel_i(st.dark, xdf.XU_DARK_CANVAS, xdf.XU_LIGHT_CANVAS)
-    surf := sel_i(st.dark, xdf.XU_DARK_SURFACE, xdf.XU_LIGHT_SURFACE)
-    elev := sel_i(st.dark, xdf.XU_DARK_ELEVATED, xdf.XU_LIGHT_ELEVATED)
-    bdr := sel_i(st.dark, xdf.XU_DARK_BORDER, xdf.XU_LIGHT_BORDER)
-    fg := sel_i(st.dark, xdf.XU_DARK_TEXT, xdf.XU_LIGHT_TEXT)
-    muted := sel_i(st.dark, xdf.XU_DARK_MUTED, xdf.XU_LIGHT_MUTED)
+    hw := hmk_w()
+    hh := hmk_h()
+    th := xdf.xu_theme_resolve(st.dark, &st.accent, st.corner_radius)
+    sb_y := hh - xdf.XU_STATUS_H
+    card_h := min_i(686, sb_y - 78)
+    cw_full := hw - 48
+    col_w := (hw - 72) / 2
+    rx := 24 + col_w + 24
+    btn_w := (col_w - 64) / 2
+    wp_step := (col_w - 40) / 3
+    wp_w := wp_step - 8
 
-    fill_rect(base, 0, 0, hmk_w(), hmk_h(), bg, 255)
+    fill_rect(base, 0, 0, hw, hh, th.canvas, 255)
 
-    // Header bar (y = 0..54)
-    fill_rect(base, 0, 0, hmk_w(), 54, elev, 255)
-    fill_rect(base, 0, 53, hmk_w(), 1, xdf.XU_BRAND_500, 190)
+    // Unified 46px full-width app header (no redundant top-right close button)
+    hdr_ttl := hallmark_tr(&st.loc, "hallmark.title") + " · XuOS " + xdf.XU_OS_VERSION
+    xdf.draw_app_header(base, hw, hh, &th, fstack, atl, hdr_ttl, hw - 368)
 
-    fill_rect(base, 18, 12, 30, 30, xdf.XU_BRAND_500, 255)
-    draw_text(base, fstack, atl, 25.0, 18.0, 16.0, 0xFFFFFF, 255, false, xi_icon(0xEA4A), 18, 12, 48, 42)
+    hov_ctrl := !st.wc_touch.is_touch_mode() && !st.wc_touch.is_popover_open() && mx >= 7 && mx < 39 && my >= 7 && my < 39
+    if !hov_ctrl {
+        hmk_fill_rrect(base, 7, 7, 32, 32, 8, th.accent)
+        draw_text(base, fstack, atl, 15.0, 15.0, 16.0, th.on_accent, 255, false, xi_icon(0xEA4A), 7, 7, 39, 39)
+        if st.pinned {
+            hmk_fill_circle(base, 33, 33, 3, th.accent)
+            hmk_fill_circle(base, 33, 33, 2, 0x2563EB)
+        }
+    } else {
+        wp := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+        widgets.paint_window_controls_grid_argb_ptr(base, hw, hh, hw, 1, 7, 7, th.dark, mx, my, &wp, st.pinned, st.maximized)
+    }
 
-    draw_text(base, fstack, atl, 60.0, 10.0, 16.0, fg, 255, true, hallmark_tr(&st.loc, "hallmark.title") + "  ·  XuOS v0.57.0", 56, 4, 720, 34)
-    draw_text(base, fstack, atl, 60.0, 31.0, 11.4, muted, 235, false, hallmark_tr(&st.loc, "hallmark.subtitle"), 56, 28, 760, 50)
+    // Right-aligned Copy Summary icon + Segmented mode tabs (y = 8, h = 30)
+    b_cpy_x := hw - 352
+    h_cpy := mx >= b_cpy_x && mx < b_cpy_x + 32 && my >= 8 && my < 38
+    xdf.draw_icon_button(base, hw, hh, &th, fstack, atl, b_cpy_x, 8, 32, 30, xi_icon(0xE93B), false, h_cpy)
 
-    // Header Copy Summary (776..812) + Mode Tabs: Settings (820..954), Capability Audit (962..1114), Close (1124..1262)
-    h_cpy := mx >= 776 && mx <= 812 && my >= 12 && my <= 42
-    fill_rect(base, 776, 12, 36, 30, sel_i(h_cpy, xdf.XU_SKY, surf), 255)
-    stroke_rect(base, 776, 12, 36, 30, sel_i(h_cpy, xdf.XU_SKY, bdr), 255)
-    draw_text(base, fstack, atl, 786.0, 18.0, 15.0, sel_i(h_cpy, 0x0A090D, fg), 255, false, xi_icon(0xE93B), 776, 12, 812, 42)
-
-    fill_rect(base, 820, 12, 134, 30, sel_i(st.tab == 0, xdf.XU_BRAND_500, surf), 255)
-    stroke_rect(base, 820, 12, 134, 30, sel_i(st.tab == 0, xdf.XU_BRAND_GLOW, bdr), 255)
-    draw_text(base, fstack, atl, 834.0, 19.0, 12.0, sel_i(st.tab == 0, 0xFFFFFF, fg), 255, st.tab == 0, xi_icon(0xEA4B) + " " + hallmark_tr(&st.loc, "hallmark.tab_settings"), 822, 12, 952, 42)
-
-    fill_rect(base, 962, 12, 152, 30, sel_i(st.tab == 1, xdf.XU_SKY, surf), 255)
-    stroke_rect(base, 962, 12, 152, 30, sel_i(st.tab == 1, xdf.XU_SKY, bdr), 255)
-    draw_text(base, fstack, atl, 974.0, 19.0, 12.0, sel_i(st.tab == 1, 0x0A090D, fg), 255, st.tab == 1, xi_icon(0xE971) + " " + hallmark_tr(&st.loc, "hallmark.tab_audit"), 964, 12, 1112, 42)
-
-    h_cls := mx >= 1124 && mx <= 1262 && my >= 12 && my <= 42
-    fill_rect(base, 1124, 12, 138, 30, sel_i(h_cls, xdf.XU_BRAND_500, surf), 255)
-    stroke_rect(base, 1124, 12, 138, 30, sel_i(h_cls, xdf.XU_BRAND_GLOW, bdr), 255)
-    draw_text(base, fstack, atl, 1138.0, 19.0, 12.0, sel_i(h_cls, 0xFFFFFF, fg), 255, true, hallmark_tr(&st.loc, "hallmark.btn_close"), 1126, 12, 1260, 42)
+    seg_x := hw - 310
+    xdf.draw_segmented_frame(base, hw, hh, &th, seg_x, 8, 294, 30)
+    h_t0 := mx >= seg_x + 3 && mx < seg_x + 145 && my >= 11 && my < 35
+    h_t1 := mx >= seg_x + 149 && mx < seg_x + 291 && my >= 11 && my < 35
+    xdf.draw_segmented_item(base, hw, hh, &th, fstack, atl, seg_x + 3, 11, 142, 24, hallmark_tr(&st.loc, "hallmark.tab_settings"), st.tab == 0, h_t0)
+    xdf.draw_segmented_item(base, hw, hh, &th, fstack, atl, seg_x + 149, 11, 142, 24, hallmark_tr(&st.loc, "hallmark.tab_audit"), st.tab == 1, h_t1)
 
     if st.tab == 0 {
-        // Left Card: System Identity & Telemetry (x = 24..628, y = 74..748)
-        fill_rect(base, 24, 74, 604, 674, surf, 255)
-        stroke_rect(base, 24, 74, 604, 674, bdr, 255)
-        draw_text(base, fstack, atl, 48.0, 96.0, 15.5, xdf.XU_BRAND_GLOW, 255, true, hallmark_tr(&st.loc, "hallmark.sys"), 44, 90, 610, 124)
+        xdf.draw_card(base, hw, hh, &th, 24, 62, col_w, card_h)
+        draw_text(base, fstack, atl, 48.0, 84.0, 15.0, th.text, 255, true, hallmark_tr(&st.loc, "hallmark.sys"), 44, 78, col_w + 14, 112)
 
         free_fr := parse_stat_field(&st.stat_raw, "free_frames")
         tot_fr := parse_stat_field(&st.stat_raw, "total_frames")
@@ -246,161 +370,145 @@ fn render_hallmark(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl
 
         is_a64 := xu_target_arch() == 0
         rows := [
-            sel_s(is_a64, "Operating System : XuOS v0.57.0 (XuCore AArch64)", "Operating System : XuOS v0.57.0 (XuCore + XNU Hybrid)"),
+            sel_s(is_a64, "Operating System : XuOS " + xdf.XU_OS_VERSION + " (XuCore AArch64)", "Operating System : XuOS " + xdf.XU_OS_VERSION + " (XuCore + XNU Hybrid)"),
             sel_s(is_a64, "Architecture     : AArch64 EL1/EL0 (PSCI SMP 2-Core)", "Architecture     : x86_64 Long Mode (SMP 2-Core)"),
-            "Toolchain & ABI  : Xu v0.18.4 · XUCORE .xex / .xapp (Zero-Copy FB)",
+            "Toolchain & ABI  : Xu " + xdf.XU_TOOLCHAIN_VERSION + " · XUCORE .xex / .xapp",
             "Installed Apps   : " + str(st.apps.len) + " least-privilege .xapp bundles",
             "Physical Memory  : " + str(free_fr * 4 / 1024) + " MiB free / " + str(tot_fr * 4 / 1024) + " MiB total",
             "XUFS v5 Storage  : " + str(files) + "/" + str(max_ino) + " inodes · " + free_mib_s + " MiB free · pcache=" + str(chits),
             "Active Tasks     : " + str(tasks) + "   ·   Kernel Uptime: " + str(ticks / 1000) + " s",
-            "Brand Manual     : XU VI_MANUAL v2.6.0 · APP_NAMING v2.0",
+            "Design Baseline  : XUUI 0.2.1 · 46px Chrome Contract",
             "Active Locale    : " + st.loc
         ]
         for i in 0:rows.len {
-            ry := 148 + i * 44
-            fill_rect(base, 44, ry, 564, 34, elev, 255)
-            stroke_rect(base, 44, ry, 564, 34, bdr, 200)
-            draw_text(base, fstack, atl, 58.0, f64(ry + 9), 13.0, fg, 245, false, rows[i] + "", 52, ry, 600, ry + 34)
+            ry := 132 + i * 44
+            xdf.draw_inset_panel(base, hw, hh, &th, 44, ry, col_w - 40, 34, false)
+            draw_text(base, fstack, atl, 58.0, f64(ry + 9), 12.6, th.text, 245, false, rows[i] + "", 52, ry, col_w + 4, ry + 34)
         }
 
-        // Right Card: Appearance & System Language (x = 652..1256, y = 74..748)
-        fill_rect(base, 652, 74, 604, 674, surf, 255)
-        stroke_rect(base, 652, 74, 604, 674, bdr, 255)
+        // Right Card: Appearance, Locale & Support
+        xdf.draw_card(base, hw, hh, &th, rx, 62, col_w, card_h)
+        draw_text(base, fstack, atl, f64(rx + 24), 84.0, 15.0, th.text, 255, true, hallmark_tr(&st.loc, "hallmark.appearance"), rx + 20, 78, hw - 40, 112)
 
-        draw_text(base, fstack, atl, 676.0, 96.0, 15.5, xdf.XU_SKY, 255, true, hallmark_tr(&st.loc, "hallmark.appearance"), 672, 90, 1240, 124)
+        h_dk := mx >= rx + 24 && mx < rx + 24 + btn_w && my >= 132 && my < 176
+        rbx := rx + 24 + btn_w + 16
+        h_lt := mx >= rbx && mx < rbx + btn_w && my >= 132 && my < 176
+        xdf.draw_button(base, hw, hh, &th, fstack, atl, rx + 24, 132, btn_w, 44, hallmark_tr(&st.loc, "hallmark.dark"), sel_i(st.dark, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), h_dk, false)
+        xdf.draw_button(base, hw, hh, &th, fstack, atl, rbx, 132, btn_w, 44, hallmark_tr(&st.loc, "hallmark.light"), sel_i(!st.dark, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), h_lt, false)
 
-        fill_rect(base, 676, 148, 266, 48, sel_i(st.dark, xdf.XU_BRAND_500, elev), 255)
-        stroke_rect(base, 676, 148, 266, 48, sel_i(st.dark, xdf.XU_BRAND_GLOW, bdr), 255)
-        draw_text(base, fstack, atl, 744.0, 164.0, 13.5, sel_i(st.dark, 0xFFFFFF, fg), 255, true, hallmark_tr(&st.loc, "hallmark.dark"), 680, 148, 938, 196)
-
-        fill_rect(base, 962, 148, 266, 48, sel_i(!st.dark, xdf.XU_BRAND_500, elev), 255)
-        stroke_rect(base, 962, 148, 266, 48, sel_i(!st.dark, xdf.XU_BRAND_GLOW, bdr), 255)
-        draw_text(base, fstack, atl, 1026.0, 164.0, 13.5, sel_i(!st.dark, 0xFFFFFF, fg), 255, true, hallmark_tr(&st.loc, "hallmark.light"), 966, 148, 1224, 196)
-
-        wp_names := ["Cyber-Oracle", "Sonoma Dawn", "Sequoia Dusk"]
+        wp_names := ["Obsidian Grid", "Paper Slabs", "Quiet Glow"]
         for wi in 0:3 {
-            wx := 676 + wi * 188
-            act := st.wp == wi
-            fill_rect(base, wx, 222, 174, 42, sel_i(act, xdf.XU_SKY, elev), 255)
-            stroke_rect(base, wx, 222, 174, 42, bdr, 255)
-            draw_text(base, fstack, atl, f64(wx + 22), 235.0, 12.6, sel_i(act, 0x0A090D, fg), 255, act, wp_names[wi] + "", wx + 4, 222, wx + 170, 264)
+            wx_b := rx + 24 + wi * wp_step
+            h_wp := mx >= wx_b && mx < wx_b + wp_w && my >= 198 && my < 238
+            xdf.draw_button(base, hw, hh, &th, fstack, atl, wx_b, 198, wp_w, 40, wp_names[wi] + "", sel_i(st.wp == wi, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), h_wp, false)
         }
 
-        draw_text(base, fstack, atl, 676.0, 314.0, 15.5, xdf.XU_AMBER, 255, true, hallmark_tr(&st.loc, "hallmark.lang") + " (xuos.settings.locale)", 672, 308, 1240, 344)
-
+        draw_text(base, fstack, atl, f64(rx + 24), 274.0, 14.5, th.text, 255, true, hallmark_tr(&st.loc, "hallmark.lang"), rx + 20, 268, hw - 40, 304)
         lang_labels := ["English (en-US)", "简体中文 (zh-CN)", "日本語 (ja-JP)"]
         lang_idx := hallmark_lang_idx(&st.loc)
         for li in 0:3 {
-            ly := 364 + li * 54
-            act := lang_idx == li
-            fill_rect(base, 676, ly, 552, 42, sel_i(act, xdf.XU_BRAND_500, elev), 255)
-            stroke_rect(base, 676, ly, 552, 42, sel_i(act, xdf.XU_BRAND_GLOW, bdr), 255)
-            draw_text(base, fstack, atl, 698.0, f64(ly + 12), 13.5, sel_i(act, 0xFFFFFF, fg), 255, act, lang_labels[li] + "", 684, ly, 1220, ly + 42)
+            ly := 318 + li * 50
+            h_lg := mx >= rx + 24 && mx < rx + col_w - 24 && my >= ly && my < ly + 40
+            xdf.draw_button(base, hw, hh, &th, fstack, atl, rx + 24, ly, col_w - 48, 40, lang_labels[li] + "", sel_i(lang_idx == li, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), h_lg, false)
         }
 
-        draw_text(base, fstack, atl, 676.0, 542.0, 15.0, xdf.XU_AMBER, 255, true, "客户使用反馈与赞赏 / Feedback & Sponsor", 672, 536, 1240, 570)
-        fill_rect(base, 676, 580, 552, 44, elev, 255)
-        stroke_rect(base, 676, 580, 552, 44, bdr, 255)
-        draw_text(base, fstack, atl, 698.0, 593.0, 13.2, xdf.XU_SKY, 255, true, "反馈邮箱: nouoxu@gmail.com", 684, 580, 1220, 624)
-        h_sp := mx >= 676 && mx <= 942 && my >= 640 && my <= 688
-        fill_rect(base, 676, 640, 266, 48, sel_i(h_sp, 0xF59E0B, 0xD97706), 255)
-        draw_text(base, fstack, atl, 734.0, 656.0, 13.2, 0xFFFFFF, 255, true, "赞赏支持 · Sponsor", 680, 640, 938, 688)
-        fill_rect(base, 962, 640, 266, 48, elev, 255)
-        stroke_rect(base, 962, 640, 266, 48, bdr, 255)
-        draw_text(base, fstack, atl, 984.0, 656.0, 11.8, muted, 255, false, "锐派应用商店: assets --store", 966, 640, 1224, 688)
+        is_zh := lang_idx == 1
+        is_ja := lang_idx == 2
+        fb_hdr := sel_s(is_zh, "反馈与赞赏", sel_s(is_ja, "フィードバックと支援", "Feedback & Sponsor"))
+        fb_mail := sel_s(is_zh, "反馈邮箱：nouoxu@gmail.com", sel_s(is_ja, "連絡先：nouoxu@gmail.com", "Feedback: nouoxu@gmail.com"))
+        sp_lbl := sel_s(is_zh, "赞赏支持", sel_s(is_ja, "スポンサー支援", "Sponsor"))
+        st_lbl := sel_s(is_zh, "打开应用商店", sel_s(is_ja, "ストア", "App Store"))
+        draw_text(base, fstack, atl, f64(rx + 24), 492.0, 14.5, th.text, 255, true, fb_hdr, rx + 20, 486, hw - 40, 520)
+        xdf.draw_inset_panel(base, hw, hh, &th, rx + 24, 530, col_w - 48, 42, false)
+        draw_text(base, fstack, atl, f64(rx + 40), 543.0, 12.8, th.info, 255, true, fb_mail, rx + 32, 530, hw - 52, 572)
+        h_sp := mx >= rx + 24 && mx < rx + 24 + btn_w && my >= 590 && my < 634
+        xdf.draw_button(base, hw, hh, &th, fstack, atl, rx + 24, 590, btn_w, 44, sp_lbl, xdf.BTN_PRIMARY, h_sp, false)
+        xdf.draw_button(base, hw, hh, &th, fstack, atl, rbx, 590, btn_w, 44, st_lbl, xdf.BTN_SECONDARY, false, false)
     } else {
-        // Capability Audit Matrix View (x = 24..1256, y = 74..748)
-        fill_rect(base, 24, 74, 1232, 674, surf, 255)
-        stroke_rect(base, 24, 74, 1232, 674, bdr, 255)
-        draw_text(base, fstack, atl, 48.0, 94.0, 15.5, xdf.XU_SKY, 255, true, hallmark_tr(&st.loc, "hallmark.audit_hdr"), 44, 88, 720, 122)
+        xdf.draw_card(base, hw, hh, &th, 24, 62, cw_full, card_h)
+        draw_text(base, fstack, atl, 48.0, 82.0, 15.0, th.text, 255, true, hallmark_tr(&st.loc, "hallmark.audit_hdr"), 44, 76, hw - 320, 110)
 
         $denied_apps := 0
         for a0 in st.apps {
             if a0.denies > 0 { denied_apps += 1 }
         }
 
-        // Denied-Only Filter Toggle (950..1148), XuIcons Export (1156..1192) & Refresh (1200..1236)
-        h_flt := mx >= 950 && mx <= 1148 && my >= 88 && my <= 118
-        $flt_lbl := xi_icon(0xE9AE) + " " + hallmark_tr(&st.loc, "hallmark.btn_denied_only") + " (" + str(denied_apps) + ")"
+        bx_flt := hw - 332
+        bx_exp := hw - 124
+        bx_ref := hw - 84
+        h_flt := mx >= bx_flt && mx < bx_flt + 198 && my >= 76 && my < 106
+        $flt_lbl := hallmark_tr(&st.loc, "hallmark.btn_denied_only") + " (" + str(denied_apps) + ")"
         if st.only_denied {
-            flt_lbl = xi_icon(0xE971) + " " + hallmark_tr(&st.loc, "hallmark.btn_all_apps") + " [" + str(denied_apps) + "]"
+            flt_lbl = hallmark_tr(&st.loc, "hallmark.btn_all_apps") + " [" + str(denied_apps) + "]"
         }
-        fill_rect(base, 950, 88, 198, 30, sel_i(st.only_denied || h_flt, xdf.XU_AMBER, elev), 255)
-        stroke_rect(base, 950, 88, 198, 30, xdf.XU_AMBER, 230)
-        draw_text(base, fstack, atl, 962.0, 95.0, 11.8, sel_i(st.only_denied || h_flt, 0x0A090D, xdf.XU_AMBER), 255, true, flt_lbl, 952, 88, 1146, 118)
+        xdf.draw_button(base, hw, hh, &th, fstack, atl, bx_flt, 76, 198, 30, flt_lbl, sel_i(st.only_denied, xdf.BTN_PRIMARY, xdf.BTN_SECONDARY), h_flt, false)
 
-        h_exp := mx >= 1156 && mx <= 1192 && my >= 88 && my <= 118
-        fill_rect(base, 1156, 88, 36, 30, sel_i(h_exp, xdf.XU_BRAND_500, elev), 255)
-        stroke_rect(base, 1156, 88, 36, 30, sel_i(h_exp, xdf.XU_BRAND_GLOW, xdf.XU_BRAND_500), 230)
-        draw_text(base, fstack, atl, 1166.0, 94.0, 15.0, sel_i(h_exp, 0xFFFFFF, xdf.XU_BRAND_GLOW), 255, false, xi_icon(0xEA3D), 1156, 88, 1192, 118)
+        h_exp := mx >= bx_exp && mx < bx_exp + 32 && my >= 76 && my < 106
+        xdf.draw_icon_button(base, hw, hh, &th, fstack, atl, bx_exp, 76, 32, 30, xi_icon(0xEA3D), false, h_exp)
+        h_ref := mx >= bx_ref && mx < bx_ref + 32 && my >= 76 && my < 106
+        xdf.draw_icon_button(base, hw, hh, &th, fstack, atl, bx_ref, 76, 32, 30, xi_icon(0xE960), false, h_ref)
 
-        h_ref := mx >= 1200 && mx <= 1236 && my >= 88 && my <= 118
-        fill_rect(base, 1200, 88, 36, 30, sel_i(h_ref, xdf.XU_SKY, elev), 255)
-        stroke_rect(base, 1200, 88, 36, 30, sel_i(h_ref, xdf.XU_SKY, bdr), 255)
-        draw_text(base, fstack, atl, 1210.0, 94.0, 15.0, sel_i(h_ref, 0x0A090D, xdf.XU_SKY), 255, false, xi_icon(0xE960), 1200, 88, 1236, 118)
-
-        // Table Header
-        fill_rect(base, 44, 134, 1192, 34, elev, 255)
-        stroke_rect(base, 44, 134, 1192, 34, bdr, 255)
-        draw_text(base, fstack, atl, 58.0, 143.0, 12.2, muted, 245, true, "Bundle", 52, 134, 270, 168)
-        draw_text(base, fstack, atl, 276.0, 143.0, 12.2, muted, 245, true, "Name", 272, 134, 412, 168)
-        draw_text(base, fstack, atl, 420.0, 143.0, 12.2, muted, 245, true, "App ID", 416, 134, 648, 168)
-        draw_text(base, fstack, atl, 656.0, 143.0, 12.2, muted, 245, true, "Granted Kernel Capabilities", 650, 134, 1006, 168)
-        draw_text(base, fstack, atl, 1016.0, 143.0, 12.2, muted, 245, true, "Denies", 1010, 134, 1094, 168)
-        draw_text(base, fstack, atl, 1102.0, 143.0, 12.2, muted, 245, true, "Last Denied", 1096, 134, 1230, 168)
+        xdf.draw_inset_panel(base, hw, hh, &th, 44, 122, cw_full - 40, 34, false)
+        draw_text(base, fstack, atl, 58.0, 131.0, 12.0, th.muted, 245, true, "Bundle", 52, 122, 270, 156)
+        draw_text(base, fstack, atl, 276.0, 131.0, 12.0, th.muted, 245, true, "Name", 272, 122, 412, 156)
+        draw_text(base, fstack, atl, 420.0, 131.0, 12.0, th.muted, 245, true, "App ID", 416, 122, 648, 156)
+        draw_text(base, fstack, atl, 656.0, 131.0, 12.0, th.muted, 245, true, "Granted Kernel Capabilities", 650, 122, hw - 284, 156)
+        draw_text(base, fstack, atl, f64(hw - 264), 131.0, 12.0, th.muted, 245, true, "Denies", hw - 270, 122, hw - 186, 156)
+        draw_text(base, fstack, atl, f64(hw - 178), 131.0, 12.0, th.muted, 245, true, "Last Denied", hw - 184, 122, hw - 50, 156)
 
         lidx := hallmark_lang_idx(&st.loc)
+        max_rows := max_i(8, (card_h - 110) / 42)
         $ri := 0
         $ai := 0
-        while ai < st.apps.len && ri < 12 {
+        while ai < st.apps.len && ri < max_rows {
             a := st.apps[ai]
             ai += 1
             if st.only_denied && a.denies == 0 { -> }
-            ry := 176 + ri * 44
-            fill_rect(base, 44, ry, 1192, 36, elev, 255)
-            stroke_rect(base, 44, ry, 1192, 36, bdr, 180)
-
+            ry := 164 + ri * 42
+            if (ri & 1) == 1 {
+                xdf.fill_rrect_clipped(base, hw, hw, hh, 44, ry, cw_full - 40, 36, th.radius_sm, th.elevated, 200)
+            }
             $disp_nm := a.name + ""
             if lidx == 1 { disp_nm = a.zh_name + "" }
             else if lidx == 2 { disp_nm = a.ja_name + "" }
 
-            draw_text(base, fstack, atl, 58.0, f64(ry + 10), 12.2, fg, 250, true, a.bundle + "", 52, ry, 270, ry + 36)
-            draw_text(base, fstack, atl, 276.0, f64(ry + 10), 12.2, fg, 245, false, disp_nm, 272, ry, 412, ry + 36)
-            draw_text(base, fstack, atl, 420.0, f64(ry + 10), 11.8, muted, 235, false, a.id + "", 416, ry, 648, ry + 36)
+            draw_text(base, fstack, atl, 58.0, f64(ry + 10), 12.0, th.text, 250, true, a.bundle + "", 52, ry, 270, ry + 36)
+            draw_text(base, fstack, atl, 276.0, f64(ry + 10), 12.0, th.text, 245, false, disp_nm, 272, ry, 412, ry + 36)
+            draw_text(base, fstack, atl, 420.0, f64(ry + 10), 11.6, th.muted, 235, false, a.id + "", 416, ry, 648, ry + 36)
 
-            $cap_col := xdf.XU_SUCCESS
-            if strings.contains(&a.caps, "power") { cap_col = xdf.XU_BRAND_GLOW }
-            else if strings.contains(&a.caps, "net") { cap_col = xdf.XU_SKY }
-            else if strings.contains(&a.caps, "locale") { cap_col = xdf.XU_AMBER }
-            draw_text(base, fstack, atl, 656.0, f64(ry + 10), 12.0, cap_col, 255, true, a.caps + "", 650, ry, 1006, ry + 36)
-            den_col := sel_i(a.denies > 0, xdf.XU_BRAND_GLOW, muted)
-            draw_text(base, fstack, atl, 1026.0, f64(ry + 10), 12.4, den_col, 255, a.denies > 0, str(a.denies), 1010, ry, 1094, ry + 36)
-            ld_col := sel_i(a.last_deny != "-", xdf.XU_AMBER, muted)
-            draw_text(base, fstack, atl, 1102.0, f64(ry + 10), 12.0, ld_col, 255, a.last_deny != "-", a.last_deny + "", 1096, ry, 1230, ry + 36)
+            $cap_col := th.success
+            if strings.contains(&a.caps, "power") { cap_col = th.brand }
+            else if strings.contains(&a.caps, "net") { cap_col = th.info }
+            else if strings.contains(&a.caps, "locale") { cap_col = th.warning }
+            draw_text(base, fstack, atl, 656.0, f64(ry + 10), 11.8, cap_col, 255, true, a.caps + "", 650, ry, hw - 284, ry + 36)
+            den_col := sel_i(a.denies > 0, th.danger, th.muted)
+            draw_text(base, fstack, atl, f64(hw - 254), f64(ry + 10), 12.0, den_col, 255, a.denies > 0, str(a.denies), hw - 270, ry, hw - 186, ry + 36)
+            ld_col := sel_i(a.last_deny != "-", th.warning, th.muted)
+            draw_text(base, fstack, atl, f64(hw - 178), f64(ry + 10), 11.8, ld_col, 255, a.last_deny != "-", a.last_deny + "", hw - 184, ry, hw - 50, ry + 36)
             ri += 1
         }
     }
 
-    // Bottom Status Bar
-    sb_y := hmk_h() - 36
-    fill_rect(base, 0, sb_y, hmk_w(), 36, elev, 255)
-    fill_rect(base, 0, sb_y, hmk_w(), 1, bdr, 255)
-    fill_rect(base, 16, sb_y + 14, 8, 8, sel_i(st.copied_msg.len > 0, xdf.XU_SKY, xdf.XU_SUCCESS), 255)
-    st_msg := sel_s(st.copied_msg.len > 0, st.copied_msg + "", hallmark_tr(&st.loc, "hallmark.status_ready"))
-    draw_text(base, fstack, atl, 32.0, f64(sb_y + 9), 12.0, sel_i(st.copied_msg.len > 0, xdf.XU_SKY, muted), 245, st.copied_msg.len > 0, st_msg, 30, sb_y + 2, hmk_w() - 420, hmk_h() - 2)
-
     ipc_s := sel_s(st.boot_ipc_ok, "IPC=OK", "IPC=--")
-    right_s := ipc_s + "  ·  caps=fb0,input,vfs.ro,locale  ·  " + st.loc
-    rw := text_width(fstack, atl, 12.0, &right_s)
-    draw_text(base, fstack, atl, f64(hmk_w() - 18) - rw, f64(sb_y + 9), 12.0, muted, 240, false, right_s, hmk_w() - 420, sb_y + 2, hmk_w() - 10, hmk_h() - 2)
+    st_msg := sel_s(st.copied_msg.len > 0, st.copied_msg + "", hallmark_tr(&st.loc, "hallmark.status_ready"))
+    xdf.draw_status_bar_single(base, hw, hh, &th, fstack, atl, sel_i(st.copied_msg.len > 0, th.info, th.success), st_msg, ipc_s + " · caps=fb0,input,vfs.ro,locale · " + st.loc)
 
-    if h_cpy { draw_tooltip(base, fstack, atl, 794, 48, "Copy Summary (Cmd+C)", st.dark) }
-    else if st.tab == 1 && my >= 88 && my <= 118 {
-        if mx >= 1156 && mx <= 1192 { draw_tooltip(base, fstack, atl, 1174, 124, hallmark_tr(&st.loc, "hallmark.btn_export"), st.dark) }
-        else if mx >= 1200 && mx <= 1236 { draw_tooltip(base, fstack, atl, 1218, 124, hallmark_tr(&st.loc, "hallmark.btn_refresh"), st.dark) }
+    if h_cpy { xdf.draw_tooltip(base, hw, hh, &th, fstack, atl, b_cpy_x + 16, 48, "Copy Summary (Cmd+C)") }
+    else if st.tab == 1 && my >= 76 && my < 106 {
+        if mx >= hw - 124 && mx < hw - 92 { xdf.draw_tooltip(base, hw, hh, &th, fstack, atl, hw - 108, 112, hallmark_tr(&st.loc, "hallmark.btn_export")) }
+        else if mx >= hw - 84 && mx < hw - 52 { xdf.draw_tooltip(base, hw, hh, &th, fstack, atl, hw - 68, 112, hallmark_tr(&st.loc, "hallmark.btn_refresh")) }
+    }
+    if st.wc_touch.is_popover_open() {
+        $ppx := 0
+        $ppy := 0
+        $ppw := 0
+        $pph := 0
+        st.wc_touch.popover_bounds($&ppx, $&ppy, $&ppw, $&pph)
+        wp_pop := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+        widgets.paint_window_controls_popover_argb_ptr(base, hw, hh, hw, 1, ppx, ppy, th.dark, mx, my, &wp_pop, st.pinned, st.maximized, st.wc_touch.active_btn)
     }
     if st.show_sponsor {
-        render_sponsor_overlay(base, st, fstack, atl)
+        render_sponsor_overlay(base, st, &th, fstack, atl, mx, my)
     }
 }
 
@@ -462,17 +570,48 @@ fn audit_caps_ok(apps &[]HallmarkApp) bool {
     << hm_ok && dt_ok && (!has_br || br_ok) && (!has_fl || fl_ok) && at_ok
 }
 
+fn hmk_remap_window(want_max bool, wx int, wy int, ww int, wh int) u64 {
+    $tw := ww
+    $th := wh
+    $tx := wx
+    $ty := wy
+    if !want_max {
+        tw = min_i(ww, 1080)
+        th = min_i(wh, 732)
+        tx = wx + max_i(0, (ww - tw) / 2)
+        ty = wy + max_i(0, (wh - th) / 2)
+    }
+    nva := compositor.comp_app_fb_map_at(u32(715), compositor.ROLE_DESKTOP_WINDOW, tx, ty, tw, th)
+    if nva != u64(0) {
+        unsafe {
+            g_hmk_w = tw
+            g_hmk_h = th
+        }
+    }
+    << nva
+}
+
 fn main() int {
     hmk_init_size()
     mode_s := sys.sys_native_telemetry(6)
     is_smoke := strings.contains(&mode_s, "smoke")
 
-    fb_va := compositor.comp_app_fb_map(u32(715), compositor.ROLE_DESKTOP_WINDOW, hmk_w(), hmk_h())
+    $fb_va := u64(0)
+    $wx := 0
+    $wy := 0
+    $ww := hmk_w()
+    $wh := hmk_h()
+    has_wa := !is_smoke && compositor.comp_query_work_area($&wx, $&wy, $&ww, $&wh)
+    if has_wa {
+        fb_va = hmk_remap_window(false, wx, wy, ww, wh)
+    } else {
+        fb_va = compositor.comp_app_fb_map(u32(715), compositor.ROLE_DESKTOP_WINDOW, hmk_w(), hmk_h())
+    }
     if fb_va == u64(0) {
         println("[XUHALLMARK] failed to map zero-copy framebuffer")
         << 1
     }
-    base := fb_va as *raw u32
+    $base := fb_va as *raw u32
 
     $fstack := font.new_font_stack()
     try_load_ttf($&fstack, "/etc/font.ttf", 1)
@@ -485,10 +624,11 @@ fn main() int {
 
     cur_loc := sys.locale_native_get()
     xl := sys.xapp_native_list()
+    prefs := xdf.xu_load_system_prefs()
     $st := HallmarkState{
         loc: cur_loc + "",
-        dark: true,
-        wp: 0,
+        dark: prefs.dark,
+        wp: prefs.wp,
         tab: 0,
         only_denied: false,
         export_audit: false,
@@ -499,7 +639,15 @@ fn main() int {
         request_exit: false,
         copied_msg: "",
         show_sponsor: false,
-        sponsor: sponsor_qr_empty()
+        sponsor: sponsor_qr_empty(),
+        show_min: prefs.show_min,
+        show_max: prefs.show_max,
+        show_pin: prefs.show_pin,
+        pinned: false,
+        maximized: false,
+        accent: prefs.accent + "",
+        corner_radius: prefs.corner_radius,
+        wc_touch: widgets.window_control_touch_state_new(prefs.input_mode)
     }
     apply_bootstrap_ipc($&st)
 
@@ -580,7 +728,9 @@ fn main() int {
     $mx := 640
     $my := 400
     $dirty_ui := true
+    $frame := 0
     while !st.request_exit {
+        frame += 1
         ev_batch := drain_input()
         $off := 0
         while off + 16 <= ev_batch.len {
@@ -592,38 +742,92 @@ fn main() int {
             if ek == 1 {
                 mx = ex
                 my = ey
-                if my <= 56 || (st.tab == 1 && my >= 84 && my <= 122 && mx >= 724) { dirty_ui = true }
+                wp_mv := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                if st.wc_touch.on_move(&wp_mv, 7, 7, ex, ey, hmk_now_ms(frame), (ev & 1) != 0) {
+                    dirty_ui = true
+                }
+                if my <= 52 || st.show_sponsor || (st.tab == 1 && my >= 72 && my <= 110 && mx >= hmk_w() - 350) { dirty_ui = true }
             } else if ek == 2 {
                 mx = ex
                 my = ey
+                hw := hmk_w()
+                col_w := (hw - 72) / 2
+                rx := 24 + col_w + 24
+                btn_w := (col_w - 64) / 2
+                wp_step := (col_w - 40) / 3
+                wp_w := wp_step - 8
                 if st.show_sponsor {
-                    st.show_sponsor = false
-                    dirty_ui = true
-                } else if my >= 12 && my <= 42 {
-                    if mx >= 776 && mx <= 812 {
-                        st.copied_msg = "Copied: XuOS v0.57.0 (" + sel_s(xu_target_arch() == 0, "arm64", "x86_64") + ") · " + st.loc + " · " + str(st.apps.len) + " xapps"
+                    smw := 400
+                    smh := 496
+                    smx := (hmk_w() - smw) / 2
+                    smy := (hmk_h() - smh) / 2
+                    if widgets.modal_close_hit_ex(smx + 12, smy + 12, mx, my, st.wc_touch.is_touch_mode()) ||
+                       mx < smx || mx > smx + smw || my < smy || my > smy + smh ||
+                       (mx >= smx + smw - 110 && mx <= smx + smw - 22 && my >= smy + smh - 50 && my <= smy + smh - 18) {
+                        st.show_sponsor = false
                         dirty_ui = true
-                    } else if mx >= 820 && mx <= 954 {
+                    }
+                } else {
+                    wp_dn := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                    $wbtn := widgets.WIN_BTN_NONE
+                    if st.wc_touch.on_down(&wp_dn, 7, 7, ex, ey, hmk_now_ms(frame), (ev & 0x01000000) != 0, $&wbtn) {
+                        if wbtn == widgets.WIN_BTN_CLOSE {
+                            st.request_exit = true
+                            <-
+                        }
+                        if wbtn == widgets.WIN_BTN_MIN {
+                            _ := compositor.comp_app_minimize()
+                        }
+                        if wbtn == widgets.WIN_BTN_MAX {
+                            next_max := !st.maximized
+                            if has_wa {
+                                nva := hmk_remap_window(next_max, wx, wy, ww, wh)
+                                if nva != u64(0) {
+                                    st.maximized = next_max
+                                    base = nva as *raw u32
+                                }
+                            } else {
+                                st.maximized = next_max
+                            }
+                        }
+                        if wbtn == widgets.WIN_BTN_PIN {
+                            st.pinned = !st.pinned
+                            _ := compositor.comp_app_set_pin(st.pinned)
+                        }
+                        if st.wc_touch.is_popover_open() { hmk_clamp_popover($&st.wc_touch, hmk_w(), hmk_h()) }
+                        dirty_ui = true
+                        ->
+                    }
+                }
+                if !st.maximized && !st.show_sponsor && !st.wc_touch.is_popover_open() && my >= 0 && my < xdf.XU_HEADER_H && mx >= 48 && mx < hw - 360 {
+                    _ := compositor.comp_app_begin_drag()
+                }
+                if st.show_sponsor {
+                    ->
+                } else if my >= 8 && my < 38 {
+                    b_cpy_x := hw - 352
+                    seg_x := hw - 310
+                    if mx >= b_cpy_x && mx < b_cpy_x + 32 {
+                        st.copied_msg = "Copied: XuOS " + xdf.XU_OS_VERSION + " (" + sel_s(xu_target_arch() == 0, "arm64", "x86_64") + ") · " + st.loc + " · " + str(st.apps.len) + " xapps"
+                        dirty_ui = true
+                    } else if mx >= seg_x + 3 && mx < seg_x + 145 {
                         st.tab = 0
                         dirty_ui = true
-                    } else if mx >= 962 && mx <= 1114 {
+                    } else if mx >= seg_x + 149 && mx < seg_x + 291 {
                         xl_r := sys.xapp_native_list()
                         st.apps = parse_xapps(&xl_r)
                         st.tab = 1
                         dirty_ui = true
-                    } else if mx >= 1124 && mx <= 1262 {
-                        st.request_exit = true
-                        <-
                     }
-                } else if st.tab == 1 && my >= 88 && my <= 118 {
-                    if mx >= 950 && mx <= 1148 {
+                } else if st.tab == 1 && my >= 76 && my < 106 {
+                    if mx >= hw - 332 && mx < hw - 134 {
                         st.only_denied = !st.only_denied
                         dirty_ui = true
-                    } else if mx >= 1156 && mx <= 1192 {
+                    } else if mx >= hw - 124 && mx < hw - 92 {
                         st.export_audit = true
                         st.request_exit = true
                         <-
-                    } else if mx >= 1200 && mx <= 1236 {
+                    } else if mx >= hw - 84 && mx < hw - 52 {
                         xl_r := sys.xapp_native_list()
                         st.apps = parse_xapps(&xl_r)
                         st.stat_raw = sys.sys_native_telemetry(0)
@@ -631,29 +835,30 @@ fn main() int {
                         dirty_ui = true
                     }
                 } else if st.tab == 0 {
-                    if my >= 148 && my <= 196 {
-                        if mx >= 676 && mx <= 942 {
+                    rbx := rx + 24 + btn_w + 16
+                    if my >= 132 && my < 176 {
+                        if mx >= rx + 24 && mx < rx + 24 + btn_w {
                             st.dark = true
                             dirty_ui = true
-                        } else if mx >= 962 && mx <= 1228 {
+                        } else if mx >= rbx && mx < rbx + btn_w {
                             st.dark = false
                             dirty_ui = true
                         }
-                    } else if my >= 222 && my <= 264 {
+                    } else if my >= 198 && my < 238 {
                         for wi in 0:3 {
-                            wx := 676 + wi * 188
-                            if mx >= wx && mx <= wx + 174 {
+                            wx_b := rx + 24 + wi * wp_step
+                            if mx >= wx_b && mx < wx_b + wp_w {
                                 st.wp = wi
                                 dirty_ui = true
                             }
                         }
-                    } else if mx >= 676 && mx <= 942 && my >= 640 && my <= 688 {
+                    } else if mx >= rx + 24 && mx < rx + 24 + btn_w && my >= 590 && my < 634 {
                         ensure_sponsor_qr($&st.sponsor)
                         st.show_sponsor = true
                         dirty_ui = true
-                    } else if mx >= 676 && mx <= 1228 && my >= 364 && my <= 514 {
-                        li := (my - 364) / 54
-                        if li >= 0 && li < 3 {
+                    } else if mx >= rx + 24 && mx < rx + col_w - 24 && my >= 318 && my < 458 {
+                        li := (my - 318) / 50
+                        if li >= 0 && li < 3 && (my - 318) % 50 < 40 {
                             $nl := "en-US"
                             if li == 1 { nl = "zh-CN" }
                             else if li == 2 { nl = "ja-JP" }
@@ -664,18 +869,49 @@ fn main() int {
                         }
                     }
                 }
+            } else if ek == 3 {
+                mx = ex
+                my = ey
+                wp_up := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}
+                $wbtn := widgets.WIN_BTN_NONE
+                if st.wc_touch.on_up(&wp_up, ex, ey, hmk_now_ms(frame), $&wbtn) {
+                    if wbtn == widgets.WIN_BTN_CLOSE {
+                        st.request_exit = true
+                        <-
+                    }
+                    if wbtn == widgets.WIN_BTN_MAX {
+                        next_max := !st.maximized
+                        if has_wa {
+                            nva := hmk_remap_window(next_max, wx, wy, ww, wh)
+                            if nva != u64(0) {
+                                st.maximized = next_max
+                                base = nva as *raw u32
+                            }
+                        } else {
+                            st.maximized = next_max
+                        }
+                    }
+                    if wbtn == widgets.WIN_BTN_PIN {
+                        st.pinned = !st.pinned
+                        _ := compositor.comp_app_set_pin(st.pinned)
+                    }
+                    dirty_ui = true
+                }
             } else if ek == 6 {
                 code := ev & 0xFFFF
                 mods := (ev >> 16) & 0xFF
                 has_cmd := (mods & (xdf.MOD_CMD | xdf.MOD_CTRL)) != 0
-                if code == 27 && st.show_sponsor {
+                if code == 27 && st.wc_touch.is_popover_open() {
+                    _ := st.wc_touch.dismiss()
+                    dirty_ui = true
+                } else if code == 27 && st.show_sponsor {
                     st.show_sponsor = false
                     dirty_ui = true
                 } else if code == 27 || (has_cmd && (code == 113 || code == 81 || code == 119 || code == 87)) {
                     st.request_exit = true
                     <-
                 } else if has_cmd && (code == 99 || code == 67) {
-                    st.copied_msg = "Copied: XuOS v0.57.0 (" + sel_s(xu_target_arch() == 0, "arm64", "x86_64") + ") · " + st.loc + " · " + str(st.apps.len) + " xapps"
+                    st.copied_msg = "Copied: XuOS " + xdf.XU_OS_VERSION + " (" + sel_s(xu_target_arch() == 0, "arm64", "x86_64") + ") · " + st.loc + " · " + str(st.apps.len) + " xapps"
                     dirty_ui = true
                 } else if has_cmd && (code == 100 || code == 68) {
                     st.dark = !st.dark

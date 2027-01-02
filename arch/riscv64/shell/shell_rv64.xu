@@ -189,7 +189,7 @@ fn cmd_dispatch(buf *raw u8, len int) {
             cmd_help_filtered(((buf as usize) + usize(off)) as *raw u8, len - off)
         }
     } else if cmd_eq(buf, len, "uname") {
-        rv64hal.serial_puts("XUOS v0.83.2 riscv64\n")
+        rv64hal.serial_puts("XUOS v0.83.3 riscv64\n")
     } else if cmd_eq(buf, len, "ps") {
         rv64proc.rv64_sched_ps_dump()
     } else if cmd_eq(buf, len, "ifconfig") || cmd_eq(buf, len, "dhcp") || cmd_eq(buf, len, "ping") || cmd_prefix(buf, len, "ping ") {

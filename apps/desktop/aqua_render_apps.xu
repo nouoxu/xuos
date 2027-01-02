@@ -79,7 +79,7 @@ fn (d &AqDesktop) render_desktop_volumes(base *raw u32, fstack &font.FontStack, 
                 aq_draw_text_clipped(base, fstack, atl, tx + 0.8, f64(iy + 53) + 1.0, 12.0, 0x020617, 200, true, &nm, 0, 0, aq_w(), aq_h())
                 aq_draw_text_clipped(base, fstack, atl, tx, f64(iy + 53), 12.0, 0xFFFFFF, 255, true, &nm, 0, 0, aq_w(), aq_h())
             } else {
-                aq_draw_text_clipped(base, fstack, atl, tx, f64(iy + 53), 12.0, 0x111827, 255, true, &nm, 0, 0, aq_w(), aq_h())
+                aq_draw_text_clipped(base, fstack, atl, tx, f64(iy + 53), 12.0, XU_LIGHT_TEXT, 255, true, &nm, 0, 0, aq_w(), aq_h())
             }
         }
     }
@@ -133,9 +133,9 @@ fn (d $&AqDesktop) render_finder(base *raw u32, fstack &font.FontStack, atl $&fo
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 21, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[0].pinned, d.wins[0].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 0, &d.dock_sprites)
+    aq_draw_win_controls(base, wx, wy, ww, 21, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[0].pinned, d.wins[0].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 0, &d.dock_sprites, d.wc_touch.is_touch_mode() || d.wc_touch.is_popover_open())
 
-    btn_bg := aq_sel_i(d.dark_mode, 0x232030, 0xFFFFFF)
+    btn_bg := aq_sel_i(d.dark_mode, XU_DARK_ELEVATED, XU_LIGHT_SURFACE)
     can_back := d.nav_pos > 0
     can_fwd := d.nav_pos + 1 < d.nav_hist.len
     hov_bk := mx >= wx + side_w + 10 && mx <= wx + side_w + 34 && my >= wy + 9 && my <= wy + 33
@@ -256,7 +256,7 @@ fn (d $&AqDesktop) render_finder(base *raw u32, fstack &font.FontStack, atl $&fo
         h_es := mx >= int(es_x) && mx <= int(es_x + 42.0) && my >= wy + 44 && my <= wy + 64
         aq_fill_rrect(base, sv_x, f64(wy + 44), 48.0, 20.0, 5.0, aq_sel_i(h_sv, XU_SUCCESS, bar_col), 255)
         sv_lbl := aq_sel_s(is_mk, aq_tr(d.is_zh, "Create", "创建"), aq_tr(d.is_zh, "Save", "保存"))
-        aq_draw_text_clipped(base, fstack, atl, sv_x + 7.0, f64(wy + 47), 11.2, 0x0A090D, 255, true, &sv_lbl, int(sv_x), wy + 44, int(sv_x + 48.0), wy + 64)
+        aq_draw_text_clipped(base, fstack, atl, sv_x + 7.0, f64(wy + 47), 11.2, XU_DARK_CANVAS, 255, true, &sv_lbl, int(sv_x), wy + 44, int(sv_x + 48.0), wy + 64)
         aq_fill_rrect(base, es_x, f64(wy + 44), 42.0, 20.0, 5.0, aq_sel_i(h_es, XU_BRAND_500, btn_bg), 255)
         aq_stroke_rrect(base, es_x, f64(wy + 44), 42.0, 20.0, 5.0, 1.0, line_col, 230)
         es_lbl := "Esc"
@@ -410,13 +410,13 @@ fn (d $&AqDesktop) render_about_mac(base *raw u32, fstack &font.FontStack, atl $
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 18, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[1].pinned, d.wins[1].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 1, &d.dock_sprites)
+    aq_draw_win_controls(base, wx, wy, ww, 18, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[1].pinned, d.wins[1].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 1, &d.dock_sprites, d.wc_touch.is_touch_mode() || d.wc_touch.is_popover_open())
 
     hero := aq_tr(d.is_zh, "XUOS Hallmark", "XUOS 器铭 (Hallmark)")
     hw := aq_text_width(fstack, atl, 21.0, &hero)
     aq_draw_text_clipped(base, fstack, atl, cx - hw * 0.5, f64(wy + 138), 21.0, txt_pri, 255, true, &hero, wx, wy, wx + ww, wy + wh)
 
-    sub := aq_sel_s(aq_is_arm64(), "XU Cyber-Oracle  ·  XuOS v0.65.0 (XuCore AArch64)", "XU Cyber-Oracle  ·  XuOS v0.65.0 (XuCore + XNU)")
+    sub := aq_sel_s(aq_is_arm64(), "XU Cyber-Oracle  ·  XuOS v0.83.3 (XuCore AArch64)", "XU Cyber-Oracle  ·  XuOS v0.83.3 (XuCore + XNU)")
     sw := aq_text_width(fstack, atl, 12.2, &sub)
     aq_draw_text_clipped(base, fstack, atl, cx - sw * 0.5, f64(wy + 165), 12.2, txt_sec, 240, false, &sub, wx, wy, wx + ww, wy + wh)
 
@@ -446,7 +446,7 @@ fn (d $&AqDesktop) render_about_mac(base *raw u32, fstack &font.FontStack, atl $
         )
     }
     vals := [
-        "Xu v0.18.4 Native " + aq_arch_name(),
+        "Xu v0.21.13 Native " + aq_arch_name(),
         str(d.mem_tot_mb) + " MB (" + str(d.mem_tot_mb - d.mem_used_mb) + aq_tr(d.is_zh, " MB Free · WKdm)", " MB 可用 · WKdm)"),
         aq_sel_s(aq_is_arm64(), "CodeSign SHA-256 + Capability", "CodeSign SHA-256 + Seatbelt"),
         disk_val,
@@ -512,7 +512,7 @@ fn (d $&AqDesktop) render_terminal(base *raw u32, fstack &font.FontStack, atl $&
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 17, active, mx, my, true, d.win_ctrl_style, d.accent_bright(), d.wins[2].pinned, d.wins[2].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 2, &d.dock_sprites)
+    aq_draw_win_controls(base, wx, wy, ww, 17, active, mx, my, true, d.win_ctrl_style, d.accent_bright(), d.wins[2].pinned, d.wins[2].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 2, &d.dock_sprites, d.wc_touch.is_touch_mode() || d.wc_touch.is_popover_open())
 
     $ttl := aq_tr(d.is_zh, "Prompt — ", "令台 — ") + d.term_cwd
     if d.term_scroll > 0 { ttl = ttl + "  [Scroll -" + str(d.term_scroll) + "]" }
@@ -659,7 +659,7 @@ fn (d $&AqDesktop) render_activity_mon(base *raw u32, fstack &font.FontStack, at
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 19, active, mx, my, true, d.win_ctrl_style, d.accent_bright(), d.wins[3].pinned, d.wins[3].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 3, &d.dock_sprites)
+    aq_draw_win_controls(base, wx, wy, ww, 19, active, mx, my, true, d.win_ctrl_style, d.accent_bright(), d.wins[3].pinned, d.wins[3].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 3, &d.dock_sprites, d.wc_touch.is_touch_mode() || d.wc_touch.is_popover_open())
 
     seg_x0 := wx + ww - 306
     seg_lbls := [i18n_tr(&d.locale_code, "act.tab_cpu"), i18n_tr(&d.locale_code, "act.tab_mem"), i18n_tr(&d.locale_code, "act.tab_log")]
@@ -835,7 +835,7 @@ fn (d $&AqDesktop) render_xu_editor(base *raw u32, fstack &font.FontStack, atl $
         }
     }
 
-    aq_draw_win_controls(base, wx, wy, ww, 20, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[4].pinned, d.wins[4].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 4, &d.dock_sprites)
+    aq_draw_win_controls(base, wx, wy, ww, 20, active, mx, my, d.dark_mode, d.win_ctrl_style, d.accent_bright(), d.wins[4].pinned, d.wins[4].zoomed, d.win_ctrl_show_min, d.win_ctrl_show_max, d.win_ctrl_show_pin, 4, &d.dock_sprites, d.wc_touch.is_touch_mode() || d.wc_touch.is_popover_open())
 
     ed_lx := aq_win_ctrl_left_inset_for(20)
     is_xu_src := aq_ends_with(&d.ed_path, ".xu")
@@ -1166,9 +1166,9 @@ fn (d $&AqDesktop) render_settings_window(base *raw u32, fstack &font.FontStack,
     acc_b := d.accent_bright()
     dark := d.dark_mode
 
-    bg := aq_sel_i(dark, XU_DARK_SURFACE, XU_LIGHT_ELEVATED)
-    hdr_bg := aq_sel_i(dark, XU_DARK_ELEVATED, 0xF1F5F9)
-    card := aq_sel_i(dark, XU_DARK_ELEVATED, 0xFFFFFF)
+    bg := aq_sel_i(dark, XU_DARK_SURFACE, XU_LIGHT_SURFACE)
+    hdr_bg := aq_sel_i(dark, XU_DARK_ELEVATED, XU_LIGHT_ELEVATED)
+    card := aq_sel_i(dark, XU_DARK_ELEVATED, XU_LIGHT_SURFACE)
     fg := aq_sel_i(dark, XU_DARK_TEXT, XU_LIGHT_TEXT)
     sub := aq_sel_i(dark, XU_DARK_MUTED, XU_LIGHT_MUTED)
     bdr := aq_sel_i(dark, XU_DARK_BORDER, XU_LIGHT_BORDER)
@@ -1179,15 +1179,10 @@ fn (d $&AqDesktop) render_settings_window(base *raw u32, fstack &font.FontStack,
     aq_fill_rrect(base, f64(sx), f64(sy), f64(sw), 38.0, 15.0, hdr_bg, 252)
     aq_fill_rrect(base, f64(sx), f64(sy + 24), f64(sw), 14.0, 0.0, hdr_bg, 252)
     aq_fill_rrect(base, f64(sx), f64(sy + 38), f64(sw), 1.0, 0.0, bdr, 225)
-    aq_fill_rrect(base, f64(sx + 16), f64(sy + 1), f64(sw - 32), 2.0, 1.0, acc_b, 235)
 
-    aq_blit_rgba_sprite(base, &d.xu_menu_brand, 22, 22, sx + 14, sy + 8)
-    aq_text(base, fstack, atl, f64(sx + 44), f64(sy + 10), 13.4, fg, 255, true, aq_tr(d.is_zh, "System Settings · Desktop & Workspaces", "系统设置 · 桌面、Dock 与工作区"))
-
-    hov_cl := mx >= sx + sw - 32 && mx <= sx + sw - 10 && my >= sy + 8 && my <= sy + 30
-    aq_fill_rrect(base, f64(sx + sw - 32), f64(sy + 8), 22.0, 22.0, 5.5, aq_sel_i(hov_cl, XU_BRAND_500, card), 240)
-    aq_draw_seg(base, f64(sx + sw - 25), f64(sy + 15), f64(sx + sw - 17), f64(sy + 23), 1.5, aq_sel_i(hov_cl, 0xFFFFFF, fg), 245)
-    aq_draw_seg(base, f64(sx + sw - 17), f64(sy + 15), f64(sx + sw - 25), f64(sy + 23), 1.5, aq_sel_i(hov_cl, 0xFFFFFF, fg), 245)
+    hov_cl := widgets.modal_close_hit_ex(sx + 8, sy + 8, mx, my, d.wc_touch.is_touch_mode())
+    widgets.paint_modal_close_touch_argb_ptr(base, aq_w(), aq_h(), aq_w(), 1, sx + 8, sy + 8, dark, hov_cl, d.wc_touch.is_touch_mode())
+    aq_text(base, fstack, atl, f64(sx + 38), f64(sy + 10), 13.4, fg, 255, true, aq_tr(d.is_zh, "System Settings · Desktop & Workspaces", "系统设置 · 桌面、Dock 与工作区"))
 
     aq_fill_rrect(base, f64(sx + 162), f64(sy + 39), 1.0, f64(sh - 39), 0.0, bdr, 210)
     tab_names := [
@@ -1224,7 +1219,7 @@ fn (d $&AqDesktop) render_settings_window(base *raw u32, fstack &font.FontStack,
             aq_fill_rrect(base, f64(tx), f64(py + 28), 218.0, 46.0, 10.0, card, 240)
             aq_stroke_rrect(base, f64(tx), f64(py + 28), 218.0, 46.0, 10.0, aq_sel_f(is_sel, 1.8, 1.0), aq_sel_i(is_sel, acc_b, bdr), 235)
             aq_text(base, fstack, atl, f64(tx + 12), f64(py + 35), 12.2, fg, 255, true, aq_sel_s(ti == 0, aq_tr(d.is_zh, "Obsidian Dark", "暗夜曜石 (Dark)"), aq_tr(d.is_zh, "Paper White", "宣纸钛白 (Light)")))
-            aq_text(base, fstack, atl, f64(tx + 12), f64(py + 53), 10.8, sub, 230, false, aq_sel_s(ti == 0, "#0B0A0F", "#FAF9F6"))
+            aq_text(base, fstack, atl, f64(tx + 12), f64(py + 53), 10.8, sub, 230, false, aq_sel_s(ti == 0, "#09090B", "#FAFAFA"))
         }
         // Accent Color
         aq_fill_rrect(base, f64(px), f64(py + 86), f64(pw), 54.0, 10.0, card, 236)
@@ -1273,6 +1268,19 @@ fn (d $&AqDesktop) render_settings_window(base *raw u32, fstack &font.FontStack,
             aq_stroke_rrect(base, f64(ox), f64(py + 270), 98.0, 28.0, 7.0, 1.0, aq_sel_i(on, opt_col[oi], bdr), 210)
             aq_fill_rrect(base, f64(ox + 10), f64(py + 280), 8.0, 8.0, 2.0, aq_sel_i(on, opt_col[oi], 0x64748B), 255)
             aq_text(base, fstack, atl, f64(ox + 24), f64(py + 277), 11.2, aq_sel_i(on, 0xFFFFFF, fg), 255, on, opt_lbl[oi])
+        }
+        // Input Mode (auto / mouse / touch) for Scheme 1 Touch-Safe Window Controls
+        aq_fill_rrect(base, f64(px), f64(py + 318), f64(pw), 44.0, 10.0, card, 236)
+        aq_stroke_rrect(base, f64(px), f64(py + 318), f64(pw), 44.0, 10.0, 1.0, bdr, 180)
+        aq_text(base, fstack, atl, f64(px + 12), f64(py + 332), 11.6, fg, 255, true, aq_tr(d.is_zh, "Input Mode", "输入模式"))
+        im_lbls := [aq_tr(d.is_zh, "Auto", "自动"), aq_tr(d.is_zh, "Mouse", "鼠标"), aq_tr(d.is_zh, "Touch", "触摸")]
+        im_vals := ["auto", "mouse", "touch"]
+        for ii in 0:3 {
+            ox := opt_xs[ii]
+            sel_im := d.win_input_mode == im_vals[ii]
+            aq_fill_rrect(base, f64(ox), f64(py + 326), 98.0, 28.0, 7.0, aq_sel_i(sel_im, acc_r, bg), aq_sel_i(sel_im, 235, 235))
+            aq_stroke_rrect(base, f64(ox), f64(py + 326), 98.0, 28.0, 7.0, 1.0, aq_sel_i(sel_im, acc_b, bdr), 210)
+            aq_text(base, fstack, atl, f64(ox + 28), f64(py + 333), 11.2, aq_sel_i(sel_im, 0xFFFFFF, fg), 255, sel_im, im_lbls[ii])
         }
     } else if d.settings_tab == 1 {
         aq_text(base, fstack, atl, f64(px), f64(py), 13.8, fg, 255, true, aq_tr(d.is_zh, "Left Dock Behavior & Reorder", "左侧 Dock 行为与拖拽排序"))
@@ -1641,8 +1649,8 @@ fn (d $&AqDesktop) render_auth_modal(base *raw u32, fstack &font.FontStack, atl 
         l0 = aq_tr(d.is_zh, "Admin Username", "管理员账户名")
         l1 = aq_tr(d.is_zh, "Admin Password", "管理员密码")
     }
-    cl_hov := mx >= cx + 14 && mx <= cx + 36 && my >= cy + 14 && my <= cy + 36
-    widgets.paint_modal_close_argb_ptr(base, aq_w(), aq_h(), aq_w(), 1, cx + 14, cy + 14, dark, cl_hov)
+    cl_hov := widgets.modal_close_hit_ex(cx + 14, cy + 14, mx, my, d.wc_touch.is_touch_mode())
+    widgets.paint_modal_close_touch_argb_ptr(base, aq_w(), aq_h(), aq_w(), 1, cx + 14, cy + 14, dark, cl_hov, d.wc_touch.is_touch_mode())
     aq_text(base, fstack, atl, f64(cx + 44), f64(cy + 18), 14.0, fg, 255, true, title)
 
     // Field 0

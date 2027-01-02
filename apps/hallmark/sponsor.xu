@@ -2,6 +2,7 @@
 
 #image/png
 #ui/font
+#ui/widgets
 #xuos/xdf
 
 struct SponsorQr {
@@ -67,30 +68,38 @@ fn blit_qr_scaled(base *raw u32, qr &SponsorQr, dx int, dy int, dw int, dh int) 
     }
 }
 
-fn render_sponsor_overlay(base *raw u32, st &HallmarkState, fstack &font.FontStack, atl $&font.GlyphAtlas) {
-    fill_rect(base, 0, 0, hmk_w(), hmk_h(), 0x000000, 160)
+fn render_sponsor_overlay(base *raw u32, st &HallmarkState, th &xdf.XuTheme, fstack &font.FontStack, atl $&font.GlyphAtlas, cursor_x int, cursor_y int) {
+    sw := hmk_w()
+    sh := hmk_h()
+    fill_rect(base, 0, 0, sw, sh, 0x000000, sel_i(th.dark, 160, 108))
     mw := 400
     mh := 496
-    mx := (hmk_w() - mw) / 2
-    my := (hmk_h() - mh) / 2
-    elev := sel_i(st.dark, xdf.XU_DARK_ELEVATED, xdf.XU_LIGHT_ELEVATED)
-    fg := sel_i(st.dark, xdf.XU_DARK_TEXT, xdf.XU_LIGHT_TEXT)
-    fill_rect(base, mx, my, mw, mh, elev, 255)
-    stroke_rect(base, mx, my, mw, mh, 0xD97706, 255)
-    fill_rect(base, mx + 20, my + 18, mw - 40, 36, 0xD97706, 255)
-    draw_text(base, fstack, atl, f64(mx + 34), f64(my + 27), 13.5, 0xFFFFFF, 255, true, "赞赏支持 · 锐派 (RipeTap)", mx + 24, my + 18, mx + mw - 24, my + 54)
+    mx := (sw - mw) / 2
+    my := (sh - mh) / 2
+    xdf.fill_rrect_clipped(base, sw, sw, sh, mx, my + 6, mw, mh, th.radius_lg, 0x000000, sel_i(th.dark, 110, 40))
+    xdf.fill_rrect_clipped(base, sw, sw, sh, mx, my, mw, mh, th.radius_lg, th.surface, 255)
+    xdf.stroke_rrect_clipped(base, sw, sw, sh, mx, my, mw, mh, th.radius_lg, th.border, 255)
+    fill_rect(base, mx + 1, my + 46, mw - 2, 1, th.border, 255)
+    cl_hov := widgets.modal_close_hit_ex(mx + 12, my + 12, cursor_x, cursor_y, st.wc_touch.is_touch_mode())
+    widgets.paint_modal_close_touch_argb_ptr(base, sw, sh, sw, 1, mx + 12, my + 12, th.dark, cl_hov, st.wc_touch.is_touch_mode())
+    lidx := hallmark_lang_idx(&st.loc)
+    hdr_lbl := sel_s(lidx == 1, "赞赏支持 · 锐派 (RipeTap)", sel_s(lidx == 2, "スポンサー · RipeTap", "Sponsor · RipeTap"))
+    draw_text(base, fstack, atl, f64(mx + 44), f64(my + 15), 13.5, th.text, 255, true, hdr_lbl, mx + 42, my + 8, mx + mw - 16, my + 42)
     qbox := 268
     qx := mx + (mw - qbox) / 2
     qy := my + 68
-    fill_rect(base, qx, qy, qbox, qbox, 0xFFFFFF, 255)
+    xdf.fill_rrect_clipped(base, sw, sw, sh, qx, qy, qbox, qbox, th.radius_md, 0xFFFFFF, 255)
+    xdf.stroke_rrect_clipped(base, sw, sw, sh, qx, qy, qbox, qbox, th.radius_md, th.border, 255)
     if st.sponsor.w > 0 {
         blit_qr_scaled(base, &st.sponsor, qx + 8, qy + 8, qbox - 16, qbox - 16)
     } else {
         draw_text(base, fstack, atl, f64(qx + 42), f64(qy + 124), 12.0, 0x334155, 255, false, "/etc/xu/sponsor_qr.png", qx + 12, qy, qx + qbox - 12, qy + qbox)
     }
-    draw_text(base, fstack, atl, f64(mx + 44), f64(qy + qbox + 14), 12.4, fg, 255, false, "“如果能得您的支持，我们会更加努力”", mx + 12, qy + qbox + 8, mx + mw - 12, qy + qbox + 38)
-    draw_text(base, fstack, atl, f64(mx + 74), f64(qy + qbox + 42), 11.4, 0xF59E0B, 255, false, "锐派 的赞赏码 · nouoxu@gmail.com", mx + 12, qy + qbox + 36, mx + mw - 12, qy + qbox + 66)
-    draw_text(base, fstack, atl, f64(mx + 44), f64(qy + qbox + 66), 11.2, 0x38BDF8, 255, false, "International Ko-fi: https://ko-fi.com/ripetap", mx + 12, qy + qbox + 60, mx + mw - 12, qy + qbox + 88)
-    fill_rect(base, mx + mw - 110, my + mh - 50, 88, 32, 0xD97706, 255)
-    draw_text(base, fstack, atl, f64(mx + mw - 84), f64(my + mh - 42), 12.2, 0xFFFFFF, 255, true, "关闭", mx + mw - 110, my + mh - 50, mx + mw - 22, my + mh - 18)
+    sub_lbl := sel_s(lidx == 1, "如果能得您的支持，我们会更加努力", sel_s(lidx == 2, "皆様のご支援に感謝いたします", "Thank you for supporting Xu & XuOS"))
+    draw_text(base, fstack, atl, f64(mx + 44), f64(qy + qbox + 16), 12.2, th.text, 255, false, sub_lbl, mx + 12, qy + qbox + 10, mx + mw - 12, qy + qbox + 40)
+    draw_text(base, fstack, atl, f64(mx + 74), f64(qy + qbox + 42), 11.4, th.muted, 255, false, "RipeTap · nouoxu@gmail.com", mx + 12, qy + qbox + 36, mx + mw - 12, qy + qbox + 66)
+    draw_text(base, fstack, atl, f64(mx + 44), f64(qy + qbox + 66), 11.2, th.info, 255, false, "Ko-fi: https://ko-fi.com/ripetap", mx + 12, qy + qbox + 60, mx + mw - 12, qy + qbox + 88)
+    btn_lbl := sel_s(lidx == 1, "关闭", sel_s(lidx == 2, "閉じる", "Close"))
+    h_btn := cursor_x >= mx + mw - 110 && cursor_x < mx + mw - 22 && cursor_y >= my + mh - 50 && cursor_y < my + mh - 18
+    xdf.draw_button(base, sw, sh, th, fstack, atl, mx + mw - 110, my + mh - 50, 88, 32, btn_lbl, xdf.BTN_PRIMARY, h_btn, false)
 }

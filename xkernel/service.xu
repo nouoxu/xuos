@@ -7,7 +7,6 @@ $freestanding
 // and least-privilege `XAPP_CAP_*` ACL enforcement.
 // Lock ordering invariant: never hold `g_svc_lock` across `channel.xu` calls.
 
-#core/mem
 #core/sync
 
 pub const SVC_NAME_MAX = 48
@@ -65,7 +64,7 @@ pub fn svc_subsystem_reset() {
     base := xsvc_base()
     if (base as usize) == usize(0) { << }
     unsafe {
-        mem.memset(base as *raw u8, u8(0), int(sizeof([SVC_MAX]ServiceSlot)))
+        raw_zero(base as *raw u8, int(sizeof([SVC_MAX]ServiceSlot)))
         g_svc_lock = sync.irq_spinlock_new()
         g_svc_active_count = u32(0)
         g_svc_active_profile = SURFACE_PROFILE_DESKTOP
@@ -99,11 +98,9 @@ fn svc_name_valid(name_ptr *raw u8, name_len int) bool {
     }
     $i := 0
     while i < name_len {
-        unsafe {
-            c := *(((name_ptr as usize) + usize(i)) as *raw u8)
-            if c < u8(0x21) || c > u8(0x7E) {
-                << false
-            }
+        c := raw_rd8(name_ptr, i)
+        if c < u8(0x21) || c > u8(0x7E) {
+            << false
         }
         i += 1
     }
@@ -117,7 +114,7 @@ fn svc_name_match_slot(slot int, name_ptr *raw u8, name_len int) bool {
         }
         $i := 0
         while i < name_len {
-            if (*svc_slot(slot)).name[i] != *(((name_ptr as usize) + usize(i)) as *raw u8) {
+            if (*svc_slot(slot)).name[i] != raw_rd8(name_ptr, i) {
                 << false
             }
             i += 1
@@ -151,11 +148,9 @@ pub fn svc_register_raw(name_ptr *raw u8, name_len int, owner_pid u32, owner_ht_
 
     $ep_srv := u32(0)
     $ep_reg := u32(0)
-    unsafe {
-        crc := chan_create_pair_raw(($&ep_srv) as *raw u32, ($&ep_reg) as *raw u32)
-        if crc != KERR_OK {
-            << crc
-        }
+    crc := chan_create_pair_raw(($&ep_srv) as *raw u32, ($&ep_reg) as *raw u32)
+    if crc != KERR_OK {
+        << crc
     }
 
     $reg_err := KERR_OK
@@ -177,7 +172,7 @@ pub fn svc_register_raw(name_ptr *raw u8, name_len int, owner_pid u32, owner_ht_
                 if slot < 0 {
                     reg_err = KERR_NO_SPACE
                 } else {
-                    mem.memset(svc_slot(slot) as *raw u8, u8(0), int(sizeof(ServiceSlot)))
+                    raw_zero(svc_slot(slot) as *raw u8, int(sizeof(ServiceSlot)))
                     (*svc_slot(slot)).active = SVC_STATE_ACTIVE
                     (*svc_slot(slot)).name_len = u8(name_len)
                     (*svc_slot(slot)).owner_pid = owner_pid
@@ -187,11 +182,7 @@ pub fn svc_register_raw(name_ptr *raw u8, name_len int, owner_pid u32, owner_ht_
                     (*svc_slot(slot)).req_caps = req_caps
                     (*svc_slot(slot)).connects = u32(0)
                     sname_base := (svc_slot(slot) as usize) + usize(offsetof(ServiceSlot, name))
-                    $k := 0
-                    while k < name_len {
-                        *((sname_base + usize(k)) as *raw u8) = *(((name_ptr as usize) + usize(k)) as *raw u8)
-                        k += 1
-                    }
+                    raw_copy(sname_base as *raw u8, name_ptr, name_len)
                     g_svc_active_count += u32(1)
                 }
             }
@@ -202,9 +193,7 @@ pub fn svc_register_raw(name_ptr *raw u8, name_len int, owner_pid u32, owner_ht_
         chan_release_ep(ep_reg)
         << reg_err
     }
-    unsafe {
-        *out_accept_ep = ep_srv
-    }
+    raw_wr_u32(out_accept_ep, ep_srv)
     << KERR_OK
 }
 
@@ -239,7 +228,7 @@ pub fn svc_connect_raw(name_ptr *raw u8, name_len int, tag u32,
             } else {
                 rep := (*svc_slot(slot)).reg_ep_id
                 if rep == u32(0) || !chan_retain_ep(rep) {
-                    mem.memset(svc_slot(slot) as *raw u8, u8(0), int(sizeof(ServiceSlot)))
+                    raw_zero(svc_slot(slot) as *raw u8, int(sizeof(ServiceSlot)))
                     if g_svc_active_count > u32(0) {
                         g_svc_active_count -= u32(1)
                     }
@@ -261,12 +250,10 @@ pub fn svc_connect_raw(name_ptr *raw u8, name_len int, tag u32,
 
     $ep_cli := u32(0)
     $ep_peer := u32(0)
-    unsafe {
-        crc := chan_create_pair_raw(($&ep_cli) as *raw u32, ($&ep_peer) as *raw u32)
-        if crc != KERR_OK {
-            chan_release_ep(reg_ep)
-            << crc
-        }
+    crc := chan_create_pair_raw(($&ep_cli) as *raw u32, ($&ep_peer) as *raw u32)
+    if crc != KERR_OK {
+        chan_release_ep(reg_ep)
+        << crc
     }
 
     $meta := [48]u8{}
@@ -274,13 +261,7 @@ pub fn svc_connect_raw(name_ptr *raw u8, name_len int, tag u32,
     if (caller_id as usize) != usize(0) && caller_id_len > 0 {
         $ml := caller_id_len
         if ml > 47 { ml = 47 }
-        $mi := 0
-        while mi < ml {
-            unsafe {
-                meta[mi] = *(((caller_id as usize) + usize(mi)) as *raw u8)
-            }
-            mi += 1
-        }
+        raw_copy(($&meta[0]) as *raw u8, caller_id, ml)
         meta_len = ml
     } else {
         def_id := "xuos.client"
@@ -295,10 +276,7 @@ pub fn svc_connect_raw(name_ptr *raw u8, name_len int, tag u32,
         eff_tag = SVC_CONN_DEFAULT_TAG
     }
 
-    $send_rc := KERR_OK
-    unsafe {
-        send_rc = chan_send_cap_raw(reg_ep, eff_tag, ($&meta[0]) as *raw u8, meta_len, OBJ_CHANNEL, RIGHT_ALL, ep_peer)
-    }
+    send_rc := chan_send_cap_raw(reg_ep, eff_tag, ($&meta[0]) as *raw u8, meta_len, OBJ_CHANNEL, RIGHT_ALL, ep_peer)
     chan_release_ep(reg_ep)
 
     if send_rc != KERR_OK {
@@ -313,7 +291,7 @@ pub fn svc_connect_raw(name_ptr *raw u8, name_len int, tag u32,
                        (*svc_slot(slot_idx)).active != u8(0) &&
                        (*svc_slot(slot_idx)).reg_ep_id == reg_ep {
                         drop_reg_ep = (*svc_slot(slot_idx)).reg_ep_id
-                        mem.memset(svc_slot(slot_idx) as *raw u8, u8(0), int(sizeof(ServiceSlot)))
+                        raw_zero(svc_slot(slot_idx) as *raw u8, int(sizeof(ServiceSlot)))
                         if g_svc_active_count > u32(0) {
                             g_svc_active_count -= u32(1)
                         }
@@ -337,8 +315,8 @@ pub fn svc_connect_raw(name_ptr *raw u8, name_len int, tag u32,
                 (*svc_slot(slot_idx)).connects += u32(1)
             }
         }
-        *out_cli_ep = ep_cli
     }
+    raw_wr_u32(out_cli_ep, ep_cli)
     << KERR_OK
 }
 
@@ -363,7 +341,7 @@ pub fn svc_unregister_raw(name_ptr *raw u8, name_len int, caller_pid u32, caller
                     err = KERR_ACCESS_DENIED
                 } else {
                     ep_to_drop = (*svc_slot(slot)).reg_ep_id
-                    mem.memset(svc_slot(slot) as *raw u8, u8(0), int(sizeof(ServiceSlot)))
+                    raw_zero(svc_slot(slot) as *raw u8, int(sizeof(ServiceSlot)))
                     if g_svc_active_count > u32(0) {
                         g_svc_active_count -= u32(1)
                     }
@@ -399,7 +377,7 @@ fn svc_unregister_matching(match_by_pid bool, match_id u32) int {
                             drops[dcnt] = (*svc_slot(i)).reg_ep_id
                             dcnt += 1
                         }
-                        mem.memset(svc_slot(i) as *raw u8, u8(0), int(sizeof(ServiceSlot)))
+                        raw_zero(svc_slot(i) as *raw u8, int(sizeof(ServiceSlot)))
                         if g_svc_active_count > u32(0) {
                             g_svc_active_count -= u32(1)
                         }

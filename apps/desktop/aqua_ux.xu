@@ -6,6 +6,7 @@
 #strings
 #time
 #ui/font
+#ui/widgets
 #xuos/xdf
 
 pub fn (d $&AqDesktop) invalidate_scene() {
@@ -418,6 +419,9 @@ pub fn aq_discover_xapps(file_paths &[]string) []string {
 pub fn (d $&AqDesktop) set_locale(raw_tag string) {
     tag := i18n_normalize_locale(&raw_tag)
     _ := locale_native_set(&tag)
+    if xu_target_os() == 6 {
+        _ := aq_try_write_ok("/tmp/user_locale.conf", tag + "\n")
+    }
     d.locale_code = tag + ""
     d.is_zh = tag == "zh-CN"
     d.locale_changed = true
@@ -660,8 +664,13 @@ pub fn (d $&AqDesktop) sync_child_ipc_reply() {
 }
 
 pub fn (d $&AqDesktop) sync_child_ipc_reply_for(app_kind string) {
-    if xu_target_os() != 6 { << }
+    if xu_target_os() != 6 || aq_async_wm_is_enabled() { << }
     reply := xapp_native_last_reply()
+    if reply.len == 0 { << }
+    d.apply_child_ipc_reply_str(app_kind, reply)
+}
+
+pub fn (d $&AqDesktop) apply_child_ipc_reply_str(app_kind string, reply string) {
     if reply.len == 0 { << }
     is_browser := app_kind == "browser"
     kvs := strings.split(&reply, ";")
@@ -967,6 +976,7 @@ pub fn (d $&AqDesktop) save_desktop_prefs() {
             "winctrl_min=" + aq_sel_s(d.win_ctrl_show_min, "1", "0") + "\n" +
             "winctrl_max=" + aq_sel_s(d.win_ctrl_show_max, "1", "0") + "\n" +
             "winctrl_pin=" + aq_sel_s(d.win_ctrl_show_pin, "1", "0") + "\n" +
+            "input_mode=" + d.win_input_mode + "\n" +
             "dock_mode=" + str(d.dock_mode) + "\n" +
             "dock_size=" + str(d.dock_size) + "\n" +
             "dock_mag=" + aq_sel_s(d.dock_magnify, "1", "0") + "\n" +
@@ -997,6 +1007,7 @@ fn apply_system_xun_desktop_defaults(d $&AqDesktop, path &string, need_wp $&bool
         k := strings.trim_space(&tr[0:col])
         $v := strings.trim_space(&tr[col + 1 : tr.len])
         if aq_starts_with(&v, "!b ") { v = strings.trim_space(&v[3:v.len]) }
+        if v.len >= 2 && (v[0] & 255) == 34 && (v[v.len - 1] & 255) == 34 { v = v[1 : v.len - 1] }
         if k == "theme" {
             if v == "light" && d.dark_mode {
                 d.dark_mode = false
@@ -1005,12 +1016,19 @@ fn apply_system_xun_desktop_defaults(d $&AqDesktop, path &string, need_wp $&bool
                 d.dark_mode = true
                 *need_wp = true
             }
+        } else if k == "accent" {
+            parsed := xdf.xu_parse_hex_rgb(&v, -1)
+            if parsed >= 0 { d.custom_accent_rgb = parsed }
         } else if k == "window_controls_min" {
             d.win_ctrl_show_min = v == "true" || v == "1"
         } else if k == "window_controls_max" {
             d.win_ctrl_show_max = v == "true" || v == "1"
         } else if k == "window_controls_pin" {
             d.win_ctrl_show_pin = v == "true" || v == "1"
+        } else if k == "input_mode" {
+            im := widgets.parse_window_input_mode(&v)
+            d.win_input_mode = aq_sel_s(im == widgets.WIN_INPUT_TOUCH, "touch", aq_sel_s(im == widgets.WIN_INPUT_MOUSE, "mouse", "auto"))
+            d.wc_touch.set_input_mode(im)
         }
     }
 }
@@ -1025,6 +1043,12 @@ pub fn (d $&AqDesktop) load_desktop_prefs() {
     apply_system_xun_desktop_defaults(d, &p_tmp, $&need_wp)
     raw := try_read("/tmp/desktop.conf", "")
     if raw.len == 0 {
+        e_im := os.getenv("XU_INPUT_MODE")
+        if e_im.len > 0 {
+            im := widgets.parse_window_input_mode(&e_im)
+            d.win_input_mode = aq_sel_s(im == widgets.WIN_INPUT_TOUCH, "touch", aq_sel_s(im == widgets.WIN_INPUT_MOUSE, "mouse", "auto"))
+            d.wc_touch.set_input_mode(im)
+        }
         if need_wp { d.wp_pixels = aq_build_wallpaper_mode(d.wp_theme, d.dark_mode) }
         <<
     }
@@ -1056,6 +1080,10 @@ pub fn (d $&AqDesktop) load_desktop_prefs() {
                 d.win_ctrl_show_max = v == "1"
             } else if k == "winctrl_pin" {
                 d.win_ctrl_show_pin = v == "1"
+            } else if k == "input_mode" {
+                im := widgets.parse_window_input_mode(&v)
+                d.win_input_mode = aq_sel_s(im == widgets.WIN_INPUT_TOUCH, "touch", aq_sel_s(im == widgets.WIN_INPUT_MOUSE, "mouse", "auto"))
+                d.wc_touch.set_input_mode(im)
             } else if k == "dock_mode" {
                 d.dock_mode = aq_clamp_i(aq_parse_int(&v), 0, 2)
                 d.dock_revealed = d.dock_mode == 2
@@ -1141,7 +1169,7 @@ pub fn (d $&AqDesktop) switch_workspace(target_ws int, from_key bool) {
         }
         d.active_ws = tws
         for wi in 0:AQ_NUM_WINS {
-            d.wins[wi].vis = d.ws_vis_saved[new_base + wi]
+            d.wins[wi].vis = aq_sel_i(xu_target_os() == 6, 0, d.ws_vis_saved[new_base + wi])
         }
         d.show_desktop_active = false
         d.show_desktop_mask = 0
@@ -1214,7 +1242,58 @@ pub fn (d $&AqDesktop) launch_xuos_assets(mode string) {
     d.invalidate_scene()
 }
 
+pub fn (d $&AqDesktop) dock_click_xuos_app(app_id int) {
+    thm := aq_sel_s(d.dark_mode, "dark", "light")
+    $bundle := ""
+    $key := ""
+    $msg := ""
+    if app_id == 0 {
+        bundle = "/apps/XuFolio.xapp"
+        key = "folio"
+        msg = "theme=" + thm + ";sect=" + str(d.finder_sect)
+    } else if app_id == 1 {
+        bundle = "/apps/XuBrowser.xapp"
+        key = "browser"
+        msg = "theme=" + thm + ";url=horizon://home" + aq_ipc_clip_arg(&d.ed_clip)
+    } else if app_id == 2 {
+        bundle = "/apps/XuPrompt.xapp"
+        key = "prompt"
+        cwd_p := aq_sel_s(d.term_cwd.len > 0, d.term_cwd + "", "/tmp")
+        msg = "theme=" + thm + ";cwd=" + cwd_p + aq_ipc_clip_arg(&d.ed_clip)
+    } else if app_id == 3 {
+        bundle = "/apps/XuForge.xapp"
+        key = "forge"
+        fp := aq_sel_s(d.ed_path.len > 0, d.ed_path + "", "/tmp/hello.xu")
+        msg = "theme=" + thm + ";path=" + fp + aq_ipc_clip_arg(&d.ed_clip)
+    } else if app_id == 4 {
+        bundle = "/apps/XuScope.xapp"
+        key = "scope"
+        msg = "theme=" + thm + ";tab=" + str(d.act_tab)
+    } else if app_id == 5 {
+        bundle = "/apps/XuHallmark.xapp"
+        key = "hallmark"
+        msg = "theme=" + thm + ";wp=" + str(d.wp_theme)
+    } else if app_id == 6 {
+        bundle = "/apps/XuAssets.xapp"
+        key = "assets"
+        msg = "theme=" + thm + ";mode=store"
+    } else if app_id == 7 {
+        bundle = "/apps/XuInstaller.xapp"
+        key = "installer"
+        msg = ""
+    } else {
+        <<
+    }
+    if msg.len > 128 { msg = msg[0:128] }
+    _ := aq_xapp_launch_or_activate(&bundle, &key, &msg, true)
+    d.invalidate_scene()
+}
+
 pub fn (d $&AqDesktop) activate_dock_app(app_id int) {
+    if xu_target_os() == 6 && aq_async_wm_is_enabled() && app_id >= 0 && app_id <= 7 {
+        d.dock_click_xuos_app(app_id)
+        <<
+    }
     if app_id == 0 { d.toggle_dock_win(0) }
     else if app_id == 1 { d.browser_open_url("", false) }
     else if app_id == 2 { d.toggle_dock_win(2) }
@@ -1261,6 +1340,13 @@ pub fn (d $&AqDesktop) reset_dock_order() {
 }
 
 pub fn (d $&AqDesktop) toggle_show_desktop() {
+    if xu_target_os() == 6 {
+        d.show_desktop_active = false
+        d.show_desktop_mask = 0
+        d.focus_desk()
+        d.invalidate_scene()
+        <<
+    }
     if !d.show_desktop_active {
         $mask := 0
         for wi in 0:AQ_NUM_WINS {
@@ -1498,7 +1584,7 @@ pub fn (d $&AqDesktop) handle_auth_modal_click(mx int, my int) bool {
             }
         }
     }
-    if (mx >= cx + 14 && mx <= cx + 36 && my >= cy + 14 && my <= cy + 36) ||
+    if widgets.modal_close_hit_ex(cx + 14, cy + 14, mx, my, d.wc_touch.is_touch_mode()) ||
        (mx >= cx + mw - 188 && mx <= cx + mw - 108 && my >= cy + mh - 46 && my <= cy + mh - 16) {
         d.auth_modal_mode = 0
         d.auth_input_a = ""
@@ -1516,6 +1602,10 @@ pub fn (d $&AqDesktop) handle_auth_modal_click(mx int, my int) bool {
 }
 
 pub fn (d $&AqDesktop) open_settings_window(tab int) {
+    if xu_target_os() == 6 && tab == 0 {
+        d.launch_xuos_assets("settings")
+        <<
+    }
     if tab >= 0 && tab < 8 { d.settings_tab = tab }
     if d.settings_tab == 6 {
         d.refresh_exec_guard()
@@ -1539,7 +1629,7 @@ pub fn (d $&AqDesktop) handle_settings_click(mx int, my int) bool {
     if mx < sx || mx > sx + sw || my < sy || my > sy + sh {
         << false
     }
-    if mx >= sx + sw - 32 && mx <= sx + sw - 10 && my >= sy + 8 && my <= sy + 30 {
+    if widgets.modal_close_hit_ex(sx + 8, sy + 8, mx, my, d.wc_touch.is_touch_mode()) {
         d.settings_open = false
         d.settings_drag = false
         d.invalidate_scene()
@@ -1579,6 +1669,7 @@ pub fn (d $&AqDesktop) handle_settings_click(mx int, my int) bool {
                 ax := px + 12 + ai * 142
                 if mx >= ax && mx <= ax + 132 {
                     d.accent_idx = ai
+                    d.custom_accent_rgb = -1
                     d.save_desktop_prefs()
                     d.invalidate_scene()
                     <-
@@ -1613,6 +1704,23 @@ pub fn (d $&AqDesktop) handle_settings_click(mx int, my int) bool {
                 d.invalidate_scene()
             } else if mx >= px + 344 && mx <= px + 442 {
                 d.win_ctrl_show_pin = !d.win_ctrl_show_pin
+                d.save_desktop_prefs()
+                d.invalidate_scene()
+            }
+        } else if my >= py + 324 && my <= py + 354 {
+            if mx >= px + 132 && mx <= px + 230 {
+                d.win_input_mode = "auto"
+                d.wc_touch.set_input_mode(widgets.WIN_INPUT_AUTO)
+                d.save_desktop_prefs()
+                d.invalidate_scene()
+            } else if mx >= px + 238 && mx <= px + 336 {
+                d.win_input_mode = "mouse"
+                d.wc_touch.set_input_mode(widgets.WIN_INPUT_MOUSE)
+                d.save_desktop_prefs()
+                d.invalidate_scene()
+            } else if mx >= px + 344 && mx <= px + 442 {
+                d.win_input_mode = "touch"
+                d.wc_touch.set_input_mode(widgets.WIN_INPUT_TOUCH)
                 d.save_desktop_prefs()
                 d.invalidate_scene()
             }
@@ -2301,7 +2409,7 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
     else if is_macos { abi_tag = "macOS " + aq_arch_name() + " Mach-O" }
 
     $tlines := []string{}
-    tlines.push("XUOS v0.65.0 Prompt · XuCore Native Shell (" + aq_arch_name() + ")")
+    tlines.push("XUOS v0.83.3 Prompt · XuCore Native Shell (" + aq_arch_name() + ")")
     tlines.push("Commands: help, ls, cat, df, ps, xu check/build/run <file.xu>, clear")
 
     $thist := []string{}
@@ -2376,12 +2484,17 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
         term_click_my: 0,
         wp_theme: 0,
         accent_idx: 0,
+        custom_accent_rgb: -1,
         win_ctrl_style: 0,
         win_ctrl_show_min: true,
         win_ctrl_show_max: true,
         win_ctrl_show_pin: true,
-        dock_mode: 0,
-        dock_revealed: false,
+        win_input_mode: "auto",
+        wc_touch: widgets.window_control_touch_state_new(widgets.WIN_INPUT_AUTO),
+        wc_pop_win: -1,
+        wc_last_hov_win: -1,
+        dock_mode: aq_sel_i(xu_target_os() == 6, 2, 0),
+        dock_revealed: xu_target_os() == 6,
         dock_size: 1,
         dock_magnify: true,
         dock_reorder: true,
@@ -2612,6 +2725,7 @@ pub fn aq_desktop_new(is_macos bool) AqDesktop {
 }
 
 pub fn (d &AqDesktop) top_win() int {
+    if xu_target_os() == 6 { << -1 }
     $i := d.win_order.len - 1
     while i >= 0 {
         wid := d.win_order[i]
@@ -2800,6 +2914,32 @@ pub fn (d $&AqDesktop) open_selected_desktop_icons(primary int) {
 }
 
 pub fn (d $&AqDesktop) toggle_dock_win(wid int) {
+    if xu_target_os() == 6 && aq_async_wm_is_enabled() {
+        if wid == 0 {
+            d.dock_click_xuos_app(0)
+            <<
+        }
+        if wid == 1 {
+            d.dock_click_xuos_app(5)
+            <<
+        }
+        if wid == 2 {
+            d.dock_click_xuos_app(2)
+            <<
+        }
+        if wid == 3 {
+            d.dock_click_xuos_app(4)
+            <<
+        }
+        if wid == 4 {
+            d.dock_click_xuos_app(3)
+            <<
+        }
+        if wid == 5 {
+            d.dock_click_xuos_app(1)
+            <<
+        }
+    }
     if wid == 5 {
         d.browser_open_url("", false)
         <<
@@ -2865,6 +3005,10 @@ pub fn (d $&AqDesktop) toggle_zoom(wid int) {
 }
 
 pub fn (d $&AqDesktop) tile_windows_split(left_wid int, right_wid int) {
+    if xu_target_os() == 6 {
+        d.focus_win(left_wid)
+        <<
+    }
     wl := d.work_left()
     wb := d.work_bottom()
     avail_h := wb - AQ_MENUBAR_H - 12
@@ -3641,7 +3785,7 @@ pub fn (d $&AqDesktop) open_quicklook_for(path string) {
         hdr = hdr + "\nTip: Double-click this executable in Folio to run it!"
         d.ql_body = hdr
     } else if path == "/etc/font.ttf" {
-        d.ql_body = "Font Family:  Lato Regular (SIL OFL-1.1)\nPath:         /etc/font.ttf\nRole:         UI Menubar · Folio · HTML5 Prose\n\nThe quick brown fox jumps over the lazy dog.\n0123456789  XUOS Cyber-Oracle v0.65.0 (" + aq_arch_name() + ")  OK"
+        d.ql_body = "Font Family:  Lato Regular (SIL OFL-1.1)\nPath:         /etc/font.ttf\nRole:         UI Menubar · Folio · HTML5 Prose\n\nThe quick brown fox jumps over the lazy dog.\n0123456789  XUOS v0.83.3 (" + aq_arch_name() + ")  OK"
     } else if path == "/etc/mono.ttf" {
         d.ql_body = "Font Family:  JetBrains Mono Regular v2.304 (SIL OFL-1.1)\nPath:         /etc/mono.ttf\nRole:         Prompt · Forge · Glance · Code/Source\n\n0O1lI  {} [] () => != ===  |--------+--------|\nfn main() int {            | Column | Align  |\n    << 0                   | 123456 | ABCDEF |\n}                          |--------+--------|"
     } else if path == "/etc/cjk.ttf" {
