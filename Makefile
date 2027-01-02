@@ -125,7 +125,7 @@ ARM64_FORGE_XEX := build/arm64/xuforge_arm64.xex
 ARM64_FORGE_MANIFEST := $(FORGE_MANIFEST)
 ARM64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-arm64.xex=build/arm64/xuforge_arm64.xex $(if $(wildcard $(FORGE_DIR)/assets/logo.png),/apps/XuForge.xapp/logo.png=$(FORGE_DIR)/assets/logo.png)
 RV64_FORGE_MANIFEST := $(FORGE_MANIFEST)
-RV64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
+RV64_FORGE_DISK_ARGS := /apps/XuForge.xapp/manifest.xun=$(FORGE_MANIFEST) /apps/XuForge.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex $(if $(wildcard $(FORGE_DIR)/assets/logo.png),/apps/XuForge.xapp/logo.png=$(FORGE_DIR)/assets/logo.png)
 else
 FORGE_SRCS :=
 FORGE_MANIFEST :=
@@ -149,7 +149,7 @@ ARM64_PROMPT_XEX := build/arm64/xuprompt_arm64.xex
 ARM64_PROMPT_MANIFEST := $(PROMPT_MANIFEST)
 ARM64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-arm64.xex=build/arm64/xuprompt_arm64.xex $(if $(wildcard $(PROMPT_DIR)/assets/logo.png),/apps/XuPrompt.xapp/logo.png=$(PROMPT_DIR)/assets/logo.png)
 RV64_PROMPT_MANIFEST := $(PROMPT_MANIFEST)
-RV64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
+RV64_PROMPT_DISK_ARGS := /apps/XuPrompt.xapp/manifest.xun=$(PROMPT_MANIFEST) /apps/XuPrompt.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex $(if $(wildcard $(PROMPT_DIR)/assets/logo.png),/apps/XuPrompt.xapp/logo.png=$(PROMPT_DIR)/assets/logo.png)
 else
 PROMPT_SRCS :=
 PROMPT_MANIFEST :=
@@ -173,7 +173,7 @@ ARM64_FOLIO_XEX := build/arm64/xufolio_arm64.xex
 ARM64_FOLIO_MANIFEST := $(FOLIO_MANIFEST)
 ARM64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-arm64.xex=build/arm64/xufolio_arm64.xex $(if $(wildcard $(FOLIO_DIR)/assets/logo.png),/apps/XuFolio.xapp/logo.png=$(FOLIO_DIR)/assets/logo.png)
 RV64_FOLIO_MANIFEST := $(FOLIO_MANIFEST)
-RV64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
+RV64_FOLIO_DISK_ARGS := /apps/XuFolio.xapp/manifest.xun=$(FOLIO_MANIFEST) /apps/XuFolio.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex $(if $(wildcard $(FOLIO_DIR)/assets/logo.png),/apps/XuFolio.xapp/logo.png=$(FOLIO_DIR)/assets/logo.png)
 else
 FOLIO_SRCS :=
 FOLIO_MANIFEST :=
@@ -197,7 +197,7 @@ ARM64_ASSETS_XEX := build/arm64/xuassets_arm64.xex
 ARM64_ASSETS_MANIFEST := $(ASSETS_APP_MANIFEST)
 ARM64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-arm64.xex=build/arm64/xuassets_arm64.xex $(if $(wildcard $(ASSETS_APP_DIR)/assets/logo.png),/apps/XuAssets.xapp/logo.png=$(ASSETS_APP_DIR)/assets/logo.png)
 RV64_ASSETS_MANIFEST := $(ASSETS_APP_MANIFEST)
-RV64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex
+RV64_ASSETS_DISK_ARGS := /apps/XuAssets.xapp/manifest.xun=$(ASSETS_APP_MANIFEST) /apps/XuAssets.xapp/bin/main-riscv64.xex=build/riscv64/xuapp_stub_rv64.xex $(if $(wildcard $(ASSETS_APP_DIR)/assets/logo.png),/apps/XuAssets.xapp/logo.png=$(ASSETS_APP_DIR)/assets/logo.png)
 else
 ASSETS_APP_SRCS :=
 ASSETS_APP_MANIFEST :=

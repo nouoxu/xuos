@@ -1,5 +1,6 @@
 @main
 
+#image/png
 #math
 #os
 #strconv
@@ -1530,87 +1531,247 @@ fn aq_spr_circle(buf $&[]u32, off int, cx f64, cy f64, rad f64, lw f64, fill boo
     }
 }
 
+fn aq_try_load_dock_png_bytes(vfs_path string, fallback_vfs string, host_rel1 string, host_rel2 string) string {
+    $raw := try_read_raw(vfs_path + "", "")
+    if raw.len < 24 && xu_target_os() == 6 {
+        vp := vfs_path + ""
+        raw = vfs_native_read_vmo(&vp)
+    }
+    if raw.len < 24 && fallback_vfs.len > 0 {
+        raw = try_read_raw(fallback_vfs + "", "")
+        if raw.len < 24 && xu_target_os() == 6 {
+            fp := fallback_vfs + ""
+            raw = vfs_native_read_vmo(&fp)
+        }
+    }
+    if raw.len < 24 && xu_target_os() != 6 {
+        if host_rel1.len > 0 {
+            raw = try_read_raw(host_rel1, "")
+        }
+        if raw.len < 24 && host_rel2.len > 0 {
+            raw = try_read_raw(host_rel2, "")
+        }
+    }
+    << raw
+}
+
+fn aq_sample_png_premul(pix &[]u8, sw int, sh int, u f64, v f64, out_pr $&f64, out_pg $&f64, out_pb $&f64, out_a $&f64) {
+    *out_pr = 0.0
+    *out_pg = 0.0
+    *out_pb = 0.0
+    *out_a = 0.0
+    if u <= -1.0 || v <= -1.0 || u >= f64(sw) || v >= f64(sh) {
+        <<
+    }
+    x0 := int(math.floor(u))
+    y0 := int(math.floor(v))
+    fx := u - f64(x0)
+    fy := v - f64(y0)
+    for oy in 0:2 {
+        iy := y0 + oy
+        wy := aq_sel_f(oy == 0, 1.0 - fy, fy)
+        if iy >= 0 && iy < sh && wy > 0.0 {
+            for ox in 0:2 {
+                ix := x0 + ox
+                wx := aq_sel_f(ox == 0, 1.0 - fx, fx)
+                if ix >= 0 && ix < sw && wx > 0.0 {
+                    w := wx * wy
+                    si := (iy * sw + ix) * 4
+                    a := f64(int(pix[si + 3]) & 255)
+                    if a > 0.0 {
+                        *out_pr = *out_pr + f64(int(pix[si]) & 255) * a * w
+                        *out_pg = *out_pg + f64(int(pix[si + 1]) & 255) * a * w
+                        *out_pb = *out_pb + f64(int(pix[si + 2]) & 255) * a * w
+                        *out_a = *out_a + a * w
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn aq_try_bake_dock_png_sprite(sp $&[]u32, slot int, raw &string) bool {
+    if raw.len < 24 || slot < 0 || slot >= AQ_NUM_DOCK {
+        << false
+    }
+    img := png.decode_rgba8_string(raw) >>> (err) {
+        _ := err
+        << false
+    }
+    sw := img.rect.max.x - img.rect.min.x
+    sh := img.rect.max.y - img.rect.min.y
+    need := sw * sh * 4
+    if sw <= 0 || sh <= 0 || img.pix.len < need {
+        << false
+    }
+    $min_x := sw
+    $min_y := sh
+    $max_x := -1
+    $max_y := -1
+    for y in 0:sh {
+        row := y * sw
+        for x in 0:sw {
+            a := int(img.pix[(row + x) * 4 + 3]) & 255
+            if a > 8 {
+                if x < min_x { min_x = x }
+                if y < min_y { min_y = y }
+                if x > max_x { max_x = x }
+                if y > max_y { max_y = y }
+            }
+        }
+    }
+    if max_x < min_x || max_y < min_y {
+        << false
+    }
+    src_w := f64(max_x - min_x + 1)
+    src_h := f64(max_y - min_y + 1)
+    src_span := math.max(src_w, src_h)
+    src_cx := f64(min_x) + src_w * 0.5
+    src_cy := f64(min_y) + src_h * 0.5
+    dst_span := 58.0
+    off := slot * 4096
+    for py in 0:64 {
+        for px in 0:64 {
+            $pr_sum := 0.0
+            $pg_sum := 0.0
+            $pb_sum := 0.0
+            $a_sum := 0.0
+            for sy_i in 0:4 {
+                dy_f := f64(py) + 0.125 + 0.25 * f64(sy_i)
+                v := src_cy + ((dy_f - 32.0) / dst_span) * src_span - 0.5
+                for sx_i in 0:4 {
+                    dx_f := f64(px) + 0.125 + 0.25 * f64(sx_i)
+                    u := src_cx + ((dx_f - 32.0) / dst_span) * src_span - 0.5
+                    $pr := 0.0
+                    $pg := 0.0
+                    $pb := 0.0
+                    $pa := 0.0
+                    aq_sample_png_premul(&img.pix, sw, sh, u, v, $&pr, $&pg, $&pb, $&pa)
+                    pr_sum += pr
+                    pg_sum += pg
+                    pb_sum += pb
+                    a_sum += pa
+                }
+            }
+            a_avg := aq_clamp_i(int(a_sum / 16.0 + 0.5), 0, 255)
+            if a_avg <= 0 || a_sum <= 0.5 {
+                sp[off + py * 64 + px] = u32(0)
+            } else {
+                r_avg := aq_clamp_i(int(pr_sum / a_sum + 0.5), 0, 255)
+                g_avg := aq_clamp_i(int(pg_sum / a_sum + 0.5), 0, 255)
+                b_avg := aq_clamp_i(int(pb_sum / a_sum + 0.5), 0, 255)
+                sp[off + py * 64 + px] = aq_pack_rgba(r_avg, g_avg, b_avg, a_avg)
+            }
+        }
+    }
+    << true
+}
+
 fn aq_bake_dock_sprites() []u32 {
     $sp := []u32{}
     total := AQ_NUM_DOCK * 4096
     sp.reserve(total)
     for i in 0:total { sp.push(u32(0)) }
 
-    // 0: Folio · Files (XU Obsidian + Sky Geometric Vault Icon)
-    aq_spr_squircle($&sp, 0, 0x1A2236, 0x0B0F1A)
-    aq_spr_seg($&sp, 0, 14.0, 20.0, 28.0, 20.0, 2.8, XU_SKY, 250)
-    aq_spr_seg($&sp, 0, 28.0, 20.0, 32.0, 25.0, 2.8, XU_SKY, 250)
-    aq_spr_seg($&sp, 0, 32.0, 25.0, 50.0, 25.0, 2.8, XU_SKY, 250)
-    aq_spr_seg($&sp, 0, 50.0, 25.0, 50.0, 47.0, 2.8, XU_SKY, 250)
-    aq_spr_seg($&sp, 0, 14.0, 47.0, 50.0, 47.0, 2.8, XU_SKY, 250)
-    aq_spr_seg($&sp, 0, 14.0, 20.0, 14.0, 47.0, 2.8, XU_SKY, 250)
-    aq_spr_seg($&sp, 0, 14.0, 33.0, 50.0, 33.0, 2.0, 0x94A3B8, 175)
-    aq_spr_seg($&sp, 0, 22.0, 40.0, 42.0, 40.0, 2.6, XU_BRAND_GLOW, 240)
-
-    // 1: Horizon · Web Browser
-    o1 := 1 * 4096
-    aq_spr_squircle($&sp, o1, 0x162032, 0x090D16)
-    aq_spr_circle($&sp, o1, 32.0, 32.0, 20.5, 2.2, false, XU_SKY, 235)
-    aq_spr_circle($&sp, o1, 32.0, 32.0, 12.0, 1.8, false, XU_INFO, 195)
-    aq_spr_seg($&sp, o1, 12.0, 32.0, 52.0, 32.0, 1.6, XU_INFO, 160)
-    aq_spr_seg($&sp, o1, 32.0, 12.0, 32.0, 52.0, 1.6, XU_INFO, 160)
-    aq_spr_seg($&sp, o1, 32.0, 32.0, 44.5, 19.5, 3.2, XU_BRAND_GLOW, 255)
-    aq_spr_circle($&sp, o1, 32.0, 32.0, 3.4, 1.0, true, 0xFFFFFF, 255)
-
-    // 2: Prompt · Terminal
-    o2 := 2 * 4096
-    aq_spr_squircle($&sp, o2, 0x221F2E, 0x09080E)
-    aq_spr_seg($&sp, o2, 16.0, 21.0, 26.0, 29.0, 3.6, XU_BRAND_GLOW, 255)
-    aq_spr_seg($&sp, o2, 26.0, 29.0, 16.0, 37.0, 3.6, XU_AMBER, 255)
-    aq_spr_seg($&sp, o2, 30.0, 38.0, 44.0, 38.0, 3.6, XU_SUCCESS, 255)
-
-    // 3: Forge · Code Editor (.xu Studio)
-    o3 := 3 * 4096
-    aq_spr_squircle($&sp, o3, 0x241B35, 0x0B0914)
-    aq_spr_circle($&sp, o3, 16.0, 15.0, 2.2, 1.0, true, XU_BRAND_GLOW, 245)
-    aq_spr_circle($&sp, o3, 23.0, 15.0, 2.2, 1.0, true, XU_AMBER, 245)
-    aq_spr_circle($&sp, o3, 30.0, 15.0, 2.2, 1.0, true, XU_SUCCESS, 245)
-    aq_spr_seg($&sp, o3, 23.0, 25.0, 14.0, 34.0, 3.4, XU_BRAND_GLOW, 255)
-    aq_spr_seg($&sp, o3, 14.0, 34.0, 23.0, 43.0, 3.4, XU_BRAND_GLOW, 255)
-    aq_spr_seg($&sp, o3, 35.0, 22.0, 29.0, 46.0, 3.0, XU_AMBER, 255)
-    aq_spr_seg($&sp, o3, 41.0, 25.0, 50.0, 34.0, 3.4, XU_SKY, 255)
-    aq_spr_seg($&sp, o3, 50.0, 34.0, 41.0, 43.0, 3.4, XU_SKY, 255)
-
-    // 4: Scope · Activity Monitor
-    o4 := 4 * 4096
-    aq_spr_squircle($&sp, o4, 0x1B2230, 0x0A0E17)
-    aq_spr_seg($&sp, o4, 10.0, 34.0, 21.0, 34.0, 3.0, XU_SUCCESS, 255)
-    aq_spr_seg($&sp, o4, 21.0, 34.0, 27.0, 16.0, 3.0, 0x34D399, 255)
-    aq_spr_seg($&sp, o4, 27.0, 16.0, 34.0, 46.0, 3.0, XU_SKY, 255)
-    aq_spr_seg($&sp, o4, 34.0, 46.0, 40.0, 26.0, 3.0, 0x34D399, 255)
-    aq_spr_seg($&sp, o4, 40.0, 26.0, 45.0, 34.0, 3.0, XU_SUCCESS, 255)
-    aq_spr_seg($&sp, o4, 45.0, 34.0, 54.0, 34.0, 3.0, XU_SUCCESS, 255)
-
-    // 5: Hallmark · About XUOS (XU Brand Emblem)
-    xu64 := aq_bake_xu_logo_sprite(64)
-    for i in 0:4096 {
-        sp[5 * 4096 + i] = xu64[i]
+    // 0: Folio · Files (Authentic .xapp/logo.png with vector fallback)
+    raw0 := aq_try_load_dock_png_bytes("/apps/XuFolio.xapp/logo.png", "", "../folio/assets/logo.png", "nouoxu/folio/assets/logo.png")
+    if !aq_try_bake_dock_png_sprite($&sp, 0, &raw0) {
+        aq_spr_squircle($&sp, 0, 0x1A2236, 0x0B0F1A)
+        aq_spr_seg($&sp, 0, 14.0, 20.0, 28.0, 20.0, 2.8, XU_SKY, 250)
+        aq_spr_seg($&sp, 0, 28.0, 20.0, 32.0, 25.0, 2.8, XU_SKY, 250)
+        aq_spr_seg($&sp, 0, 32.0, 25.0, 50.0, 25.0, 2.8, XU_SKY, 250)
+        aq_spr_seg($&sp, 0, 50.0, 25.0, 50.0, 47.0, 2.8, XU_SKY, 250)
+        aq_spr_seg($&sp, 0, 14.0, 47.0, 50.0, 47.0, 2.8, XU_SKY, 250)
+        aq_spr_seg($&sp, 0, 14.0, 20.0, 14.0, 47.0, 2.8, XU_SKY, 250)
+        aq_spr_seg($&sp, 0, 14.0, 33.0, 50.0, 33.0, 2.0, 0x94A3B8, 175)
+        aq_spr_seg($&sp, 0, 22.0, 40.0, 42.0, 40.0, 2.6, XU_BRAND_GLOW, 240)
     }
 
-    // 6: XuAssets · App Store & System Settings
-    o6 := 6 * 4096
-    aq_spr_squircle($&sp, o6, 0xF59E0B, 0xB45309)
-    aq_spr_circle($&sp, o6, 32.0, 21.0, 7.0, 2.8, false, 0xFEF3C7, 245)
-    aq_spr_seg($&sp, o6, 18.0, 24.0, 46.0, 24.0, 3.2, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o6, 18.0, 24.0, 16.0, 48.0, 3.2, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o6, 46.0, 24.0, 48.0, 48.0, 3.2, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o6, 16.0, 48.0, 48.0, 48.0, 3.2, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o6, 26.0, 31.0, 38.0, 43.0, 3.0, 0xFFFFFF, 250)
-    aq_spr_seg($&sp, o6, 38.0, 31.0, 26.0, 43.0, 3.0, 0xFFFFFF, 250)
+    // 1: Horizon · Web Browser (Authentic .xapp/logo.png with vector fallback)
+    raw1 := aq_try_load_dock_png_bytes("/apps/XuBrowser.xapp/logo.png", "", "../horizon/assets/logo.png", "nouoxu/horizon/assets/logo.png")
+    if !aq_try_bake_dock_png_sprite($&sp, 1, &raw1) {
+        o1 := 1 * 4096
+        aq_spr_squircle($&sp, o1, 0x162032, 0x090D16)
+        aq_spr_circle($&sp, o1, 32.0, 32.0, 20.5, 2.2, false, XU_SKY, 235)
+        aq_spr_circle($&sp, o1, 32.0, 32.0, 12.0, 1.8, false, XU_INFO, 195)
+        aq_spr_seg($&sp, o1, 12.0, 32.0, 52.0, 32.0, 1.6, XU_INFO, 160)
+        aq_spr_seg($&sp, o1, 32.0, 12.0, 32.0, 52.0, 1.6, XU_INFO, 160)
+        aq_spr_seg($&sp, o1, 32.0, 32.0, 44.5, 19.5, 3.2, XU_BRAND_GLOW, 255)
+        aq_spr_circle($&sp, o1, 32.0, 32.0, 3.4, 1.0, true, 0xFFFFFF, 255)
+    }
 
-    // 7: Install XUOS · Disk Installer
-    o7 := 7 * 4096
-    aq_spr_squircle($&sp, o7, 0x10B981, 0x047857)
-    aq_spr_circle($&sp, o7, 32.0, 32.0, 18.0, 2.2, false, 0xA7F3D0, 195)
-    aq_spr_seg($&sp, o7, 32.0, 16.0, 32.0, 39.0, 4.0, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o7, 22.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o7, 42.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
-    aq_spr_seg($&sp, o7, 18.0, 47.0, 46.0, 47.0, 3.6, 0xFFFFFF, 245)
+    // 2: Prompt · Terminal (Authentic .xapp/logo.png with vector fallback)
+    raw2 := aq_try_load_dock_png_bytes("/apps/XuPrompt.xapp/logo.png", "", "../prompt/assets/logo.png", "nouoxu/prompt/assets/logo.png")
+    if !aq_try_bake_dock_png_sprite($&sp, 2, &raw2) {
+        o2 := 2 * 4096
+        aq_spr_squircle($&sp, o2, 0x221F2E, 0x09080E)
+        aq_spr_seg($&sp, o2, 16.0, 21.0, 26.0, 29.0, 3.6, XU_BRAND_GLOW, 255)
+        aq_spr_seg($&sp, o2, 26.0, 29.0, 16.0, 37.0, 3.6, XU_AMBER, 255)
+        aq_spr_seg($&sp, o2, 30.0, 38.0, 44.0, 38.0, 3.6, XU_SUCCESS, 255)
+    }
+
+    // 3: Forge · Code Editor (Authentic .xapp/logo.png with vector fallback)
+    raw3 := aq_try_load_dock_png_bytes("/apps/XuForge.xapp/logo.png", "", "../forge/assets/logo.png", "nouoxu/forge/assets/logo.png")
+    if !aq_try_bake_dock_png_sprite($&sp, 3, &raw3) {
+        o3 := 3 * 4096
+        aq_spr_squircle($&sp, o3, 0x241B35, 0x0B0914)
+        aq_spr_circle($&sp, o3, 16.0, 15.0, 2.2, 1.0, true, XU_BRAND_GLOW, 245)
+        aq_spr_circle($&sp, o3, 23.0, 15.0, 2.2, 1.0, true, XU_AMBER, 245)
+        aq_spr_circle($&sp, o3, 30.0, 15.0, 2.2, 1.0, true, XU_SUCCESS, 245)
+        aq_spr_seg($&sp, o3, 23.0, 25.0, 14.0, 34.0, 3.4, XU_BRAND_GLOW, 255)
+        aq_spr_seg($&sp, o3, 14.0, 34.0, 23.0, 43.0, 3.4, XU_BRAND_GLOW, 255)
+        aq_spr_seg($&sp, o3, 35.0, 22.0, 29.0, 46.0, 3.0, XU_AMBER, 255)
+        aq_spr_seg($&sp, o3, 41.0, 25.0, 50.0, 34.0, 3.4, XU_SKY, 255)
+        aq_spr_seg($&sp, o3, 50.0, 34.0, 41.0, 43.0, 3.4, XU_SKY, 255)
+    }
+
+    // 4: Scope · Activity Monitor (Authentic .xapp/logo.png if present, else vector fallback)
+    raw4 := aq_try_load_dock_png_bytes("/apps/XuScope.xapp/logo.png", "", "", "")
+    if !aq_try_bake_dock_png_sprite($&sp, 4, &raw4) {
+        o4 := 4 * 4096
+        aq_spr_squircle($&sp, o4, 0x1B2230, 0x0A0E17)
+        aq_spr_seg($&sp, o4, 10.0, 34.0, 21.0, 34.0, 3.0, XU_SUCCESS, 255)
+        aq_spr_seg($&sp, o4, 21.0, 34.0, 27.0, 16.0, 3.0, 0x34D399, 255)
+        aq_spr_seg($&sp, o4, 27.0, 16.0, 34.0, 46.0, 3.0, XU_SKY, 255)
+        aq_spr_seg($&sp, o4, 34.0, 46.0, 40.0, 26.0, 3.0, 0x34D399, 255)
+        aq_spr_seg($&sp, o4, 40.0, 26.0, 45.0, 34.0, 3.0, XU_SUCCESS, 255)
+        aq_spr_seg($&sp, o4, 45.0, 34.0, 54.0, 34.0, 3.0, XU_SUCCESS, 255)
+    }
+
+    // 5: Hallmark · About XUOS (Authentic .xapp/logo.png if present, else XU Brand Emblem)
+    raw5 := aq_try_load_dock_png_bytes("/apps/XuHallmark.xapp/logo.png", "", "", "")
+    if !aq_try_bake_dock_png_sprite($&sp, 5, &raw5) {
+        xu64 := aq_bake_xu_logo_sprite(64)
+        for i in 0:4096 {
+            sp[5 * 4096 + i] = xu64[i]
+        }
+    }
+
+    // 6: XuAssets · App Store & System Settings (Authentic .xapp/logo.png with vector fallback)
+    raw6 := aq_try_load_dock_png_bytes("/apps/XuAssets.xapp/logo.png", "/etc/brand/logo.png", "../assets/assets/logo.png", "nouoxu/assets/assets/logo.png")
+    if !aq_try_bake_dock_png_sprite($&sp, 6, &raw6) {
+        o6 := 6 * 4096
+        aq_spr_squircle($&sp, o6, 0xF59E0B, 0xB45309)
+        aq_spr_circle($&sp, o6, 32.0, 21.0, 7.0, 2.8, false, 0xFEF3C7, 245)
+        aq_spr_seg($&sp, o6, 18.0, 24.0, 46.0, 24.0, 3.2, 0xFFFFFF, 255)
+        aq_spr_seg($&sp, o6, 18.0, 24.0, 16.0, 48.0, 3.2, 0xFFFFFF, 255)
+        aq_spr_seg($&sp, o6, 46.0, 24.0, 48.0, 48.0, 3.2, 0xFFFFFF, 255)
+        aq_spr_seg($&sp, o6, 16.0, 48.0, 48.0, 48.0, 3.2, 0xFFFFFF, 255)
+        aq_spr_seg($&sp, o6, 26.0, 31.0, 38.0, 43.0, 3.0, 0xFFFFFF, 250)
+        aq_spr_seg($&sp, o6, 38.0, 31.0, 26.0, 43.0, 3.0, 0xFFFFFF, 250)
+    }
+
+    // 7: Install XUOS · Disk Installer (Authentic .xapp/logo.png if present, else vector fallback)
+    raw7 := aq_try_load_dock_png_bytes("/apps/XuInstaller.xapp/logo.png", "", "", "")
+    if !aq_try_bake_dock_png_sprite($&sp, 7, &raw7) {
+        o7 := 7 * 4096
+        aq_spr_squircle($&sp, o7, 0x10B981, 0x047857)
+        aq_spr_circle($&sp, o7, 32.0, 32.0, 18.0, 2.2, false, 0xA7F3D0, 195)
+        aq_spr_seg($&sp, o7, 32.0, 16.0, 32.0, 39.0, 4.0, 0xFFFFFF, 255)
+        aq_spr_seg($&sp, o7, 22.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
+        aq_spr_seg($&sp, o7, 42.0, 30.0, 32.0, 40.0, 4.0, 0xFFFFFF, 255)
+        aq_spr_seg($&sp, o7, 18.0, 47.0, 46.0, 47.0, 3.6, 0xFFFFFF, 245)
+    }
 
     // 8: Shut Down XUOS
     o8 := 8 * 4096

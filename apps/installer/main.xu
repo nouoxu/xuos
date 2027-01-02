@@ -622,11 +622,22 @@ fn (st &InstallerState) render(base *raw u32, fstack &font.FontStack, atl $&font
     xdf.draw_app_header(base, w, h, &th, fstack, atl, inst_tr(&st.loc, "title"), lang_x0 - 12)
     hov_ctrl := !st.wc_touch.is_touch_mode() && !st.wc_touch.is_popover_open() && st.mx >= xdf.XU_WC_MARGIN && st.mx < xdf.XU_WC_MARGIN + 32 && st.my >= xdf.XU_WC_MARGIN && st.my < xdf.XU_WC_MARGIN + 32
     if !hov_ctrl {
-        xdf.fill_rrect_clipped(base, w, w, h, xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN, 32, 32, th.radius_md, th.accent, 255)
-        draw_text(base, fstack, atl, f64(xdf.XU_WC_MARGIN + 5), f64(xdf.XU_WC_MARGIN + 7), 14.0, th.on_accent, 255, true, "XU", xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN, xdf.XU_WC_MARGIN + 32, xdf.XU_WC_MARGIN + 32)
+        ox := xdf.XU_WC_MARGIN
+        oy := xdf.XU_WC_MARGIN
+        xdf.fill_rrect_clipped(base, w, w, h, ox, oy, 32, 32, 8, 0x059669, 255)
+        xdf.stroke_rrect_clipped(base, w, w, h, ox, oy, 32, 32, 8, 0x34D399, 175)
+        // Vertical download arrow shaft
+        xdf.fill_rrect_clipped(base, w, w, h, ox + 15, oy + 7, 2, 12, 1, 0xFFFFFF, 255)
+        // Arrowhead chevron
+        for d in 0:6 {
+            xdf.fill_rect_clipped(base, w, w, h, ox + 15 - d, oy + 19 - d, 2, 2, 0xFFFFFF, 255)
+            xdf.fill_rect_clipped(base, w, w, h, ox + 15 + d, oy + 19 - d, 2, 2, 0xFFFFFF, 255)
+        }
+        // Bottom target disk platter bar
+        xdf.fill_rrect_clipped(base, w, w, h, ox + 8, oy + 23, 16, 2, 1, 0xECFDF5, 245)
         if st.pinned {
-            xdf.fill_circle_clipped(base, w, w, h, xdf.XU_WC_MARGIN + 26, xdf.XU_WC_MARGIN + 26, 3, th.accent, 255)
-            xdf.fill_circle_clipped(base, w, w, h, xdf.XU_WC_MARGIN + 26, xdf.XU_WC_MARGIN + 26, 2, 0x2563EB, 255)
+            xdf.fill_circle_clipped(base, w, w, h, ox + 26, oy + 26, 3, 0x059669, 255)
+            xdf.fill_circle_clipped(base, w, w, h, ox + 26, oy + 26, 2, 0x2563EB, 255)
         }
     } else {
         wp := widgets.WindowControlPolicy{show_min: st.show_min, show_max: st.show_max, show_pin: st.show_pin}

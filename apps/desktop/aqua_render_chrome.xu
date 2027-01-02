@@ -759,6 +759,19 @@ fn (d $&AqDesktop) render_quicklook(base *raw u32, fstack &font.FontStack, atl $
     aq_stroke_rrect(base, f64(qx), f64(qy), f64(qw), f64(qh), 16.0, 1.0, XU_BRAND_GLOW, 145)
 }
 
+fn aq_spot_cmd_dock_slot(cmd &string) int {
+    if *cmd == "app_folio" { << 0 }
+    if *cmd == "app_browser" { << 1 }
+    if *cmd == "app_prompt" { << 2 }
+    if *cmd == "app_forge" { << 3 }
+    if *cmd == "app_act" { << 4 }
+    if *cmd == "app_about" { << 5 }
+    if *cmd == "app_assets" || *cmd == "open_settings:0" || *cmd == "open_settings:1" { << 6 }
+    if *cmd == "app_installer" { << 7 }
+    if *cmd == "poweroff" { << 8 }
+    << -1
+}
+
 fn (d $&AqDesktop) render_spotlight(base *raw u32, fstack &font.FontStack, atl $&font.GlyphAtlas, mx int, my int) {
     sw := 568
     sx := (aq_w() - sw) / 2
@@ -794,7 +807,12 @@ fn (d $&AqDesktop) render_spotlight(base *raw u32, fstack &font.FontStack, atl $
             aq_fill_rrect_grad(base, f64(sx + 10), f64(hy), f64(sw - 20), 38.0, 9.0, XU_BRAND_GLOW, XU_BRAND_600, aq_sel_i(i == sel_idx, 245, 195))
         }
         h := hits[i]
-        aq_fill_rrect_grad(base, f64(sx + 20), f64(hy + 7), 24.0, 24.0, 6.0, aq_lerp_rgb(h.badge_rgb, 0xFFFFFF, 0.25), h.badge_rgb, 255)
+        spot_slot := aq_spot_cmd_dock_slot(&h.cmd)
+        if spot_slot >= 0 {
+            aq_blit_dock_sprite_scaled(base, &d.dock_sprites, spot_slot, f64(sx + 19), f64(hy + 6), 26.0)
+        } else {
+            aq_fill_rrect_grad(base, f64(sx + 20), f64(hy + 7), 24.0, 24.0, 6.0, aq_lerp_rgb(h.badge_rgb, 0xFFFFFF, 0.25), h.badge_rgb, 255)
+        }
         t_col := aq_sel_i(hov, 0xFFFFFF, fg)
         s_col := aq_sel_i(hov, 0xFFE4E6, sub)
         aq_draw_text_clipped(base, fstack, atl, f64(sx + 54), f64(hy + 4), 13.2, t_col, 255, true, &h.title, sx + 52, hy, sx + sw - 16, hy + 22)
