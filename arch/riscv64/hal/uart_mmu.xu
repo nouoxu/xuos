@@ -1036,9 +1036,11 @@ pub fn umode_request_exit(tf *raw task.Rv64TrapFrame, code u64) {
         (*tf).x27 = (*ctx).save[15]
         (*tf).x10 = code
         (*tf).sepc = (*ctx).ret_pc
-        $rss := (*ctx).ret_sstatus | SSTATUS_SPP
-        if (rss & SSTATUS_SIE) != u64(0) {
+        $rss := ((*ctx).ret_sstatus | SSTATUS_SPP) & (0xFFFFFFFFFFFFFFFFu64 ^ SSTATUS_SIE)
+        if ((*ctx).ret_sstatus & SSTATUS_SIE) != u64(0) {
             rss = rss | SSTATUS_SPIE
+        } else {
+            rss = rss & (0xFFFFFFFFFFFFFFFFu64 ^ SSTATUS_SPIE)
         }
         (*tf).sstatus = rss
     }
@@ -1206,21 +1208,21 @@ pub fn rv64_enable_irqs() {
 @naked
 fn rv64_umode_exec_stub(entry u64, user_sp u64, arg0 u64, sstatus u64, save_ptr *raw u64, out_ret_pc *raw u64) u64 {
     unsafe {
-        asm!(".u32 0x00173023; .u32 0x00273423; .u32 0x00373823; .u32 0x00473C23; .u32 0x02873023; .u32 0x02973423; .u32 0x03273823; .u32 0x03373C23; .u32 0x05473023; .u32 0x05573423; .u32 0x05673823; .u32 0x05773C23; .u32 0x07873023; .u32 0x07973423; .u32 0x07A73823; .u32 0x07B73C23; .u32 0x00000297; .u32 0x02028293; .u32 0x0057B023; .u32 0x14151073; .u32 0x10069073; .u32 0x00058113; .u32 0x00060513; .u32 0x10200073; .u32 0x00008067")
+        asm!(".u32 0x00173023; .u32 0x00273423; .u32 0x00373823; .u32 0x00473C23; .u32 0x02873023; .u32 0x02973423; .u32 0x03273823; .u32 0x03373C23; .u32 0x05473023; .u32 0x05573423; .u32 0x05673823; .u32 0x05773C23; .u32 0x07873023; .u32 0x07973423; .u32 0x07A73823; .u32 0x07B73C23; .u32 0x00000297; .u32 0x02028293; .u32 0x0057B023; .u32 0x10069073; .u32 0x14151073; .u32 0x00058113; .u32 0x00060513; .u32 0x10200073; .u32 0x00008067")
     }
 }
 
 pub fn rv64_umode_call(user_root u64, entry u64, user_sp u64, arg0 u64) u64 {
     unsafe {
+        saved_ss := arch.irq_save()
         cidx := rv64_current_cpu_idx()
         saved_satp := arch.rv64_read_satp()
-        saved_ss := arch.rv64_read_sstatus()
         prev_active := g_umode_active[cidx]
         prev_ctx := g_umode_ctx[cidx]
         $uctx := Rv64UmodeCallCtx{
             save: [16]u64{},
             ret_pc: u64(0),
-            ret_sstatus: saved_ss,
+            ret_sstatus: saved_ss & (0xFFFFFFFFFFFFFFFFu64 ^ SSTATUS_SIE),
             exit_code: u64(0)
         }
         g_umode_ctx[cidx] = (($&uctx) as *raw Rv64UmodeCallCtx) as u64
@@ -1239,12 +1241,13 @@ pub fn rv64_umode_call(user_root u64, entry u64, user_sp u64, arg0 u64) u64 {
             ($&uctx.save[0]) as *raw u64,
             ($&uctx.ret_pc) as *raw u64
         )
-        // Re-read current hart index after return in case preempted & resumed on same hart
+        // Returned from umode_request_exit with SIE=0; restore hart state & satp atomically.
         rc_cpu := rv64_current_cpu_idx()
         g_umode_active[rc_cpu] = prev_active
         g_umode_ctx[rc_cpu] = prev_ctx
         arch.rv64_write_satp(saved_satp)
         arch.rv64_sfence_vma()
+        arch.irq_restore(saved_ss)
         << rc
     }
 }
